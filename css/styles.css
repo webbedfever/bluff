@@ -482,7 +482,6 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  border: 1px dashed var(--line-strong);
   flex: none;
 }
 .slot__logo--sm { width: 24px; height: 24px; }
@@ -491,7 +490,6 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   width: 30px;
   height: 22px;
   border-radius: 4px;
-  background: var(--unlit);
 }
 .slot__foot { padding-top: var(--s-3); border-top: 1px solid var(--line); }
 
@@ -673,6 +671,12 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   height: 38px;
   border-bottom: 1px solid var(--line);
   color: var(--text-3);
+}
+.table th:nth-child(5),
+.table td:nth-child(5) {
+  text-align: right;
+  white-space: nowrap;
+  width: 58px;
 }
 .table .num { text-align: right; width: 42px; }
 .table th.num:first-child,

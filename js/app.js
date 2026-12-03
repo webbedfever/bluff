@@ -97,15 +97,25 @@
   }
   setDate(0);
 
-  /* ---------- Segmented controls (visual toggle only) ---------- */
-  document.querySelectorAll(".segmented").forEach((group) => {
+ /* ---------- Segmented controls ---------- */
+document.querySelectorAll(".segmented").forEach((group) => {
     group.addEventListener("click", (e) => {
-      const btn = e.target.closest(".segmented__btn");
-      if (!btn) return;
-      group.querySelectorAll(".segmented__btn").forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
-      if (btn.dataset.day !== undefined) setDate(Number(btn.dataset.day));
+        const btn = e.target.closest(".segmented__btn");
+        if (!btn) return;
+
+        group.querySelectorAll(".segmented__btn").forEach((b) =>
+            b.setAttribute("aria-selected", String(b === btn))
+        );
+
+        if (btn.dataset.day !== undefined) {
+            setDate(Number(btn.dataset.day));
+        }
+
+        if (btn.dataset.conference) {
+            renderStandings(btn.dataset.conference);
+        }
     });
-  });
+});
 
   /* ---------- Filter chips (visual toggle only) ---------- */
   document.querySelectorAll(".chips").forEach((group) => {
@@ -120,18 +130,116 @@
     });
   });
 
-  // Standings: empty rows (rank positions only). Dashed rule after 6th = playoff line.
-  const body = document.getElementById("standingsBody");
-  const ROWS = 8;
-  for (let r = 1; r <= ROWS; r++) {
-    const tr = document.createElement("tr");
-    if (r === 6) tr.className = "is-cut";
-    tr.innerHTML =
-      `<td class="num">${r}</td>` +
-      `<td><span class="team-cell"><span class="slot__logo slot__logo--sm"></span><span class="bar bar--sm"></span></span></td>` +
-      `<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>`;
-    body.appendChild(tr);
-  }
+const TEAM_LOGOS = {
+    ATL: "atlanta-hawks.svg",
+    BOS: "boston-celtics.svg",
+    BKN: "brooklyn-nets.svg",
+    CHA: "charlotte-hornets.svg",
+    CHI: "chicago-bulls.svg",
+    CLE: "cleveland-cavaliers.svg",
+    DAL: "dallas-mavericks.svg",
+    DEN: "denver-nuggets.svg",
+    DET: "detroit-pistons.svg",
+    GSW: "golden-state-warriors.svg",
+    HOU: "houston-rockets.svg",
+    IND: "indiana-pacers.svg",
+    LAC: "los-angeles-clippers.svg",
+    LAL: "los-angeles-lakers.svg",
+    MEM: "memphis-grizzlies.svg",
+    MIA: "miami-heat.svg",
+    MIL: "milwaukee-bucks.svg",
+    MIN: "minnesota-timberwolves.svg",
+    NOP: "new-orleans-pelicans.svg",
+    NYK: "new-york-knicks.svg",
+    OKC: "oklahoma-city-thunder.svg",
+    ORL: "orlando-magic.svg",
+    PHI: "philadelphia-76ers.svg",
+    PHX: "phoenix-suns.svg",
+    POR: "portland-trail-blazers.svg",
+    SAC: "sacramento-kings.svg",
+    SAS: "san-antonio-spurs.svg",
+    TOR: "toronto-raptors.svg",
+    UTA: "utah-jazz.svg",
+    WAS: "washington-wizards.svg"
+};
+
+let standingsData = [];
+let showAllStandings = false;
+
+async function loadStandings() {
+    const response = await fetch("http://127.0.0.1:8000/api/standings");
+
+    if (!response.ok) {
+        throw new Error("Failed to fetch standings");
+    }
+
+    standingsData = await response.json();
+
+    renderStandings("East");
+}
+
+function renderStandings(conference) {
+    const body = document.getElementById("standingsBody");
+
+    const apiConference = conference === "East" ? "Eastern" : "Western";
+
+    const teams = standingsData
+        .filter((team) => team.conference === apiConference)
+        .sort((a, b) => a.conference_rank - b.conference_rank);
+        const visibleTeams = showAllStandings ? teams : teams.slice(0, 6);
+
+    body.innerHTML = "";
+    const standingsToggle = document.getElementById("standingsToggle");
+
+    standingsToggle.textContent = showAllStandings
+        ? "Show less"
+        : "Show full standings";
+
+    visibleTeams.forEach((team) => {
+        const row = document.createElement("tr");
+
+        const abbreviation = team.team.abbreviation;
+        const logo = TEAM_LOGOS[abbreviation];
+
+        row.innerHTML = `
+            <td class="num">${team.conference_rank}</td>
+            <td>
+                <span class="team-cell">
+                    <img
+                        class="slot__logo slot__logo--sm"
+                        src="assets/logos/${logo}"
+                        alt="${team.team.name} logo"
+                    />
+                    <span>${team.team.name}</span>
+                </span>
+            </td>
+            <td class="num">${team.wins}</td>
+            <td class="num">${team.losses}</td>
+            <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
+            <td class="num">${team.games_behind === 0 ? "-" : team.games_behind}</td>
+        `;
+
+        if (team.conference_rank === 7) {
+            row.classList.add("is-cut");
+        }
+
+        body.appendChild(row);
+    });
+}
+
+const standingsToggle = document.getElementById("standingsToggle");
+
+standingsToggle.addEventListener("click", (e) => {
+    e.preventDefault();
+
+    showAllStandings = !showAllStandings;
+
+    const selectedButton = document.querySelector(
+        '[data-conference][aria-selected="true"]'
+    );
+
+    renderStandings(selectedButton.dataset.conference);
+});
 
   async function loadGames() {
       const response = await fetch("http://127.0.0.1:8000/api/games");
@@ -150,6 +258,16 @@
 
       games.forEach((game) => {
           const node = tpl.content.firstElementChild.cloneNode(true);
+          const homeLogo = node.querySelector('[data-field="home-logo"]');
+          const visitorLogo = node.querySelector('[data-field="visitor-logo"]');
+          console.log(game.home_abbreviation, TEAM_LOGOS[game.home_abbreviation]);
+          console.log(game.visitor_abbreviation, TEAM_LOGOS[game.visitor_abbreviation]);
+
+          homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
+          visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
+
+          homeLogo.alt = `${game.home_team} logo`;
+          visitorLogo.alt = `${game.visitor_team} logo`;
 
           node.querySelector('[data-field="home-team"]').textContent = game.home_team;
           node.querySelector('[data-field="visitor-team"]').textContent = game.visitor_team;
@@ -157,7 +275,8 @@
           node.querySelector('[data-field="home-score"]').textContent = game.home_team_score;
           node.querySelector('[data-field="visitor-score"]').textContent = game.visitor_team_score;
 
-          node.querySelector('[data-field="status"]').textContent = game.status_state;
+          node.querySelector('[data-field="status"]').textContent =
+              game.status_state === "scheduled" ? "Upcoming" : game.status_state;
 
           const gameTime = new Date(game.scheduled_start);
 
@@ -171,6 +290,8 @@
 
       console.log(games);
   }
+
+loadStandings();
 loadGames();
 
 })();
