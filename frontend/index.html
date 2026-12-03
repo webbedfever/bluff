@@ -183,8 +183,8 @@
               <div class="board__empty" id="boardEmpty">
                 <svg class="icon icon--lg"><use href="#i-signal"/></svg>
                 <div>
-                  <p class="board__empty-title">No games loaded</p>
-                  <p class="board__empty-copy">Live scores, tip-off times and final results will fill this board once the schedule feed is connected.</p>
+                  <p class="board__empty-title">No games scheduled</p>
+                  <p class="board__empty-copy">Live scores, tip-off times, and final results will appear here once games are scheduled.</p>                
                 </div>
               </div>
             </div>
@@ -197,13 +197,13 @@
                 </div>
 
                 <div class="slot__team">
-                  <span class="slot__logo"></span>
+                  <img class="slot__logo" data-field="home-logo" alt="" />
                   <span data-field="home-team">Home Team</span>
                   <span class="slot__score" data-field="home-score">0</span>
                 </div>
 
                 <div class="slot__team">
-                  <span class="slot__logo"></span>
+                  <img class="slot__logo" data-field="visitor-logo" alt="" />
                   <span data-field="visitor-team">Away Team</span>
                   <span class="slot__score" data-field="visitor-score">0</span>
                 </div>
@@ -283,18 +283,39 @@
                 <header class="block__head">
                   <h2 class="block__title" id="standingsTitle">Standings</h2>
                   <div class="segmented segmented--sm" role="tablist" aria-label="Conference">
-                    <button role="tab" class="segmented__btn" aria-selected="true">East</button>
-                    <button role="tab" class="segmented__btn" aria-selected="false">West</button>
+                    <button
+                        role="tab"
+                        class="segmented__btn"
+                        data-conference="East"
+                        aria-selected="true"
+                      >
+                        East
+                      </button>
+
+                      <button
+                        role="tab"
+                        class="segmented__btn"
+                        data-conference="West"
+                        aria-selected="false"
+                      >
+                        West
+                      </button>
                   </div>
                 </header>
                 <table class="table">
                   <caption class="visually-hidden">Conference standings (awaiting data)</caption>
                   <thead>
-                    <tr><th scope="col" class="num">#</th><th scope="col">Team</th><th scope="col" class="num">W</th><th scope="col" class="num">L</th><th scope="col" class="num">Pct</th><th scope="col" class="num">GB</th></tr>
+                    <tr><th scope="col" class="num">#</th><th scope="col">Team</th><th scope="col" class="num">W</th><th scope="col" class="num">L</th><th scope="col" class="num pct">Pct</th><th scope="col" class="num">GB</th></tr>
                   </thead>
                   <tbody id="standingsBody"><!-- empty rows rendered by JS --></tbody>
                 </table>
-                <a class="text-link block__foot-link" href="#stats">Full standings</a>
+                <a
+                    class="text-link block__foot-link"
+                    href="#"
+                    id="standingsToggle"
+                >
+                    Show full standings
+                </a>
               </section>
 
               <!-- Group -->
