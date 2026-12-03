@@ -190,6 +190,29 @@
             </div>
 
             <template id="slotTemplate">
+              <article class="slot">
+                <div class="slot__status">
+                  <span data-field="status">Scheduled</span>
+                  <span data-field="time">--:--</span>
+                </div>
+
+                <div class="slot__team">
+                  <span class="slot__logo"></span>
+                  <span data-field="home-team">Home Team</span>
+                  <span class="slot__score" data-field="home-score">0</span>
+                </div>
+
+                <div class="slot__team">
+                  <span class="slot__logo"></span>
+                  <span data-field="visitor-team">Away Team</span>
+                  <span class="slot__score" data-field="visitor-score">0</span>
+                </div>
+
+                <div class="slot__foot">
+                  <span data-field="date"></span>
+                </div>
+              </article>
+            </template>
               <article class="slot" aria-hidden="true">
                 <div class="slot__status"><span class="bar bar--xs"></span><span class="bar bar--xxs"></span></div>
                 <div class="slot__team">
@@ -343,6 +366,6 @@
     </nav>
   </div>
 
-  <script src="js/app.js"></script>
+  <script src="../js/app.js"></script>
 </body>
 </html>

@@ -120,16 +120,6 @@
     });
   });
 
-  /* ---------- Structural placeholders ---------- */
-  // Scoreboard: 6 empty game slots (layout only — no team or score data)
-  const rail = document.getElementById("boardRail");
-  const tpl = document.getElementById("slotTemplate");
-  for (let i = 0; i < 6; i++) {
-    const node = tpl.content.firstElementChild.cloneNode(true);
-    node.style.setProperty("--i", i);
-    rail.appendChild(node);
-  }
-
   // Standings: empty rows (rank positions only). Dashed rule after 6th = playoff line.
   const body = document.getElementById("standingsBody");
   const ROWS = 8;
@@ -142,4 +132,45 @@
       `<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td>`;
     body.appendChild(tr);
   }
+
+  async function loadGames() {
+      const response = await fetch("http://127.0.0.1:8000/api/games");
+
+      if (!response.ok) {
+          throw new Error("Failed to fetch games");
+      }
+
+      const games = await response.json();
+      const rail = document.getElementById("boardRail");
+      const emptyState = document.getElementById("boardEmpty");
+      const tpl = document.getElementById("slotTemplate");
+
+      rail.innerHTML = "";
+      emptyState.hidden = games.length > 0;
+
+      games.forEach((game) => {
+          const node = tpl.content.firstElementChild.cloneNode(true);
+
+          node.querySelector('[data-field="home-team"]').textContent = game.home_team;
+          node.querySelector('[data-field="visitor-team"]').textContent = game.visitor_team;
+
+          node.querySelector('[data-field="home-score"]').textContent = game.home_team_score;
+          node.querySelector('[data-field="visitor-score"]').textContent = game.visitor_team_score;
+
+          node.querySelector('[data-field="status"]').textContent = game.status_state;
+
+          const gameTime = new Date(game.scheduled_start);
+
+          node.querySelector('[data-field="time"]').textContent =
+              gameTime.toLocaleTimeString([], {
+                  hour: "numeric",
+                  minute: "2-digit"
+              });
+          rail.appendChild(node);
+      });
+
+      console.log(games);
+  }
+loadGames();
+
 })();
