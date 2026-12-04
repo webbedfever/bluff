@@ -5,20 +5,28 @@
 (function () {
   "use strict";
 
-  /* ---------- Backend API location ----------
-     Local testing talks to the FastAPI server on your machine.
-     After the backend is deployed on Render, paste its URL into
-     PRODUCTION_API_BASE (no trailing slash). */
+  /* ---------- Backend API location ---------- */
   const LOCAL_API_BASE = "http://127.0.0.1:8000";
   const PRODUCTION_API_BASE = "https://bluff-api.onrender.com";
+  
+  let playersCache = [];
+
   const API_BASE = ["localhost", "127.0.0.1", ""].includes(location.hostname)
     ? LOCAL_API_BASE
     : PRODUCTION_API_BASE;
 
   /* ---------- Hash routing between views ---------- */
-  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup"];
-  // Detail pages under a section, e.g. #groups/nba-friends → the "group" view (rendered by group.js)
+  const ROUTES = [
+    "home",
+    "scores",
+    "stats",
+    "groups",
+    "predictions",
+    "matchup"
+  ];
+
   const DETAIL_VIEWS = { groups: "group" };
+
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");
   const main = document.getElementById("main");
@@ -26,20 +34,33 @@
   function showRoute() {
     const hash = (location.hash || "#home").slice(1);
     const [section, detail] = hash.split("/");
-    const isDetail = Boolean(detail) && Object.prototype.hasOwnProperty.call(DETAIL_VIEWS, section);
-    const route = isDetail ? DETAIL_VIEWS[section] : (ROUTES.includes(hash) ? hash : "notfound");
+
+    const isDetail =
+      Boolean(detail) &&
+      Object.prototype.hasOwnProperty.call(DETAIL_VIEWS, section);
+
+    const route = isDetail
+      ? DETAIL_VIEWS[section]
+      : ROUTES.includes(hash)
+        ? hash
+        : "notfound";
+
     const navRoute = isDetail ? section : route;
 
-    views.forEach((v) => {
-      v.hidden = v.dataset.view !== route;
+    views.forEach((view) => {
+      view.hidden = view.dataset.view !== route;
     });
 
-    navLinks.forEach((a) => {
-      const active = a.dataset.route === navRoute;
-      a.classList.toggle("is-active", active);
+    navLinks.forEach((link) => {
+      const active = link.dataset.route === navRoute;
 
-      if (active) a.setAttribute("aria-current", "page");
-      else a.removeAttribute("aria-current");
+      link.classList.toggle("is-active", active);
+
+      if (active) {
+        link.setAttribute("aria-current", "page");
+      } else {
+        link.removeAttribute("aria-current");
+      }
     });
 
     const title = route === "home"
@@ -49,8 +70,8 @@
     document.title = title;
   }
 
-  function capitalize(s) {
-    return s.charAt(0).toUpperCase() + s.slice(1);
+  function capitalize(value) {
+    return value.charAt(0).toUpperCase() + value.slice(1);
   }
 
   window.addEventListener("hashchange", () => {
@@ -64,6 +85,7 @@
   /* ---------- Profile dropdown ---------- */
   const profileBtn = document.getElementById("profileButton");
   const profileMenu = document.getElementById("profileMenu");
+
   const menuItems = () => Array.from(
     profileMenu.querySelectorAll('[role="menuitem"]')
   );
@@ -72,73 +94,82 @@
     profileMenu.hidden = false;
     profileBtn.setAttribute("aria-expanded", "true");
 
-    if (focusFirst) menuItems()[0].focus();
+    if (focusFirst) {
+      menuItems()[0].focus();
+    }
   }
 
   function closeMenu(returnFocus) {
     profileMenu.hidden = true;
     profileBtn.setAttribute("aria-expanded", "false");
 
-    if (returnFocus) profileBtn.focus();
+    if (returnFocus) {
+      profileBtn.focus();
+    }
   }
 
-  profileBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
+  profileBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
 
     profileMenu.hidden
-      ? openMenu(e.detail === 0)
+      ? openMenu(event.detail === 0)
       : closeMenu(false);
   });
 
-  document.addEventListener("click", (e) => {
-    if (!profileMenu.hidden && !profileMenu.contains(e.target)) {
+  document.addEventListener("click", (event) => {
+    if (
+      !profileMenu.hidden &&
+      !profileMenu.contains(event.target)
+    ) {
       closeMenu(false);
     }
   });
 
-  profileMenu.addEventListener("click", (e) => {
-    if (e.target.closest('[role="menuitem"]')) {
+  profileMenu.addEventListener("click", (event) => {
+    if (event.target.closest('[role="menuitem"]')) {
       closeMenu(false);
     }
   });
 
-  profileMenu.addEventListener("keydown", (e) => {
+  profileMenu.addEventListener("keydown", (event) => {
     const items = menuItems();
-    const i = items.indexOf(document.activeElement);
+    const index = items.indexOf(document.activeElement);
 
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      items[(i + 1) % items.length].focus();
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(index + 1) % items.length].focus();
     }
 
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      items[(i - 1 + items.length) % items.length].focus();
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length].focus();
     }
 
-    if (e.key === "Home") {
-      e.preventDefault();
+    if (event.key === "Home") {
+      event.preventDefault();
       items[0].focus();
     }
 
-    if (e.key === "End") {
-      e.preventDefault();
+    if (event.key === "End") {
+      event.preventDefault();
       items[items.length - 1].focus();
     }
 
-    if (e.key === "Tab") closeMenu(false);
+    if (event.key === "Tab") {
+      closeMenu(false);
+    }
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !profileMenu.hidden) {
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !profileMenu.hidden) {
       closeMenu(true);
     }
 
     if (
-      e.key === "/" &&
+      event.key === "/" &&
       !/input|textarea/i.test(document.activeElement.tagName)
     ) {
-      e.preventDefault();
+      event.preventDefault();
       document.querySelector(".search input").focus();
     }
   });
@@ -152,49 +183,59 @@
     day: "numeric"
   });
 
-  const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const userTimeZone = Intl.DateTimeFormat()
+    .resolvedOptions()
+    .timeZone;
+
+  let selectedDateOffset = 0;
 
   function setDate(offset) {
     selectedDateOffset = offset;
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
 
-    dateEl.textContent = fmt.format(d);
+    const date = new Date();
+    date.setDate(date.getDate() + offset);
+
+    dateEl.textContent = fmt.format(date);
 
     renderGames(offset);
   }
 
   /* ---------- Segmented controls ---------- */
   document.querySelectorAll(".segmented").forEach((group) => {
-    group.addEventListener("click", (e) => {
-      const btn = e.target.closest(".segmented__btn");
-      if (!btn) return;
+    group.addEventListener("click", (event) => {
+      const button = event.target.closest(".segmented__btn");
 
-      group.querySelectorAll(".segmented__btn").forEach((b) => {
-        b.setAttribute("aria-selected", String(b === btn));
+      if (!button) return;
+
+      group.querySelectorAll(".segmented__btn").forEach((item) => {
+        item.setAttribute(
+          "aria-selected",
+          String(item === button)
+        );
       });
 
-      if (btn.dataset.day !== undefined) {
-        setDate(Number(btn.dataset.day));
+      if (button.dataset.day !== undefined) {
+        setDate(Number(button.dataset.day));
       }
 
-      if (btn.dataset.conference) {
-        renderStandings(btn.dataset.conference);
+      if (button.dataset.conference) {
+        renderStandings(button.dataset.conference);
       }
     });
   });
 
   /* ---------- Filter chips ---------- */
   document.querySelectorAll(".chips").forEach((group) => {
-    group.addEventListener("click", (e) => {
-      const chip = e.target.closest(".chip");
+    group.addEventListener("click", (event) => {
+      const chip = event.target.closest(".chip");
+
       if (!chip) return;
 
-      group.querySelectorAll(".chip").forEach((c) => {
-        const on = c === chip;
+      group.querySelectorAll(".chip").forEach((item) => {
+        const active = item === chip;
 
-        c.classList.toggle("is-active", on);
-        c.setAttribute("aria-pressed", String(on));
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-pressed", String(active));
       });
     });
   });
@@ -233,7 +274,7 @@
     WAS: "washington-wizards.svg"
   };
 
-  // Shared with group.js so the logo list lives in one place
+  // Shared with group.js so the logo list lives in one place.
   window.BluffTeamLogos = TEAM_LOGOS;
 
   /* ---------- Standings ---------- */
@@ -241,17 +282,25 @@
   let showAllStandings = false;
 
   async function loadStandings() {
-    const response = await fetch(
-      `${API_BASE}/api/standings`
-    );
+    try {
+      const response = await fetch(`${API_BASE}/api/standings`);
 
-    if (!response.ok) {
-      throw new Error("Failed to fetch standings");
+      if (!response.ok) {
+        throw new Error("Failed to fetch standings");
+      }
+
+      standingsData = await response.json();
+
+      const selectedButton = document.querySelector(
+        '[data-conference][aria-selected="true"]'
+      );
+
+      renderStandings(
+        selectedButton?.dataset.conference || "East"
+      );
+    } catch (error) {
+      console.error("Unable to load standings:", error);
     }
-
-    standingsData = await response.json();
-
-    renderStandings("East");
   }
 
   function renderStandings(conference) {
@@ -290,6 +339,13 @@
       const abbreviation = team.team.abbreviation;
       const logo = TEAM_LOGOS[abbreviation];
 
+      const gamesBehind = conferenceLeader
+        ? (
+            (conferenceLeader.wins - team.wins) +
+            (team.losses - conferenceLeader.losses)
+          ) / 2
+        : 0;
+
       row.innerHTML = `
         <td class="num">${team.conference_rank}</td>
         <td>
@@ -305,17 +361,7 @@
         <td class="num">${team.wins}</td>
         <td class="num">${team.losses}</td>
         <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
-        <td class="num">${
-          (
-            (conferenceLeader.wins - team.wins) +
-            (team.losses - conferenceLeader.losses)
-          ) / 2 === 0
-            ? "-"
-            : (
-                (conferenceLeader.wins - team.wins) +
-                (team.losses - conferenceLeader.losses)
-              ) / 2
-        }</td>
+        <td class="num">${gamesBehind === 0 ? "-" : gamesBehind}</td>
       `;
 
       if (team.conference_rank === 7) {
@@ -328,8 +374,8 @@
 
   const standingsToggle = document.getElementById("standingsToggle");
 
-  standingsToggle.addEventListener("click", (e) => {
-    e.preventDefault();
+  standingsToggle.addEventListener("click", (event) => {
+    event.preventDefault();
 
     showAllStandings = !showAllStandings;
 
@@ -337,29 +383,153 @@
       '[data-conference][aria-selected="true"]'
     );
 
-    renderStandings(selectedButton.dataset.conference);
+    renderStandings(
+      selectedButton?.dataset.conference || "East"
+    );
   });
 
   /* ---------- Games ---------- */
   let gamesData = [];
-  let selectedDateOffset = 0;
 
   async function loadGames() {
+    try {
+      const response = await fetch(`${API_BASE}/api/games`);
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch games");
+      }
+
+      gamesData = await response.json();
+
+      renderGames(selectedDateOffset);
+    } catch (error) {
+      console.error("Unable to load games:", error);
+    }
+  }
+
+  /* ---------- Player Stats ---------- */
+  async function loadPlayers() {
+  try {
+    const response = await fetch(`${API_BASE}/api/players`);
+
+    if (!response.ok) {
+      throw new Error(`Players request failed: ${response.status}`);
+    }
+
+    const players = await response.json();
+
+    if (!Array.isArray(players)) {
+      throw new Error("Unexpected players response format.");
+    }
+
+    playersCache = players;
+
+    console.log(`Loaded ${playersCache.length} players.`);
+  } catch (error) {
+    console.error("Failed to load players:", error);
+  }
+}
+
+function setupPlayerSearch() {
+  const searchInput = document.getElementById("statsPlayerSearch");
+  const resultsContainer = document.getElementById("statsPlayerResults");
+
+  if (!searchInput || !resultsContainer) return;
+
+  searchInput.addEventListener("input", () => {
+    const query = searchInput.value.trim().toLowerCase();
+
+    resultsContainer.innerHTML = "";
+
+    if (!query) return;
+
+    const matches = playersCache
+      .filter(player => player.name.toLowerCase().includes(query))
+      .slice(0, 10);
+
+    if (matches.length === 0) {
+      resultsContainer.innerHTML = "<p>No players found.</p>";
+      return;
+    }
+
+    matches.forEach(player => {
+      const result = document.createElement("button");
+
+      result.type = "button";
+      result.className = "stats-player-result";
+      result.innerHTML = `
+        <span class="stats-player-result__name">${player.name}</span>
+        <span class="stats-player-result__team">${player.team}</span>
+      `;
+
+      result.addEventListener("click", () => {
+        searchInput.value = player.name;
+        resultsContainer.innerHTML = "";
+
+        loadPlayerStats(player);
+      });
+
+      resultsContainer.appendChild(result);
+    });
+  });
+}
+
+async function loadPlayerStats(player) {
+  const profileContainer = document.getElementById("statsPlayerProfile");
+
+  if (!profileContainer) return;
+
+  profileContainer.hidden = false;
+  profileContainer.innerHTML = "<p>Loading player stats...</p>";
+
+  try {
     const response = await fetch(
-      `${API_BASE}/api/games`
+      `${API_BASE}/api/players/${encodeURIComponent(player.player_id)}/stats`
     );
 
     if (!response.ok) {
-      throw new Error("Failed to fetch games");
+      throw new Error(`Player stats request failed: ${response.status}`);
     }
 
-    gamesData = await response.json();
+    const stats = await response.json();
 
-    renderGames(selectedDateOffset);  
+    profileContainer.innerHTML = `
+      <h2>${player.name}</h2>
+      <p>${player.team}</p>
+
+      <div class="stats-player-averages">
+        <div>
+          <span>PPG</span>
+          <strong>${stats.averages.points ?? "N/A"}</strong>
+        </div>
+
+        <div>
+          <span>RPG</span>
+          <strong>${stats.averages.rebounds ?? "N/A"}</strong>
+        </div>
+
+        <div>
+          <span>APG</span>
+          <strong>${stats.averages.assists ?? "N/A"}</strong>
+        </div>
+      </div>
+
+      <p>Based on ${stats.games_played} completed games.</p>
+    `;
+  } catch (error) {
+    console.error("Failed to load player stats:", error);
+    profileContainer.innerHTML = "<p>Unable to load player stats.</p>";
   }
+}
 
   /* ---------- Score change indicator ---------- */
-  function updateTeamScore(node, field, newScore, isNewCard) {
+  function updateTeamScore(
+    node,
+    field,
+    newScore,
+    isNewCard,
+    allowIndicator = true
+  ) {
     const scoreElement = node.querySelector(
       `[data-field="${field}"]`
     );
@@ -367,14 +537,15 @@
     const previousScore = Number(scoreElement.textContent);
     const currentScore = Number(newScore);
 
-    // Only show an indicator for existing cards.
-    if (!isNewCard && currentScore > previousScore) {
+    if (
+      allowIndicator &&
+      !isNewCard &&
+      currentScore > previousScore
+    ) {
       const pointsAdded = currentScore - previousScore;
 
-      // Remove an existing indicator if another score update arrives.
-      const existingIndicator = scoreElement.parentElement.querySelector(
-        ".score-change"
-      );
+      const existingIndicator =
+        scoreElement.parentElement.querySelector(".score-change");
 
       if (existingIndicator) {
         existingIndicator.remove();
@@ -395,11 +566,73 @@
     scoreElement.textContent = currentScore;
   }
 
+  /* ---------- Winner trophy ---------- */
+  function updateWinnerTrophy(node, winnerField) {
+    const homeTeam = node.querySelector(
+      '[data-field="home-team"]'
+    );
+
+    const visitorTeam = node.querySelector(
+      '[data-field="visitor-team"]'
+    );
+
+    // Remove any previous trophy before updating the result.
+    node.querySelectorAll(".winner-trophy").forEach((trophy) => {
+      trophy.remove();
+    });
+
+    if (!winnerField) return;
+
+    const winner = winnerField === "home"
+      ? homeTeam
+      : visitorTeam;
+
+    const trophy = document.createElement("span");
+
+    trophy.className = "winner-trophy";
+    trophy.setAttribute("aria-label", "Winner");
+    trophy.title = "Game winner";
+
+    // Filled cup with outlined handles, stem, and base.
+    trophy.innerHTML = `
+      <svg
+        viewBox="0 0 24 24"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+      >
+        <path
+          d="M7 3.5h10v5a5 5 0 0 1-10 0z"
+          fill="currentColor"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M7 5.5H4.5c0 3.2 1.3 4.8 3.6 5.2M17 5.5h2.5c0 3.2-1.3 4.8-3.6 5.2"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+        />
+        <path
+          d="M12 13.5v4M8.5 20.5h7M10 17.5h4l.5 3h-5z"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    `;
+
+    winner.appendChild(trophy);
+  }
+
   /* ---------- Render Games ---------- */
   function renderGames(offset) {
     const rail = document.getElementById("boardRail");
     const emptyState = document.getElementById("boardEmpty");
-    const tpl = document.getElementById("slotTemplate");
+    const template = document.getElementById("slotTemplate");
 
     const selectedDate = new Date();
     selectedDate.setDate(selectedDate.getDate() + offset);
@@ -429,10 +662,11 @@
       const isNewCard = !node;
 
       if (isNewCard) {
-        node = tpl.content.firstElementChild.cloneNode(true);
+        node = template.content.firstElementChild.cloneNode(true);
         node.dataset.gameId = game.id;
       }
 
+      /* ---------- Team elements ---------- */
       const homeLogo = node.querySelector(
         '[data-field="home-logo"]'
       );
@@ -441,34 +675,71 @@
         '[data-field="visitor-logo"]'
       );
 
-      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
-      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
+      const homeTeam = node.querySelector(
+        '[data-field="home-team"]'
+      );
+
+      const visitorTeam = node.querySelector(
+        '[data-field="visitor-team"]'
+      );
+
+      homeLogo.src =
+        `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
+
+      visitorLogo.src =
+        `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
 
       homeLogo.alt = `${game.home_team} logo`;
       visitorLogo.alt = `${game.visitor_team} logo`;
 
-      node.querySelector(
-        '[data-field="home-team"]'
-      ).textContent = game.home_team;
+      homeTeam.textContent = game.home_team;
+      visitorTeam.textContent = game.visitor_team;
 
-      node.querySelector(
-        '[data-field="visitor-team"]'
-      ).textContent = game.visitor_team;
+      /* ---------- Team order ---------- */
+      // Keep the visitor (away) team above the home team.
+      // Moving the complete rows keeps each logo and score together.
+      const homeRow = homeTeam.closest(".slot__team");
+      const visitorRow = visitorTeam.closest(".slot__team");
 
+      if (homeRow && visitorRow) {
+        node.insertBefore(visitorRow, homeRow);
+      }
+
+      /* ---------- Scores ---------- */
       updateTeamScore(
         node,
         "home-score",
         game.home_team_score,
-        isNewCard
+        isNewCard,
+        game.status_state !== "final"
       );
 
       updateTeamScore(
         node,
         "visitor-score",
         game.visitor_team_score,
-        isNewCard
+        isNewCard,
+        game.status_state !== "final"
       );
 
+      /* ---------- Winner trophy ---------- */
+      let winnerField = null;
+
+      const homeScore = Number(game.home_team_score);
+      const visitorScore = Number(game.visitor_team_score);
+
+      if (
+        game.status_state === "final" &&
+        homeScore !== visitorScore
+      ) {
+        winnerField = homeScore > visitorScore
+          ? "home"
+          : "visitor";
+      }
+
+      updateWinnerTrophy(node, winnerField);
+
+      /* ---------- Game status ---------- */
       const status = node.querySelector(
         '[data-field="status"]'
       );
@@ -494,7 +765,6 @@
               timeZone: userTimeZone
             });
 
-
       } else {
         // Game is currently in progress.
         const period = Number(game.period);
@@ -511,7 +781,8 @@
           const timeoutIndicator = document.createElement("span");
 
           timeoutIndicator.className = "timeout-indicator";
-          timeoutIndicator.textContent = `Timeout - ${game.timeout_team}`;
+          timeoutIndicator.textContent =
+            `Timeout - ${game.timeout_team}`;
 
           status.appendChild(timeoutIndicator);
         }
@@ -525,11 +796,13 @@
 
         } else if (period > 4) {
           const overtimeNumber = period - 4;
+
           const overtimeLabel = overtimeNumber === 1
             ? "OT"
             : `OT${overtimeNumber}`;
 
-          time.textContent = `${overtimeLabel} · ${game.time || ""}`;
+          time.textContent =
+            `${overtimeLabel} · ${game.time || ""}`;
 
         } else {
           const quarterLabels = {
@@ -539,9 +812,11 @@
             4: "4th"
           };
 
-          const quarterLabel = quarterLabels[period] || `Q${period}`;
+          const quarterLabel =
+            quarterLabels[period] || `Q${period}`;
 
-          time.textContent = `${quarterLabel} QTR · ${game.time || ""}`;
+          time.textContent =
+            `${quarterLabel} QTR · ${game.time || ""}`;
         }
       }
 
@@ -554,6 +829,12 @@
   /* ---------- Initial Data Loading ---------- */
   loadStandings();
   loadGames();
+  loadPlayers();
+  setupPlayerSearch();
+
+
+  // Set the initial date label.
+  setDate(0);
 
   /* ---------- Automatic Dashboard Refresh ---------- */
   setInterval(loadGames, 7000);

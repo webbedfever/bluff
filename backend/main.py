@@ -1,30 +1,49 @@
-
 import asyncio
 import os
+import time
 import requests
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
 from dotenv import load_dotenv
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
-from espn_provider import fetch_espn_games, fetch_espn_standings
+
+from espn_provider import (
+    fetch_espn_games,
+    fetch_espn_standings,
+    get_cached_espn_summary,
+    get_espn_summary_last_updated,
+    get_summary_cache_status,
+    extract_espn_plays,
+    extract_espn_player_stats
+)
 
 
 load_dotenv()
 
 
-# API-Sports credentials (kept for the provider-status endpoint)
-api_sports_key = os.getenv("API_SPORTS_KEY")
+# =========================================================
+# Refresh Settings
+# =========================================================
 
+GAMES_REFRESH_SECONDS = 7
+STANDINGS_REFRESH_SECONDS = 300
+PLAYERS_REFRESH_SECONDS = 86400
+LINEUPS_REFRESH_SECONDS = 60
+
+
+# =========================================================
+# API Credentials
+# =========================================================
+
+api_sports_key = os.getenv("API_SPORTS_KEY")
 api_sports_base_url = "https://v2.nba.api-sports.io"
 
 api_sports_headers = {
     "x-apisports-key": api_sports_key
 }
 
-
-# PropLine credentials
 propline_api_key = os.getenv("PROPLINE_API_KEY")
 propline_base_url = "https://api.prop-line.com/v1"
 
@@ -33,39 +52,35 @@ propline_headers = {
 }
 
 
-# Cached NBA games
+# =========================================================
+# Caches
+# =========================================================
+
 games_cache = []
 games_last_updated = None
 
-
-# Cached NBA standings
 standings_cache = []
 standings_last_updated = None
 
-
-# Cached PropLine players
 players_cache = []
 players_last_updated = None
 
-
-# Cached PropLine player stats
 player_stats_cache = {}
 player_stats_last_updated = {}
 
-
-# Cached PropLine lineups
 lineups_cache = []
 lineups_last_updated = None
 
 
-# ---------- Fetch and Cache Data ----------
+# =========================================================
+# Fetch and Cache Data
+# =========================================================
 
 def fetch_games():
     global games_last_updated
 
     games = fetch_espn_games()
 
-    # Update cache only after successful fetch and parsing
     games_cache.clear()
     games_cache.extend(games)
 
@@ -79,7 +94,6 @@ def fetch_standings():
 
     standings = fetch_espn_standings()
 
-    # Update cache only after successful fetch and parsing
     standings_cache.clear()
     standings_cache.extend(standings)
 
@@ -108,7 +122,6 @@ def fetch_players():
     if not isinstance(players, list):
         raise ValueError("Invalid player directory response from PropLine.")
 
-    # Update cache only after successful fetch and validation
     players_cache.clear()
     players_cache.extend(players)
 
@@ -137,7 +150,6 @@ def fetch_lineups():
     if not isinstance(games, list):
         raise ValueError("Invalid lineup response from PropLine.")
 
-    # Update cache only after successful fetch and validation
     lineups_cache.clear()
     lineups_cache.extend(games)
 
@@ -189,8 +201,10 @@ def get_team_lineup(team):
     }
 
 
+
 def fetch_player_stats(player_id):
-    # Check whether we already have recent stats for this player
+    """Fetch player game logs and calculate season, last-five, and archive averages."""
+
     cached_stats = player_stats_cache.get(player_id)
     last_updated = player_stats_last_updated.get(player_id)
 
@@ -221,13 +235,19 @@ def fetch_player_stats(player_id):
         f"{propline_base_url}/sports/basketball_nba/players/{player_name}/games",
         headers=propline_headers,
         params={
-            "limit": 5,
-            "season": "2026-27"
+            "limit": 100
         },
         timeout=20
     )
 
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except requests.exceptions.HTTPError:
+        print("PropLine Player Stats Error")
+        print(f"Status Code: {response.status_code}")
+        print(f"Response: {response.text[:1000]}")
+        print(f"Request URL: {response.url}")
+        raise
 
     stats_data = response.json()
     games = stats_data.get("games", [])
@@ -235,26 +255,60 @@ def fetch_player_stats(player_id):
     completed_games = [
         game for game in games
         if game.get("status") == "final"
-    ][:5]
+    ]
 
-    stat_averages = {}
+    current_season = "2026-27"
 
-    for stat in ("points", "rebounds", "assists"):
-        values = [
-            game["stats"][stat]
-            for game in completed_games
-            if game.get("stats", {}).get(stat) is not None
-        ]
+    season_games = [
+        game for game in completed_games
+        if game.get("season") == current_season
+        and game.get("season_type") == "regular"
+    ]
 
-        stat_averages[stat] = (
-            round(sum(values) / len(values), 1)
-            if values else None
-        )
+    last_five_games = completed_games[:5]
+
+    stat_names = (
+        "points",
+        "rebounds",
+        "assists",
+        "blocks",
+        "steals"
+    )
+
+    def calculate_averages(game_list):
+        averages = {}
+
+        for stat in stat_names:
+            values = [
+                game.get("stats", {}).get(stat)
+                for game in game_list
+                if game.get("stats", {}).get(stat) is not None
+            ]
+
+            averages[stat] = (
+                round(sum(values) / len(values), 1)
+                if values else None
+            )
+
+        return averages
 
     player_stats_cache[player_id] = {
+        "player_id": player_id,
         "player_name": player["name"],
-        "games_played": len(completed_games),
-        "averages": stat_averages
+        "season": {
+            "games_played": len(season_games),
+            "averages": calculate_averages(season_games)
+        },
+        "last_5": {
+            "games_played": len(last_five_games),
+            "averages": calculate_averages(last_five_games)
+        },
+        "career": {
+            "games_available": len(completed_games),
+            "averages": calculate_averages(completed_games),
+            "complete": False,
+            "note": "Based on the available PropLine game-log archive, not the player's full career."
+        }
     }
 
     player_stats_last_updated[player_id] = datetime.now().isoformat()
@@ -262,65 +316,75 @@ def fetch_player_stats(player_id):
     return player_stats_cache[player_id]
 
 
-# ---------- Automatic Refresh Loops ----------
+# =========================================================
+# Automatic Refresh Loops
+# =========================================================
 
 async def refresh_games_loop():
+    """
+    Target a seven-second start-to-start refresh interval.
+
+    The scoreboard and all live game summaries are refreshed
+    together through fetch_games().
+    """
+
     while True:
+        cycle_start = time.monotonic()
+
         try:
             await asyncio.to_thread(fetch_games)
-            await asyncio.sleep(7)
 
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to Retrieve ESPN Games: {e}")
-            await asyncio.sleep(7)
+        except requests.exceptions.RequestException as error:
+            print(f"Failed to Retrieve ESPN Games: {error}")
 
-        except (KeyError, TypeError, ValueError) as e:
-            print(f"Failed to Process ESPN Games: {e}")
-            await asyncio.sleep(7)
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"Failed to Process ESPN Games: {error}")
 
-        except Exception as e:
-            # Keep the loop alive if something unexpected goes wrong
-            print(f"Unexpected error refreshing ESPN Games: {e}")
-            await asyncio.sleep(7)
+        except Exception as error:
+            print(f"Unexpected error refreshing ESPN Games: {error}")
+
+        elapsed = time.monotonic() - cycle_start
+
+        await asyncio.sleep(
+            max(0, GAMES_REFRESH_SECONDS - elapsed)
+        )
 
 
 async def refresh_standings_loop():
     while True:
         try:
             await asyncio.to_thread(fetch_standings)
-            await asyncio.sleep(300)
+            await asyncio.sleep(STANDINGS_REFRESH_SECONDS)
 
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to Retrieve ESPN Standings: {e}")
-            await asyncio.sleep(300)
+        except requests.exceptions.RequestException as error:
+            print(f"Failed to Retrieve ESPN Standings: {error}")
+            await asyncio.sleep(STANDINGS_REFRESH_SECONDS)
 
-        except (KeyError, TypeError, ValueError) as e:
-            print(f"Failed to Process ESPN Standings: {e}")
-            await asyncio.sleep(300)
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"Failed to Process ESPN Standings: {error}")
+            await asyncio.sleep(STANDINGS_REFRESH_SECONDS)
 
-        except Exception as e:
-            # Keep the loop alive if something unexpected goes wrong
-            print(f"Unexpected error refreshing ESPN Standings: {e}")
-            await asyncio.sleep(300)
+        except Exception as error:
+            print(f"Unexpected error refreshing ESPN Standings: {error}")
+            await asyncio.sleep(STANDINGS_REFRESH_SECONDS)
 
 
 async def refresh_players_loop():
     while True:
         try:
             await asyncio.to_thread(fetch_players)
-            await asyncio.sleep(86400)  # 24 hours
+            await asyncio.sleep(PLAYERS_REFRESH_SECONDS)
 
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to Retrieve PropLine Players: {e}")
-            await asyncio.sleep(300)  # retry failures after 5 minutes
-
-        except (KeyError, TypeError, ValueError) as e:
-            print(f"Failed to Process PropLine Players: {e}")
+        except requests.exceptions.RequestException as error:
+            print(f"Failed to Retrieve PropLine Players: {error}")
             await asyncio.sleep(300)
 
-        except Exception as e:
-            # Keep the loop alive if something unexpected goes wrong
-            print(f"Unexpected error refreshing PropLine Players: {e}")
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"Failed to Process PropLine Players: {error}")
+            await asyncio.sleep(300)
+
+        except Exception as error:
+            print(f"Unexpected error refreshing PropLine Players: {error}")
             await asyncio.sleep(300)
 
 
@@ -328,23 +392,24 @@ async def refresh_lineups_loop():
     while True:
         try:
             await asyncio.to_thread(fetch_lineups)
-            await asyncio.sleep(60)
+            await asyncio.sleep(LINEUPS_REFRESH_SECONDS)
 
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to Retrieve PropLine Lineups: {e}")
-            await asyncio.sleep(60)
+        except requests.exceptions.RequestException as error:
+            print(f"Failed to Retrieve PropLine Lineups: {error}")
+            await asyncio.sleep(LINEUPS_REFRESH_SECONDS)
 
-        except (KeyError, TypeError, ValueError) as e:
-            print(f"Failed to Process PropLine Lineups: {e}")
-            await asyncio.sleep(60)
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"Failed to Process PropLine Lineups: {error}")
+            await asyncio.sleep(LINEUPS_REFRESH_SECONDS)
 
-        except Exception as e:
-            # Keep the loop alive if something unexpected goes wrong
-            print(f"Unexpected error refreshing PropLine Lineups: {e}")
-            await asyncio.sleep(60)
+        except Exception as error:
+            print(f"Unexpected error refreshing PropLine Lineups: {error}")
+            await asyncio.sleep(LINEUPS_REFRESH_SECONDS)
 
 
-# ---------- FastAPI Lifespan ----------
+# =========================================================
+# FastAPI Lifespan
+# =========================================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -383,11 +448,13 @@ app.add_middleware(
     ],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
 
 
-# ---------- Routes ----------
+# =========================================================
+# General Routes
+# =========================================================
 
 @app.get("/")
 def home():
@@ -405,7 +472,7 @@ def about():
             "you are diving into stat comparisons or just checking tonight's action, "
             "it is designed to keep the game front and center without clutter."
         ),
-        "status": "in development",
+        "status": "in development"
     }
 
 
@@ -418,12 +485,13 @@ def provider_status():
     )
 
     response.raise_for_status()
-    status_data = response.json()
 
-    return status_data
+    return response.json()
 
 
-# ---------- Games ----------
+# =========================================================
+# Games
+# =========================================================
 
 @app.get("/api/games/test")
 def test_games():
@@ -440,7 +508,104 @@ def get_games():
     return games_cache
 
 
-# ---------- Standings ----------
+# =========================================================
+# Live Game Data
+# =========================================================
+
+def get_game_summary_or_404(game_id):
+    summary = get_cached_espn_summary(game_id)
+
+    if summary is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "No cached ESPN summary is available for this game yet. "
+                "The game may not be live, or its summary has not loaded."
+            )
+        )
+
+    return summary
+
+
+@app.get("/api/games/{game_id}/summary")
+def get_game_summary(game_id: str):
+    """
+    Return the complete cached ESPN summary.
+
+    This does not make another ESPN request.
+    """
+
+    summary = get_game_summary_or_404(game_id)
+
+    return {
+        "game_id": game_id,
+        "last_updated": get_espn_summary_last_updated(game_id),
+        "summary": summary
+    }
+
+
+@app.get("/api/games/{game_id}/plays")
+def get_game_plays(game_id: str):
+    """Return cached play-by-play for a game."""
+
+    summary = get_game_summary_or_404(game_id)
+
+    plays = extract_espn_plays(summary)
+
+    return {
+        "game_id": game_id,
+        "last_updated": get_espn_summary_last_updated(game_id),
+        "count": len(plays),
+        "plays": plays
+    }
+
+
+@app.get("/api/games/{game_id}/live-stats")
+def get_game_live_stats(game_id: str):
+    """Return cached live player box scores for a game."""
+
+    summary = get_game_summary_or_404(game_id)
+
+    teams = extract_espn_player_stats(summary)
+
+    return {
+        "game_id": game_id,
+        "last_updated": get_espn_summary_last_updated(game_id),
+        "team_count": len(teams),
+        "teams": teams
+    }
+
+
+@app.get("/api/games/{game_id}/live-data")
+def get_game_live_data(game_id: str):
+    """
+    Return both play-by-play and live player statistics.
+
+    Both are extracted from the same cached ESPN summary.
+    """
+
+    summary = get_game_summary_or_404(game_id)
+
+    plays = extract_espn_plays(summary)
+    teams = extract_espn_player_stats(summary)
+
+    return {
+        "game_id": game_id,
+        "last_updated": get_espn_summary_last_updated(game_id),
+        "plays": {
+            "count": len(plays),
+            "items": plays
+        },
+        "player_stats": {
+            "team_count": len(teams),
+            "teams": teams
+        }
+    }
+
+
+# =========================================================
+# Standings
+# =========================================================
 
 @app.get("/api/standings/test")
 def test_standings():
@@ -457,7 +622,9 @@ def get_standings():
     return standings_cache
 
 
-# ---------- Cache Status ----------
+# =========================================================
+# Cache Status
+# =========================================================
 
 @app.get("/api/cache-status")
 def cache_status():
@@ -484,11 +651,14 @@ def cache_status():
             "loaded": len(lineups_cache) > 0,
             "count": len(lineups_cache),
             "last_updated": lineups_last_updated
-        }
+        },
+        "live_summaries": get_summary_cache_status()
     }
 
 
-# ---------- PropLine Players ----------
+# =========================================================
+# PropLine Players
+# =========================================================
 
 @app.get("/api/players/test")
 def test_propline_players():
@@ -500,9 +670,7 @@ def test_propline_players():
 
     response = requests.get(
         f"{propline_base_url}/sports/basketball_nba/players/ids",
-        headers={
-            "X-API-Key": propline_api_key
-        },
+        headers=propline_headers,
         timeout=20
     )
 
@@ -526,6 +694,72 @@ def get_players():
 def get_lineups():
     return lineups_cache
 
+@app.get("/api/groups/eligible-players")
+def get_eligible_group_players():
+    eligible_players = []
+    now = datetime.now(timezone.utc)
+
+    for game in games_cache:
+        if game.get("postponed"):
+            continue
+
+        if game.get("status_state") == "final":
+            continue
+
+        scheduled_start = game.get("scheduled_start")
+
+        if not scheduled_start:
+            continue
+
+        try:
+            game_start = datetime.fromisoformat(
+                scheduled_start.replace("Z", "+00:00")
+            )
+
+            if game_start.tzinfo is None:
+                game_start = game_start.replace(
+                    tzinfo=timezone.utc
+                )
+
+        except (TypeError, ValueError):
+            continue
+
+        if now > game_start + timedelta(minutes=3):
+            continue
+
+        lineup_game = find_matching_lineup(game)
+
+        if not lineup_game:
+            continue
+
+        for team in lineup_game.get("teams", []):
+            if team.get("status") not in ("expected", "confirmed"):
+                continue
+
+            for player in team.get("players", []):
+                if player.get("role") not in ("starter", "bench"):
+                    continue
+
+                if team.get("status") not in ("expected", "confirmed"):
+                    continue
+
+                eligible_players.append({
+                    "player_id": player.get("player_id"),
+                    "player_name": player.get("player_name"),
+                    "position": player.get("position"),
+                    "role": player.get("role"),
+                    "team": team.get("team"),
+                    "team_abbr": team.get("team_abbr"),
+                    "game_id": game.get("id"),
+                    "scheduled_start": scheduled_start,
+                    "home_team": game.get("home_team"),
+                    "visitor_team": game.get("visitor_team")
+                })
+
+    return {
+        "count": len(eligible_players),
+        "players": eligible_players
+    }
 
 @app.get("/api/players/stats-test")
 def test_player_stats():
@@ -569,6 +803,10 @@ def test_propline_lineups():
     return response.json()
 
 
+# =========================================================
+# Lineup Matching
+# =========================================================
+
 @app.get("/api/games/matching-test")
 def test_matching_games():
     matches = []
@@ -601,8 +839,13 @@ def test_matching_games():
                         "game_date": lineup_game["game_date"],
                         "source_game_id": lineup_game.get("source_game_id")
                     },
-                    "ids_match": str(espn_game["id"]) == str(lineup_game["event_id"]),
-                    "dates_match": espn_game["date"] == lineup_game["game_date"]
+                    "ids_match": (
+                        str(espn_game["id"])
+                        == str(lineup_game["event_id"])
+                    ),
+                    "dates_match": (
+                        espn_game["date"] == lineup_game["game_date"]
+                    )
                 })
 
     return {
@@ -619,7 +862,10 @@ def test_game_lineups(game_id: str):
     )
 
     if not game:
-        raise HTTPException(status_code=404, detail="Game not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Game not found."
+        )
 
     lineup_game = find_matching_lineup(game)
 
@@ -641,6 +887,7 @@ def test_game_lineups(game_id: str):
             "visitor": teams.get(game["visitor_abbreviation"])
         }
     }
+
 
 @app.get("/api/games/{game_id}/lineups")
 def get_game_lineups(game_id: str):
@@ -683,13 +930,21 @@ def get_game_lineups(game_id: str):
                     player["recent_stats"] = fetch_player_stats(
                         player["player_id"]
                     )
-                except (ValueError, requests.exceptions.RequestException):
+                except (
+                    ValueError,
+                    requests.exceptions.RequestException
+                ):
                     player["recent_stats"] = None
 
     return {
         "game": game,
         "lineups": lineups
     }
+
+
+# =========================================================
+# Historical Player Stats
+# =========================================================
 
 @app.get("/api/players/{player_id}/stats-test")
 def test_player_stats_by_id(player_id: str):
@@ -729,15 +984,16 @@ def test_player_stats_by_id(player_id: str):
 
     return response.json()
 
+
 @app.get("/api/players/{player_id}/stats")
 def get_player_stats(player_id: str):
     try:
         return fetch_player_stats(player_id)
 
-    except ValueError as e:
+    except ValueError as error:
         raise HTTPException(
             status_code=404,
-            detail=str(e)
+            detail=str(error)
         )
 
     except requests.exceptions.RequestException:
