@@ -265,7 +265,8 @@ def get_live_timeout(event):
 # =========================================================
 
 def fetch_espn_games():
-    today = date.today()
+    # Use Central time: production servers (Render) run on UTC.
+    today = datetime.now(ZoneInfo("America/Chicago")).date()
 
     params = {
         "dates": today.strftime("%Y%m")

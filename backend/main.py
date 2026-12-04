@@ -278,6 +278,11 @@ async def refresh_games_loop():
             print(f"Failed to Process ESPN Games: {e}")
             await asyncio.sleep(7)
 
+        except Exception as e:
+            # Keep the loop alive if something unexpected goes wrong
+            print(f"Unexpected error refreshing ESPN Games: {e}")
+            await asyncio.sleep(7)
+
 
 async def refresh_standings_loop():
     while True:
@@ -293,6 +298,11 @@ async def refresh_standings_loop():
             print(f"Failed to Process ESPN Standings: {e}")
             await asyncio.sleep(300)
 
+        except Exception as e:
+            # Keep the loop alive if something unexpected goes wrong
+            print(f"Unexpected error refreshing ESPN Standings: {e}")
+            await asyncio.sleep(300)
+
 
 async def refresh_players_loop():
     while True:
@@ -302,11 +312,16 @@ async def refresh_players_loop():
 
         except requests.exceptions.RequestException as e:
             print(f"Failed to Retrieve PropLine Players: {e}")
-            await asyncio.sleep(86400)
+            await asyncio.sleep(300)  # retry failures after 5 minutes
 
         except (KeyError, TypeError, ValueError) as e:
             print(f"Failed to Process PropLine Players: {e}")
-            await asyncio.sleep(86400)
+            await asyncio.sleep(300)
+
+        except Exception as e:
+            # Keep the loop alive if something unexpected goes wrong
+            print(f"Unexpected error refreshing PropLine Players: {e}")
+            await asyncio.sleep(300)
 
 
 async def refresh_lineups_loop():
@@ -321,6 +336,11 @@ async def refresh_lineups_loop():
 
         except (KeyError, TypeError, ValueError) as e:
             print(f"Failed to Process PropLine Lineups: {e}")
+            await asyncio.sleep(60)
+
+        except Exception as e:
+            # Keep the loop alive if something unexpected goes wrong
+            print(f"Unexpected error refreshing PropLine Lineups: {e}")
             await asyncio.sleep(60)
 
 
