@@ -359,6 +359,81 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   outline: none;
 }
 
+/* =========================================================
+   Groups
+   ========================================================= */
+
+.groups-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--s-6);
+}
+
+.groups-actions {
+  display: flex;
+  gap: var(--s-3);
+  margin-bottom: var(--s-6);
+}
+
+.groups-btn {
+  height: 40px;
+  padding: 0 var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-2);
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.groups-btn:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.groups-btn--primary {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+
+.groups-btn--primary:hover {
+  background: var(--text-2);
+  border-color: var(--text-2);
+  color: var(--bg);
+}
+
+.groups-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+
+.group-member {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.group-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 220px;
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color 0.15s var(--ease),
+              background-color 0.15s var(--ease);
+}
+
+.group-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
 /* ---------- Today in the NBA ---------- */
 .today { padding-bottom: var(--s-6); border-bottom: 1px solid var(--line); }
 
