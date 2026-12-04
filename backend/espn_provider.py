@@ -1,7 +1,10 @@
 
 import requests
-from datetime import date, datetime
+import time
+from datetime import datetime
 from zoneinfo import ZoneInfo
+from threading import RLock
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 # =========================================================
@@ -27,6 +30,144 @@ ESPN_HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Accept": "application/json"
 }
+
+# Target refresh interval for live game summaries.
+SUMMARY_CACHE_TTL = 0
+
+# Limit simultaneous ESPN summary requests.
+SUMMARY_MAX_WORKERS = 4
+
+REQUEST_TIMEOUT = 10
+
+
+# =========================================================
+# Summary Cache
+# =========================================================
+
+# Each game has one cached summary containing BOTH:
+# - Play-by-play
+# - Player box-score statistics
+#
+# This prevents separate requests for those categories.
+
+summary_cache = {}
+summary_cache_lock = RLock()
+
+
+def fetch_espn_summary(event_id):
+    """
+    Retrieve and cache the complete ESPN game summary.
+
+    The summary contains play-by-play and player box scores.
+    Existing cached data is retained if a refresh fails.
+    """
+
+    event_id = str(event_id)
+    now = time.monotonic()
+
+    with summary_cache_lock:
+        cached = summary_cache.get(event_id)
+
+        if cached:
+            last_attempt = cached.get("last_attempt", 0)
+
+            if now - last_attempt < SUMMARY_CACHE_TTL:
+                return cached.get("data")
+
+            old_data = cached.get("data")
+            old_updated = cached.get("last_updated")
+        else:
+            old_data = None
+            old_updated = None
+
+        summary_cache[event_id] = {
+            "data": old_data,
+            "last_attempt": now,
+            "last_updated": old_updated
+        }
+
+    try:
+        response = requests.get(
+            ESPN_SUMMARY_URL,
+            headers=ESPN_HEADERS,
+            params={"event": event_id},
+            timeout=REQUEST_TIMEOUT
+        )
+
+        response.raise_for_status()
+
+        summary_data = response.json()
+
+        if not isinstance(summary_data, dict):
+            raise ValueError("Invalid ESPN summary response.")
+
+        updated_at = datetime.now(
+            ZoneInfo("America/Chicago")
+        ).isoformat()
+
+        with summary_cache_lock:
+            summary_cache[event_id] = {
+                "data": summary_data,
+                "last_attempt": time.monotonic(),
+                "last_updated": updated_at
+            }
+
+        return summary_data
+
+    except (requests.RequestException, ValueError, TypeError) as error:
+        print(
+            f"ESPN summary request failed for game {event_id}:",
+            error
+        )
+
+        # Keep the previous response if one exists.
+        with summary_cache_lock:
+            cached = summary_cache.get(event_id)
+
+            if cached:
+                return cached.get("data")
+
+        return None
+
+
+def get_cached_espn_summary(event_id):
+    """Return the latest cached summary without making an API request."""
+
+    with summary_cache_lock:
+        cached = summary_cache.get(str(event_id))
+
+        if not cached:
+            return None
+
+        return cached.get("data")
+
+
+def get_espn_summary_last_updated(event_id):
+    """Return the last successful summary refresh timestamp."""
+
+    with summary_cache_lock:
+        cached = summary_cache.get(str(event_id))
+
+        if not cached:
+            return None
+
+        return cached.get("last_updated")
+
+
+def get_summary_cache_status():
+    """Return summary cache information for the backend status route."""
+
+    with summary_cache_lock:
+        return {
+            "cached_games": len(summary_cache),
+            "games": {
+                event_id: {
+                    "last_updated": entry.get("last_updated"),
+                    "loaded": entry.get("data") is not None
+                }
+                for event_id, entry in summary_cache.items()
+            }
+        }
 
 
 # =========================================================
@@ -141,7 +282,6 @@ def normalize_game(event):
         "postseason": season_type == 3,
         "postponed": postponed,
 
-        # Timeout information
         "is_timeout": False,
         "timeout_team": None,
 
@@ -161,103 +301,247 @@ def normalize_game(event):
 
 
 # =========================================================
+# Play-by-Play Extraction
+# =========================================================
+
+def extract_espn_plays(summary_data):
+    """
+    Extract plays from a cached ESPN summary.
+
+    Original ESPN play fields are preserved so future features
+    can use additional information without another API request.
+    """
+
+    if not isinstance(summary_data, dict):
+        return []
+
+    plays = summary_data.get("plays", [])
+
+    if not isinstance(plays, list):
+        return []
+
+    normalized_plays = []
+
+    for index, play in enumerate(plays):
+        if not isinstance(play, dict):
+            continue
+
+        normalized_play = dict(play)
+
+        normalized_play["sequence"] = index
+
+        normalized_plays.append(normalized_play)
+
+    return normalized_plays
+
+
+# =========================================================
+# Live Player Statistics Extraction
+# =========================================================
+
+PLAYER_STAT_ALIASES = {
+    "MIN": "minutes",
+    "FG": "field_goals",
+    "3PT": "three_pointers",
+    "FT": "free_throws",
+    "OREB": "offensive_rebounds",
+    "DREB": "defensive_rebounds",
+    "REB": "rebounds",
+    "AST": "assists",
+    "STL": "steals",
+    "BLK": "blocks",
+    "TO": "turnovers",
+    "PF": "personal_fouls",
+    "+/-": "plus_minus",
+    "PTS": "points"
+}
+
+
+def extract_espn_player_stats(summary_data):
+    """
+    Extract the live player box score from an ESPN summary.
+
+    ESPN supplies statistic names and values as parallel arrays.
+    This function converts them into dictionaries for the frontend.
+    """
+
+    if not isinstance(summary_data, dict):
+        return []
+
+    boxscore = summary_data.get("boxscore", {})
+
+    if not isinstance(boxscore, dict):
+        return []
+
+    player_groups = boxscore.get("players", [])
+
+    if not isinstance(player_groups, list):
+        return []
+
+    teams = {}
+
+    for group in player_groups:
+        if not isinstance(group, dict):
+            continue
+
+        team_data = group.get("team", {})
+
+        team_id = str(team_data.get("id", ""))
+
+        if not team_id:
+            continue
+
+        if team_id not in teams:
+            teams[team_id] = {
+                "team_id": team_id,
+                "team": team_data.get("displayName"),
+                "team_abbreviation": team_data.get("abbreviation"),
+                "players": {}
+            }
+
+        statistics_groups = group.get("statistics", [])
+
+        if not isinstance(statistics_groups, list):
+            continue
+
+        for stat_group in statistics_groups:
+            if not isinstance(stat_group, dict):
+                continue
+
+            names = stat_group.get("names", [])
+            athletes = stat_group.get("athletes", [])
+
+            if not isinstance(names, list):
+                continue
+
+            if not isinstance(athletes, list):
+                continue
+
+            for athlete_entry in athletes:
+                if not isinstance(athlete_entry, dict):
+                    continue
+
+                athlete = athlete_entry.get("athlete", {})
+
+                if not isinstance(athlete, dict):
+                    continue
+
+                player_id = str(athlete.get("id", ""))
+
+                if not player_id:
+                    continue
+
+                if player_id not in teams[team_id]["players"]:
+                    teams[team_id]["players"][player_id] = {
+                        "player_id": player_id,
+                        "name": athlete.get("displayName"),
+                        "short_name": athlete.get("shortName"),
+                        "jersey": athlete.get("jersey"),
+                        "position": (
+                            athlete.get("position", {}).get("abbreviation")
+                            if isinstance(athlete.get("position"), dict)
+                            else athlete.get("position")
+                        ),
+                        "stats": {}
+                    }
+
+                player = teams[team_id]["players"][player_id]
+
+                values = athlete_entry.get("stats", [])
+
+                if not isinstance(values, list):
+                    continue
+
+                for index, stat_name in enumerate(names):
+                    if index >= len(values):
+                        continue
+
+                    value = values[index]
+
+                    player["stats"][stat_name] = value
+
+                    alias = PLAYER_STAT_ALIASES.get(
+                        str(stat_name).upper()
+                    )
+
+                    if alias:
+                        player[alias] = value
+
+    result = []
+
+    for team in teams.values():
+        team["players"] = list(team["players"].values())
+        result.append(team)
+
+    return result
+
+
+# =========================================================
 # Live Timeout Detection
 # =========================================================
 
-def get_live_timeout(event):
+def get_live_timeout(event, summary_data=None):
     """
-    Check the latest ESPN play for a timeout.
+    Detect whether the latest play is a timeout.
 
-    Returns:
-        (True, team_location) if the latest play is a timeout.
-        (False, None) otherwise.
+    Uses the summary already fetched for this game.
+    Does NOT make another ESPN request.
     """
 
-    event_id = event.get("id")
+    if not isinstance(summary_data, dict):
+        return False, None
 
-    if not event_id:
+    plays = summary_data.get("plays", [])
+
+    if not isinstance(plays, list) or not plays:
         return False, None
 
     try:
-        response = requests.get(
-            ESPN_SUMMARY_URL,
-            headers=ESPN_HEADERS,
-            params={"event": event_id},
-            timeout=10
-        )
-
-        response.raise_for_status()
-
-        summary_data = response.json()
-        plays = summary_data.get("plays", [])
-
-        if not isinstance(plays, list) or not plays:
-            return False, None
-
-        # Find the most recent play using its sequence number.
-        # Fall back to the last item if sequence numbers are missing.
-        try:
-            latest_play = max(
-                plays,
-                key=lambda play: int(
-                    play.get("sequenceNumber", 0)
-                )
+        latest_play = max(
+            plays,
+            key=lambda play: int(
+                play.get("sequenceNumber", 0)
             )
-        except (TypeError, ValueError):
-            latest_play = plays[-1]
-
-        play_type = (
-            latest_play.get("type", {}).get("text", "")
         )
+    except (TypeError, ValueError):
+        latest_play = plays[-1]
 
-        play_text = latest_play.get("text", "")
+    play_type = (
+        latest_play.get("type", {}).get("text", "")
+    )
 
-        is_timeout = (
-            "timeout" in play_type.lower()
-            or "timeout" in play_text.lower()
-        )
+    play_text = latest_play.get("text", "")
 
-        if not is_timeout:
-            return False, None
+    is_timeout = (
+        "timeout" in str(play_type).lower()
+        or "timeout" in str(play_text).lower()
+    )
 
-        # Identify the team that called the timeout.
-        timeout_team_id = str(
-            latest_play.get("team", {}).get("id", "")
-        )
+    if not is_timeout:
+        return False, None
 
-        competitors = (
-            event.get("competitions", [{}])[0]
-            .get("competitors", [])
-        )
+    timeout_team_id = str(
+        latest_play.get("team", {}).get("id", "")
+    )
 
-        for competitor in competitors:
-            team = competitor.get("team", {})
+    competitors = (
+        event.get("competitions", [{}])[0]
+        .get("competitors", [])
+    )
 
-            if str(team.get("id", "")) == timeout_team_id:
-                team_location = (
-                    team.get("location")
-                    or team.get("shortDisplayName")
-                    or team.get("displayName")
-                )
+    for competitor in competitors:
+        team = competitor.get("team", {})
 
-                return True, team_location
+        if str(team.get("id", "")) == timeout_team_id:
+            team_location = (
+                team.get("location")
+                or team.get("shortDisplayName")
+                or team.get("displayName")
+            )
 
-        # ESPN did not provide a team we could identify.
-        return True, None
+            return True, team_location
 
-    except requests.RequestException as error:
-        print(
-            f"ESPN timeout request failed for event {event_id}:",
-            error
-        )
-
-    except (ValueError, TypeError, AttributeError) as error:
-        print(
-            f"Error processing timeout data for event {event_id}:",
-            error
-        )
-
-    return False, None
+    return True, None
 
 
 # =========================================================
@@ -265,8 +549,17 @@ def get_live_timeout(event):
 # =========================================================
 
 def fetch_espn_games():
-    # Use Central time: production servers (Render) run on UTC.
-    today = datetime.now(ZoneInfo("America/Chicago")).date()
+    """
+    Fetch the league scoreboard, then retrieve each live game's
+    complete summary.
+
+    Summary requests are limited to four concurrent requests.
+    Each summary is cached and reused for all game-level features.
+    """
+
+    today = datetime.now(
+        ZoneInfo("America/Chicago")
+    ).date()
 
     params = {
         "dates": today.strftime("%Y%m")
@@ -276,7 +569,7 @@ def fetch_espn_games():
         ESPN_SCOREBOARD_URL,
         headers=ESPN_HEADERS,
         params=params,
-        timeout=10
+        timeout=REQUEST_TIMEOUT
     )
 
     response.raise_for_status()
@@ -285,19 +578,74 @@ def fetch_espn_games():
 
     events = scoreboard_data.get("events", [])
 
+    live_events = []
+
+    for event in events:
+        competition = event.get("competitions", [{}])[0]
+
+        status = (
+            competition.get("status")
+            or event.get("status")
+            or {}
+        )
+
+        state = status.get("type", {}).get("state")
+
+        if state == "in":
+            live_events.append(event)
+
+    summaries = {}
+
+    if live_events:
+        with ThreadPoolExecutor(
+            max_workers=SUMMARY_MAX_WORKERS
+        ) as executor:
+
+            futures = {
+                executor.submit(
+                    fetch_espn_summary,
+                    event["id"]
+                ): event["id"]
+                for event in live_events
+                if event.get("id")
+            }
+
+            for future in as_completed(futures):
+                event_id = futures[future]
+
+                try:
+                    summaries[event_id] = future.result()
+                except Exception as error:
+                    print(
+                        f"Unexpected summary error for {event_id}:",
+                        error
+                    )
+
     games = []
 
     for event in events:
-        game = normalize_game(event)
+        try:
+            game = normalize_game(event)
 
-        # Only check ESPN's play-by-play summary for live games.
-        if game["status_state"] == "in_progress":
-            is_timeout, timeout_team = get_live_timeout(event)
+            if game["status_state"] == "in_progress":
+                summary_data = summaries.get(event["id"])
 
-            game["is_timeout"] = is_timeout
-            game["timeout_team"] = timeout_team
+                is_timeout, timeout_team = get_live_timeout(
+                    event,
+                    summary_data
+                )
 
-        games.append(game)
+                game["is_timeout"] = is_timeout
+                game["timeout_team"] = timeout_team
+
+            games.append(game)
+
+        except (KeyError, TypeError, ValueError) as error:
+            print(
+                f"Failed to normalize ESPN game "
+                f"{event.get('id', 'unknown')}:",
+                error
+            )
 
     return games
 
@@ -419,9 +767,7 @@ def normalize_standings_entry(entry, conference, fallback_rank):
 # =========================================================
 
 def collect_conference_entries(node, inherited_conference=None):
-    """
-    Recursively find Eastern and Western conference standings.
-    """
+    """Recursively find Eastern and Western conference standings."""
 
     if not isinstance(node, dict):
         return []
@@ -473,7 +819,7 @@ def fetch_espn_standings():
     response = requests.get(
         ESPN_STANDINGS_URL,
         headers=ESPN_HEADERS,
-        timeout=10
+        timeout=REQUEST_TIMEOUT
     )
 
     response.raise_for_status()
