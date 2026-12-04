@@ -5,6 +5,16 @@
 (function () {
   "use strict";
 
+  /* ---------- Backend API location ----------
+     Local testing talks to the FastAPI server on your machine.
+     After the backend is deployed on Render, paste its URL into
+     PRODUCTION_API_BASE (no trailing slash). */
+  const LOCAL_API_BASE = "http://127.0.0.1:8000";
+  const PRODUCTION_API_BASE = "https://YOUR-BACKEND.onrender.com";
+  const API_BASE = ["localhost", "127.0.0.1", ""].includes(location.hostname)
+    ? LOCAL_API_BASE
+    : PRODUCTION_API_BASE;
+
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup"];
   const views = document.querySelectorAll("[data-view]");
@@ -224,7 +234,7 @@
 
   async function loadStandings() {
     const response = await fetch(
-      "http://127.0.0.1:8000/api/standings"
+      `${API_BASE}/api/standings`
     );
 
     if (!response.ok) {
@@ -328,7 +338,7 @@
 
   async function loadGames() {
     const response = await fetch(
-      "http://127.0.0.1:8000/api/games"
+      `${API_BASE}/api/games`
     );
 
     if (!response.ok) {
