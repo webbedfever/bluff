@@ -1,10 +1,10 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Bluff — NBA hub</title>
-  <link rel="icon" type="image/jpeg" href="assets/bluff-logos/b_bluff_logo.jpg">  
   <meta name="theme-color" content="#000000" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -15,6 +15,7 @@
   />
 
   <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/group.css" />
 </head>
 
 <body>
@@ -40,6 +41,18 @@
     <symbol id="i-signal" viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 13v7"/></symbol>
     <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5c0 3 1.5 4.5 3.7 4.8M16 6h3.5c0 3-1.5 4.5-3.7 4.8M12 13v4M8.5 20.5h7M10 17h4l.5 3.5h-5z"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <!-- Group detail icons -->
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></symbol>
+    <symbol id="i-userplus" viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.5"/><path d="M3.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M19 8v6M16 11h6"/></symbol>
+    <symbol id="i-door" viewBox="0 0 24 24"><path d="M14 4h4.5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H14M10 8l-4 4 4 4M6 12h10"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+    <symbol id="i-snake" viewBox="0 0 24 24"><path d="M4 7h14l-3-3M20 17H6l3 3"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></symbol>
   </svg>
 
   <a class="skip-link" href="#main">Skip to content</a>
@@ -48,11 +61,12 @@
     <!-- ============ Sidebar ============ -->
     <aside class="sidebar" aria-label="Primary">
       <a class="brand" href="#home" aria-label="Bluff home">
-        <img
-          class="brand__logo"
-          src="assets/bluff-logos/full_bluff_logo.jpg"
-          alt="Bluff"
-        />
+        <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="14" fill="var(--accent)" />
+          <path d="M16 2v28M2 16h28M7 5.5c4.5 3 6.5 6.5 6.5 10.5S11.5 23.5 7 26.5M25 5.5c-4.5 3-6.5 6.5-6.5 10.5s2 7.5 6.5 10.5"
+                fill="none" stroke="#000" stroke-width="1.8" />
+        </svg>
+        <span class="brand__word">Bluff</span>
       </a>
 
       <nav class="nav">
@@ -92,11 +106,12 @@
     <div class="main-col">
       <header class="topbar">
         <a class="topbar__brand" href="#home" aria-label="Bluff home">
-          <img
-            class="brand__logo"
-            src="assets/bluff-logos/full_bluff_logo.jpg"
-            alt="Bluff"
-          />
+          <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+            <circle cx="16" cy="16" r="14" fill="var(--accent)" />
+            <path d="M16 2v28M2 16h28M7 5.5c4.5 3 6.5 6.5 6.5 10.5S11.5 23.5 7 26.5M25 5.5c-4.5 3-6.5 6.5-6.5 10.5s2 7.5 6.5 10.5"
+                  fill="none" stroke="#000" stroke-width="1.8" />
+          </svg>
+          <span class="brand__word">Bluff</span>
         </a>
 
         <label class="search">
@@ -402,38 +417,12 @@
 
               </div>
             </a>
-            <a href="#groups/weekend-crew" class="group-card">
-            <div class="group-card__header">
-              <h2>Weekend Crew</h2>
-              <span>3 Members</span>
-            </div>
-
-            <div class="group-card__members">
-
-              <div class="group-member">
-                <div class="group-member__avatar">
-                  <svg class="icon"><use href="#i-user"/></svg>
-                </div>
-                <span>Alex</span>
-              </div>
-
-              <div class="group-member">
-                <div class="group-member__avatar">
-                  <svg class="icon"><use href="#i-user"/></svg>
-                </div>
-                <span>Jordan</span>
-              </div>
-
-              <div class="group-member">
-                <div class="group-member__avatar">
-                  <svg class="icon"><use href="#i-user"/></svg>
-                </div>
-                <span>Chris</span>
-              </div>
-
-            </div>
-          </a>
           </div>
+        </section>
+
+        <!-- ================= GROUP DETAIL (rendered by js/group.js) ================= -->
+        <section class="view" data-view="group" hidden>
+          <div id="groupApp" class="g-app"></div>
         </section>
 
         <section class="view view--placeholder" data-view="predictions" hidden>
@@ -465,33 +454,8 @@
       <a class="tabbar__item" href="#predictions" data-route="predictions"><svg class="icon"><use href="#i-predict"/></svg><span>Predict</span></a>
     </nav>
   </div>
-    <!-- Mobile App Download Popup -->
-    <div class="app-download-popup" id="appDownloadPopup" hidden>
-      <button
-        class="app-download-popup__close"
-        id="closeAppDownload"
-        aria-label="Close popup"
-      >
-        &times;
-      </button>
 
-      <div class="app-download-popup__content">
-        <img
-          src="assets/bluff-logos/b_bluff_logo.jpg"
-          alt="Bluff"
-          class="app-download-popup__logo"
-        />
-
-        <div class="app-download-popup__text">
-          <h2>Take Bluff With You</h2>
-          <p>Get the full Bluff experience on your phone.</p>
-        </div>
-      </div>
-
-      <button class="app-download-popup__button" id="downloadAppButton">
-        Download the App
-      </button>
-    </div>
   <script src="js/app.js"></script>
+  <script src="js/group.js"></script>
 </body>
 </html>
