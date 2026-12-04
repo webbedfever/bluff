@@ -1,8 +1,10 @@
-
 import asyncio
 import os
+import re
+import threading
 import time
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
@@ -16,7 +18,8 @@ from espn_provider import (
     get_espn_summary_last_updated,
     get_summary_cache_status,
     extract_espn_plays,
-    extract_espn_player_stats
+    extract_espn_player_stats,
+    normalize_abbreviation
 )
 
 
@@ -40,6 +43,11 @@ PREGAME_REFRESH_WINDOW_MINUTES = 40
 
 # Recent player minutes
 PLAYER_MINUTES_CACHE_SECONDS = 86400     # 24 hours
+PLAYER_MINUTES_RETRY_SECONDS = 900       # retry failed PropLine requests after 15 minutes
+PROPLINE_MAX_WORKERS = 3                 # simultaneous PropLine game-log requests
+
+# Groups rotations
+ROTATION_RETRY_SECONDS = 300             # rebuild incomplete rotations after 5 minutes
 
 
 # =========================================================
@@ -93,6 +101,15 @@ injury_report_last_updated = None
 # Prevent duplicate player-minutes requests
 player_minutes_cache = {}
 player_minutes_last_updated = {}
+
+# PropLine directory indexed by ESPN athlete ID
+players_by_espn_id = {}
+players_by_espn_id_source = None
+
+# Groups rotations per team
+rotation_cache = {}
+rotation_locks = {}
+rotation_locks_guard = threading.Lock()
 
 
 # =========================================================
@@ -169,8 +186,8 @@ def fetch_games():
 
     games = fetch_espn_games()
 
-    games_cache.clear()
-    games_cache.extend(games)
+    # Replace in one step so requests never see an empty list mid-refresh.
+    games_cache[:] = games
 
     games_last_updated = datetime.now().isoformat()
 
@@ -210,8 +227,8 @@ def fetch_players():
     if not isinstance(players, list):
         raise ValueError("Invalid player directory response from PropLine.")
 
-    players_cache.clear()
-    players_cache.extend(players)
+    # Replace in one step so requests never see an empty list mid-refresh.
+    players_cache[:] = players
 
     players_last_updated = datetime.now().isoformat()
 
@@ -281,6 +298,18 @@ ESPN_INJURIES_URL = (
     "sports/basketball/nba/injuries"
 )
 
+DEPTH_CHART_POSITION_ORDER = ["pg", "sg", "sf", "pf", "c"]
+
+# Statuses that remove a player from Groups eligibility.
+# Day-To-Day players stay eligible.
+EXCLUDED_INJURY_STATUSES = {"out", "suspension", "suspended"}
+
+# ESPN's injury report has no athlete "id" field; the ID is in the links.
+ESPN_ATHLETE_ID_PATTERNS = (
+    re.compile(r"/id/(\d+)"),
+    re.compile(r"~a:(\d+)")
+)
+
 
 def fetch_espn_depth_chart(team_abbr, force=False):
     """
@@ -297,7 +326,6 @@ def fetch_espn_depth_chart(team_abbr, force=False):
         team_abbr.lower()
     )
 
-    # Check whether the cached depth chart is still fresh.
     cached_chart = depth_charts_cache.get(team_abbr)
     last_updated = depth_charts_last_updated.get(team_abbr)
 
@@ -326,16 +354,12 @@ def fetch_espn_depth_chart(team_abbr, force=False):
 
         return data
 
-    except requests.exceptions.RequestException as error:
+    except (requests.exceptions.RequestException, ValueError) as error:
         print(
             f"Failed to retrieve ESPN depth chart for "
             f"{team_abbr}: {error}"
         )
         return cached_chart
-
-    except requests.exceptions.RequestException as error:
-        print(f"Failed to retrieve ESPN depth chart for {team_abbr}: {error}")
-        return depth_charts_cache.get(team_abbr)
 
 
 def fetch_espn_injury_report():
@@ -358,9 +382,78 @@ def fetch_espn_injury_report():
 
         return data
 
-    except requests.exceptions.RequestException as error:
+    except (requests.exceptions.RequestException, ValueError) as error:
         print(f"Failed to retrieve ESPN injury report: {error}")
         return injury_report_cache
+
+
+def extract_espn_athlete_id(athlete):
+    """Return an ESPN athlete ID from an athlete object's id, uid or links."""
+
+    if not isinstance(athlete, dict):
+        return None
+
+    athlete_id = athlete.get("id")
+
+    if athlete_id not in (None, ""):
+        return str(athlete_id)
+
+    match = ESPN_ATHLETE_ID_PATTERNS[1].search(str(athlete.get("uid") or ""))
+
+    if match:
+        return match.group(1)
+
+    for link in athlete.get("links") or []:
+        if not isinstance(link, dict):
+            continue
+
+        href = str(link.get("href") or "")
+
+        for pattern in ESPN_ATHLETE_ID_PATTERNS:
+            match = pattern.search(href)
+
+            if match:
+                return match.group(1)
+
+    return None
+
+
+def is_excluded_injury_status(status):
+    """Out and Suspension exclude a player; Day-To-Day does not."""
+
+    value = str(status or "").strip().lower()
+
+    return (
+        value in EXCLUDED_INJURY_STATUSES
+        or value.startswith("out ")
+        or "suspen" in value
+    )
+
+
+def get_injury_statuses():
+    """
+    Return {espn_athlete_id: status} for players listed as Out or
+    Suspension in ESPN's league-wide injury report.
+    """
+
+    statuses = {}
+
+    for team in injury_report_cache.get("injuries", []) or []:
+        for injury in team.get("injuries", []) or []:
+            status = (
+                injury.get("status")
+                or (injury.get("type") or {}).get("description")
+            )
+
+            if not is_excluded_injury_status(status):
+                continue
+
+            athlete_id = extract_espn_athlete_id(injury.get("athlete"))
+
+            if athlete_id:
+                statuses[athlete_id] = status
+
+    return statuses
 
 
 def get_injured_player_ids():
@@ -368,25 +461,92 @@ def get_injured_player_ids():
     Return ESPN athlete IDs for players listed as Out or Suspension.
     Day-To-Day players remain eligible.
     """
-    excluded_statuses = {"out", "suspension"}
-    excluded_ids = set()
 
-    injuries = injury_report_cache.get("injuries", [])
+    return set(get_injury_statuses())
 
-    for team in injuries:
-        for injury in team.get("injuries", []):
-            status = str(injury.get("status", "")).strip().lower()
 
-            if status not in excluded_statuses:
+def collect_espn_depth_chart(team_abbr):
+    """
+    Read a team's cached ESPN depth chart.
+
+    Each athlete appears once, with every position they are listed at,
+    their best (lowest) depth rank, and starter=True if they are first
+    at any position. Returns None if no depth chart is cached.
+    """
+
+    team_abbr = team_abbr.upper()
+    data = depth_charts_cache.get(team_abbr)
+
+    if not data or not data.get("depthchart"):
+        return None
+
+    positions = data["depthchart"][0].get("positions") or {}
+
+    ordered_positions = [
+        position for position in DEPTH_CHART_POSITION_ORDER
+        if position in positions
+    ] + [
+        position for position in positions
+        if position not in DEPTH_CHART_POSITION_ORDER
+    ]
+
+    league_injuries = get_injury_statuses()
+    players = {}
+
+    for position in ordered_positions:
+        athletes = (positions.get(position) or {}).get("athletes") or []
+
+        for rank, athlete in enumerate(athletes, start=1):
+            athlete_id = extract_espn_athlete_id(athlete)
+
+            if not athlete_id:
                 continue
 
-            athlete = injury.get("athlete", {})
-            athlete_id = athlete.get("id")
+            player = players.get(athlete_id)
 
-            if athlete_id is not None:
-                excluded_ids.add(str(athlete_id))
+            if player is None:
+                player = {
+                    "espn_athlete_id": athlete_id,
+                    "name": athlete.get("displayName"),
+                    "position": position,
+                    "positions": {},
+                    "depth_rank": rank,
+                    "starter": False,
+                    "injury_status": None
+                }
+                players[athlete_id] = player
 
-    return excluded_ids
+            player["positions"].setdefault(position, rank)
+
+            if rank < player["depth_rank"]:
+                player["depth_rank"] = rank
+                player["position"] = position
+
+            if rank == 1:
+                player["starter"] = True
+
+            injury_status = league_injuries.get(athlete_id)
+
+            if not injury_status:
+                for injury in athlete.get("injuries") or []:
+                    if (
+                        isinstance(injury, dict)
+                        and is_excluded_injury_status(injury.get("status"))
+                    ):
+                        injury_status = injury.get("status")
+                        break
+
+            if injury_status:
+                player["injury_status"] = injury_status
+
+    all_players = list(players.values())
+
+    return {
+        "positions": ordered_positions,
+        "players": [p for p in all_players if not p["injury_status"]],
+        "injured": [p for p in all_players if p["injury_status"]]
+    }
+
 
 def get_espn_depth_chart_players(team_abbr):
     """
@@ -396,77 +556,266 @@ def get_espn_depth_chart_players(team_abbr):
     Players listed as Out or Suspension are excluded.
     """
 
-    depth_chart_data = depth_charts_cache.get(team_abbr)
+    chart = collect_espn_depth_chart(team_abbr)
 
-    if not depth_chart_data:
-        return []
+    return chart["players"] if chart else []
 
-    depth_chart = depth_chart_data.get("depthchart", [])
 
-    if not depth_chart:
-        return []
-
-    positions = depth_chart[0].get("positions", {})
-    excluded_ids = get_injured_player_ids()
-
-    players = []
-    seen_ids = set()
-
-    for position, position_data in positions.items():
-        athletes = position_data.get("athletes", [])
-
-        for rank, athlete in enumerate(athletes):
-            athlete_id = str(athlete.get("id", ""))
-
-            if not athlete_id or athlete_id in seen_ids:
-                continue
-
-            if athlete_id in excluded_ids:
-                continue
-
-            seen_ids.add(athlete_id)
-
-            players.append({
-                "espn_athlete_id": athlete_id,
-                "name": athlete.get("displayName"),
-                "position": position,
-                "depth_rank": rank + 1,
-                "starter": rank == 0
-            })
-
-    return players
-
-def get_espn_starters(team_abbr):
+def get_espn_starters(team_abbr, candidates=None):
     """
     Select five unique starters from the team's depth chart.
 
-    Takes the first available player at each position, then
-    fills any missing spots using the next available depth-chart players.
+    1. Each position's first-listed player.
+    2. Positions still open take their next available player.
+    3. Any remaining spots go to the best-ranked remaining players.
     """
 
-    players = get_espn_depth_chart_players(team_abbr)
+    if candidates is None:
+        candidates = get_espn_depth_chart_players(team_abbr)
+
+    positions = DEPTH_CHART_POSITION_ORDER + sorted({
+        position
+        for player in candidates
+        for position in player["positions"]
+        if position not in DEPTH_CHART_POSITION_ORDER
+    })
 
     starters = []
-    seen_ids = set()
+    chosen_ids = set()
+    open_positions = []
 
-    # First choice: top player at each position.
-    for player in players:
-        if player["starter"] and player["espn_athlete_id"] not in seen_ids:
-            starters.append(player)
-            seen_ids.add(player["espn_athlete_id"])
+    for position in positions:
+        listed = [
+            player for player in candidates
+            if player["positions"].get(position) == 1
+            and player["espn_athlete_id"] not in chosen_ids
+        ]
 
-    # Fill any remaining spots with the next available players.
-    for player in players:
+        if listed and len(starters) < 5:
+            starters.append(listed[0])
+            chosen_ids.add(listed[0]["espn_athlete_id"])
+        else:
+            open_positions.append(position)
+
+    for position in open_positions:
         if len(starters) >= 5:
             break
 
-        athlete_id = player["espn_athlete_id"]
+        options = [
+            player for player in candidates
+            if position in player["positions"]
+            and player["espn_athlete_id"] not in chosen_ids
+        ]
 
-        if athlete_id not in seen_ids:
+        if options:
+            best = min(options, key=lambda player: player["positions"][position])
+            starters.append(best)
+            chosen_ids.add(best["espn_athlete_id"])
+
+    for player in sorted(candidates, key=lambda player: player["depth_rank"]):
+        if len(starters) >= 5:
+            break
+
+        if player["espn_athlete_id"] not in chosen_ids:
             starters.append(player)
-            seen_ids.add(athlete_id)
+            chosen_ids.add(player["espn_athlete_id"])
 
     return starters[:5]
+
+
+def get_propline_player_by_espn_id(espn_athlete_id):
+    """Look up a PropLine directory player by ESPN athlete ID."""
+
+    global players_by_espn_id, players_by_espn_id_source
+
+    source = (players_last_updated, len(players_cache))
+
+    if players_by_espn_id_source != source:
+        players_by_espn_id = {
+            str(player.get("espn_athlete_id")): player
+            for player in players_cache
+            if player.get("espn_athlete_id") not in (None, "")
+            and player.get("player_id")
+        }
+        players_by_espn_id_source = source
+
+    return players_by_espn_id.get(str(espn_athlete_id))
+
+
+def get_minutes_for_players(player_ids):
+    """Look up recent minutes for several players, a few PropLine requests at a time."""
+
+    if not player_ids:
+        return {}
+
+    with ThreadPoolExecutor(max_workers=PROPLINE_MAX_WORKERS) as executor:
+        results = executor.map(get_player_minutes_by_player_id, player_ids)
+
+        return dict(zip(player_ids, results))
+
+
+def build_team_rotation(team_abbr):
+    """
+    Build a team's Groups rotation: five ESPN depth-chart starters and
+    three bench players ranked by average minutes over their last five
+    completed games.
+
+    Only players with a PropLine player_id can be picked, so ID matching
+    happens before selection. Returns (rotation, diagnostics).
+    """
+
+    team_abbr = team_abbr.upper()
+
+    diagnostics = {
+        "team_abbr": team_abbr,
+        "depth_chart_available": False,
+        "depth_chart_players": 0,
+        "injured_excluded": [],
+        "no_propline_match": [],
+        "no_minutes_data": [],
+        "starters_found": 0,
+        "bench_found": 0,
+        "complete": False
+    }
+
+    chart = collect_espn_depth_chart(team_abbr)
+
+    if chart is None:
+        diagnostics["reason"] = "depth_chart_unavailable"
+        return [], diagnostics
+
+    diagnostics["depth_chart_available"] = True
+    diagnostics["depth_chart_players"] = (
+        len(chart["players"]) + len(chart["injured"])
+    )
+    diagnostics["injured_excluded"] = [
+        {
+            "name": player["name"],
+            "espn_athlete_id": player["espn_athlete_id"],
+            "status": player["injury_status"]
+        }
+        for player in chart["injured"]
+    ]
+
+    matched = []
+
+    for player in chart["players"]:
+        propline_player = get_propline_player_by_espn_id(
+            player["espn_athlete_id"]
+        )
+
+        if not propline_player:
+            diagnostics["no_propline_match"].append({
+                "name": player["name"],
+                "espn_athlete_id": player["espn_athlete_id"],
+                "depth_rank": player["depth_rank"]
+            })
+            continue
+
+        matched.append({
+            **player,
+            "player_id": propline_player["player_id"]
+        })
+
+    starters = get_espn_starters(team_abbr, matched)
+    starter_ids = {player["espn_athlete_id"] for player in starters}
+
+    bench_candidates = [
+        player for player in matched
+        if player["espn_athlete_id"] not in starter_ids
+    ]
+
+    minutes = get_minutes_for_players(
+        [player["player_id"] for player in bench_candidates]
+    )
+
+    bench = []
+
+    for player in bench_candidates:
+        result = minutes.get(player["player_id"]) or {
+            "minutes": None,
+            "status": "request_failed"
+        }
+        average_minutes = result.get("minutes")
+
+        if average_minutes is None or average_minutes <= 0:
+            diagnostics["no_minutes_data"].append({
+                "name": player["name"],
+                "player_id": player["player_id"],
+                "reason": (
+                    "zero_minutes"
+                    if average_minutes is not None
+                    else result.get("status")
+                )
+            })
+            continue
+
+        bench.append({**player, "average_minutes": average_minutes})
+
+    bench.sort(
+        key=lambda player: (-player["average_minutes"], player["depth_rank"])
+    )
+    bench = bench[:3]
+
+    rotation = (
+        [{**player, "role": "starter"} for player in starters]
+        + [{**player, "role": "bench"} for player in bench]
+    )
+
+    diagnostics["starters_found"] = len(starters)
+    diagnostics["bench_found"] = len(bench)
+    diagnostics["complete"] = len(starters) == 5 and len(bench) == 3
+
+    if not diagnostics["complete"]:
+        print(
+            f"Incomplete Groups rotation for {team_abbr}: "
+            f"{len(starters)} starters, {len(bench)} bench "
+            f"(injured {len(chart['injured'])}, "
+            f"unmatched {len(diagnostics['no_propline_match'])}, "
+            f"no minutes {len(diagnostics['no_minutes_data'])})"
+        )
+
+    return rotation, diagnostics
+
+
+def get_cached_team_rotation(team_abbr):
+    """
+    Return (rotation, diagnostics) for a team, rebuilding only when its
+    depth chart, the injury report or the PropLine directory changed.
+    Incomplete rotations are retried after ROTATION_RETRY_SECONDS.
+    """
+
+    team_abbr = team_abbr.upper()
+
+    with rotation_locks_guard:
+        lock = rotation_locks.setdefault(team_abbr, threading.Lock())
+
+    with lock:
+        key = (
+            depth_charts_last_updated.get(team_abbr),
+            injury_report_last_updated,
+            players_last_updated
+        )
+
+        cached = rotation_cache.get(team_abbr)
+
+        if cached and cached["key"] == key:
+            age = time.time() - cached["built_at"]
+
+            if cached["diagnostics"]["complete"] or age < ROTATION_RETRY_SECONDS:
+                return cached["rotation"], cached["diagnostics"]
+
+        rotation, diagnostics = build_team_rotation(team_abbr)
+
+        rotation_cache[team_abbr] = {
+            "key": key,
+            "built_at": time.time(),
+            "rotation": rotation,
+            "diagnostics": diagnostics
+        }
+
+        return rotation, diagnostics
+
 
 def get_espn_eight_player_rotation(team_abbr):
     """
@@ -476,68 +825,524 @@ def get_espn_eight_player_rotation(team_abbr):
     across their last five completed games.
     """
 
-    depth_chart_players = get_espn_depth_chart_players(team_abbr)
+    rotation, _ = get_cached_team_rotation(team_abbr)
 
-    if not depth_chart_players:
-        return []
+    return rotation
 
-    starters = get_espn_starters(team_abbr)
 
-    if len(starters) < 5:
-        print(
-            f"Only found {len(starters)} starters for {team_abbr}. "
-            "Skipping incomplete rotation."
+def game_in_pick_window(game, now=None):
+    """Picks open four hours before tipoff and close three minutes after."""
+
+    if game.get("postponed") or game.get("status_state") == "final":
+        return False
+
+    scheduled_start = game.get("scheduled_start")
+
+    if not scheduled_start:
+        return False
+
+    try:
+        game_start = datetime.fromisoformat(
+            scheduled_start.replace("Z", "+00:00")
         )
-        return []
+    except (TypeError, ValueError):
+        return False
 
-    starter_ids = {
-        player["espn_athlete_id"]
-        for player in starters
-    }
+    if game_start.tzinfo is None:
+        game_start = game_start.replace(tzinfo=timezone.utc)
 
-    bench_candidates = [
-        player for player in depth_chart_players
-        if player["espn_athlete_id"] not in starter_ids
-    ]
+    now = now or datetime.now(timezone.utc)
 
-    # Rank non-starters by their recent playing time.
-    for player in bench_candidates:
-        try:
-            player["average_minutes"] = get_player_minutes(
-                player["espn_athlete_id"]
-            )
-        except (
-            requests.exceptions.RequestException,
-            ValueError,
-            KeyError,
-            TypeError
-        ) as error:
-            print(
-                f"Could not retrieve minutes for "
-                f"{player.get('name')}: {error}"
-            )
-            player["average_minutes"] = None
-
-    bench_candidates = [
-        player for player in bench_candidates
-        if player.get("average_minutes") is not None
-    ]
-
-    bench_candidates.sort(
-        key=lambda player: player["average_minutes"],
-        reverse=True
+    return (
+        game_start - timedelta(hours=4)
+        <= now
+        <= game_start + timedelta(minutes=3)
     )
 
-    selected_bench = bench_candidates[:3]
 
-    # Label each player's role.
-    for player in starters:
-        player["role"] = "starter"
+def warm_group_rotations():
+    """Build rotations for teams in the pick window so the endpoint stays fast."""
 
-    for player in selected_bench:
-        player["role"] = "bench"
+    teams = set()
 
-    return starters + selected_bench
+    for game in list(games_cache):
+        if game_in_pick_window(game):
+            for team_abbr in (
+                game.get("home_abbreviation"),
+                game.get("visitor_abbreviation")
+            ):
+                if team_abbr:
+                    teams.add(team_abbr)
+
+    for team_abbr in sorted(teams):
+        try:
+            get_cached_team_rotation(team_abbr)
+        except Exception as error:
+            print(f"Failed to build Groups rotation for {team_abbr}: {error}")
+
+
+def get_game_eligible_players(game, now=None):
+    """
+    The Groups eligible-player pool for one ESPN game: each team's ESPN
+    eight-player rotation, only while the game is in the pick window.
+    Used by both the eligible-players endpoint and the player props.
+    Returns (players, team_diagnostics).
+    """
+
+    if not game_in_pick_window(game, now):
+        return [], []
+
+    players = []
+    team_diagnostics = []
+    seen_player_ids = set()
+
+    game_teams = [
+        {
+            "team": game.get("home_team"),
+            "team_abbr": game.get("home_abbreviation")
+        },
+        {
+            "team": game.get("visitor_team"),
+            "team_abbr": game.get("visitor_abbreviation")
+        }
+    ]
+
+    for team in game_teams:
+        team_abbr = team.get("team_abbr")
+
+        if not team_abbr:
+            continue
+
+        rotation, diagnostics = get_cached_team_rotation(team_abbr)
+
+        team_diagnostics.append({
+            "game_id": game.get("id"),
+            **diagnostics
+        })
+
+        for player in rotation:
+            player_key = str(player["player_id"])
+
+            if player_key in seen_player_ids:
+                continue
+
+            seen_player_ids.add(player_key)
+
+            players.append({
+                "player_id": player["player_id"],
+                "espn_athlete_id": player["espn_athlete_id"],
+                "player_name": player.get("name"),
+                "position": (player.get("position") or "").upper(),
+                "role": player.get("role"),
+                "status": "expected",
+                "average_minutes": player.get("average_minutes"),
+                "team": team.get("team"),
+                "team_abbr": team_abbr,
+                "game_id": game.get("id"),
+                "scheduled_start": game.get("scheduled_start"),
+                "home_team": game.get("home_team"),
+                "visitor_team": game.get("visitor_team")
+            })
+
+    return players, team_diagnostics
+
+
+# =========================================================
+# PropLine Event to ESPN Game Matching
+# =========================================================
+
+# Every name, nickname and abbreviation PropLine or ESPN might use for a team.
+NBA_TEAM_ALIASES = {
+    "ATL": ["Atlanta Hawks", "Hawks"],
+    "BOS": ["Boston Celtics", "Celtics"],
+    "BKN": ["Brooklyn Nets", "Nets", "BRK"],
+    "CHA": ["Charlotte Hornets", "Hornets", "CHO"],
+    "CHI": ["Chicago Bulls", "Bulls"],
+    "CLE": ["Cleveland Cavaliers", "Cavaliers", "Cavs"],
+    "DAL": ["Dallas Mavericks", "Mavericks", "Mavs"],
+    "DEN": ["Denver Nuggets", "Nuggets"],
+    "DET": ["Detroit Pistons", "Pistons"],
+    "GSW": ["Golden State Warriors", "Warriors", "GS"],
+    "HOU": ["Houston Rockets", "Rockets"],
+    "IND": ["Indiana Pacers", "Pacers"],
+    "LAC": ["LA Clippers", "Los Angeles Clippers", "Clippers"],
+    "LAL": ["Los Angeles Lakers", "LA Lakers", "Lakers"],
+    "MEM": ["Memphis Grizzlies", "Grizzlies"],
+    "MIA": ["Miami Heat", "Heat"],
+    "MIL": ["Milwaukee Bucks", "Bucks"],
+    "MIN": ["Minnesota Timberwolves", "Timberwolves", "Wolves"],
+    "NOP": ["New Orleans Pelicans", "Pelicans", "NO", "NOR"],
+    "NYK": ["New York Knicks", "Knicks", "NY"],
+    "OKC": ["Oklahoma City Thunder", "Thunder"],
+    "ORL": ["Orlando Magic", "Magic"],
+    "PHI": ["Philadelphia 76ers", "76ers", "Sixers"],
+    "PHX": ["Phoenix Suns", "Suns", "PHO"],
+    "POR": ["Portland Trail Blazers", "Trail Blazers", "Blazers"],
+    "SAC": ["Sacramento Kings", "Kings"],
+    "SAS": ["San Antonio Spurs", "Spurs", "SA"],
+    "TOR": ["Toronto Raptors", "Raptors"],
+    "UTA": ["Utah Jazz", "Jazz", "UTAH"],
+    "WAS": ["Washington Wizards", "Wizards", "WSH"]
+}
+
+# A PropLine event and an ESPN game must start within this many minutes.
+EVENT_MATCH_TOLERANCE_MINUTES = 180
+
+PLAYER_PROP_MARKETS = (
+    "player_points",
+    "player_rebounds",
+    "player_assists",
+    "player_steals",
+    "player_blocks"
+)
+
+
+def normalize_team_key(value):
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+TEAM_KEY_TO_ABBR = {}
+
+for _abbr, _aliases in NBA_TEAM_ALIASES.items():
+    for _alias in [_abbr] + _aliases:
+        TEAM_KEY_TO_ABBR[normalize_team_key(_alias)] = _abbr
+
+# Longest first, so "hornets" is checked before "nets".
+TEAM_NICKNAME_KEYS = sorted(
+    (key for key in TEAM_KEY_TO_ABBR if len(key) >= 4),
+    key=len,
+    reverse=True
+)
+
+logged_unmatched_events = set()
+
+
+def resolve_team_abbr(value):
+    """
+    Return a team's standard abbreviation (e.g. "LAC") from a full name,
+    nickname or abbreviation, or None if it can't be identified.
+    """
+
+    if isinstance(value, dict):
+        value = (
+            value.get("abbreviation")
+            or value.get("abbr")
+            or value.get("name")
+            or value.get("full_name")
+            or value.get("displayName")
+        )
+
+    if not value:
+        return None
+
+    text = str(value).strip()
+    abbreviation = normalize_abbreviation(text.upper())
+
+    if abbreviation in NBA_TEAM_ALIASES:
+        return abbreviation
+
+    key = normalize_team_key(text)
+
+    if key in TEAM_KEY_TO_ABBR:
+        return TEAM_KEY_TO_ABBR[key]
+
+    for nickname in TEAM_NICKNAME_KEYS:
+        if key.endswith(nickname):
+            return TEAM_KEY_TO_ABBR[nickname]
+
+    return None
+
+
+def parse_utc_datetime(value):
+    """Parse ISO timestamps (with or without Z, seconds or milliseconds) or epoch values as UTC."""
+
+    if value in (None, ""):
+        return None
+
+    try:
+        if isinstance(value, (int, float)):
+            seconds = value / 1000 if value > 100_000_000_000 else value
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+
+        text = str(value).strip().replace("Z", "+00:00")
+
+        if "T" not in text and " " in text:
+            text = text.replace(" ", "T", 1)
+
+        parsed = datetime.fromisoformat(text)
+
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+
+    return parsed.astimezone(timezone.utc)
+
+
+def match_propline_event_to_espn_game(event, games=None):
+    """
+    Find the ESPN game for a PropLine odds event.
+
+    Both teams must match (by standard abbreviation) and the start times
+    must be within EVENT_MATCH_TOLERANCE_MINUTES. Returns (game, status);
+    game is None when no single game matches reliably.
+    """
+
+    games = list(games_cache) if games is None else games
+
+    home_abbr = resolve_team_abbr(
+        event.get("home_team_abbr") or event.get("home_team")
+    )
+    away_abbr = resolve_team_abbr(
+        event.get("away_team_abbr") or event.get("away_team")
+    )
+
+    if not home_abbr or not away_abbr or home_abbr == away_abbr:
+        return None, "unrecognized_team"
+
+    event_start = parse_utc_datetime(event.get("commence_time"))
+
+    if event_start is None:
+        return None, "missing_start_time"
+
+    candidates = []
+
+    for game in games:
+        if game.get("postponed"):
+            continue
+
+        game_teams = {
+            game.get("home_abbreviation"),
+            game.get("visitor_abbreviation")
+        }
+
+        if game_teams != {home_abbr, away_abbr}:
+            continue
+
+        game_start = parse_utc_datetime(game.get("scheduled_start"))
+
+        if game_start is None:
+            continue
+
+        difference = abs((game_start - event_start).total_seconds()) / 60
+
+        if difference <= EVENT_MATCH_TOLERANCE_MINUTES:
+            candidates.append((difference, game))
+
+    if not candidates:
+        return None, "no_espn_game"
+
+    candidates.sort(key=lambda candidate: candidate[0])
+
+    if len(candidates) > 1 and candidates[1][0] - candidates[0][0] < 60:
+        return None, "ambiguous"
+
+    game = candidates[0][1]
+
+    if game.get("home_abbreviation") == home_abbr:
+        return game, "matched"
+
+    return game, "matched_home_away_swapped"
+
+
+def get_propline_events(props_data):
+    """Return the list of odds events from PropLine's response."""
+
+    if isinstance(props_data, list):
+        return props_data
+
+    if isinstance(props_data, dict):
+        for key in ("events", "data", "odds", "games"):
+            if isinstance(props_data.get(key), list):
+                return props_data[key]
+
+        if "bookmakers" in props_data:
+            return [props_data]
+
+    return []
+
+
+def log_unmatched_event(event, status):
+    """Log each unmatched PropLine event once per odds refresh."""
+
+    key = (str(event.get("id")), status, player_props_last_updated)
+
+    if key in logged_unmatched_events:
+        return
+
+    logged_unmatched_events.add(key)
+
+    print(
+        f"PropLine event {event.get('id')} not matched to an ESPN game "
+        f"({status}): {event.get('away_team')} @ {event.get('home_team')}, "
+        f"{event.get('commence_time')}"
+    )
+
+
+def build_player_props(include_diagnostics=False):
+    """
+    Combine each game's ESPN eligible players with their DraftKings props.
+
+    Each PropLine event is matched to its ESPN game, then only outcomes
+    for that game's ESPN eligible players are kept. Players from other
+    games are never attached, even if they have props.
+    """
+
+    props_data = fetch_player_props()
+    games = list(games_cache)
+    now = datetime.now(timezone.utc)
+
+    results_by_game = {}
+    diagnostics = []
+
+    for event in get_propline_events(props_data):
+        if not isinstance(event, dict):
+            continue
+
+        event_id = str(event.get("id"))
+        game, match_status = match_propline_event_to_espn_game(event, games)
+
+        diagnostic = {
+            "event_id": event_id,
+            "home_team": event.get("home_team"),
+            "away_team": event.get("away_team"),
+            "commence_time": event.get("commence_time"),
+            "match": match_status,
+            "espn_game_id": str(game.get("id")) if game else None,
+            "eligible_players": 0,
+            "players_with_props": 0
+        }
+        diagnostics.append(diagnostic)
+
+        if game is None:
+            log_unmatched_event(event, match_status)
+            continue
+
+        espn_game_id = str(game.get("id"))
+        result = results_by_game.get(espn_game_id)
+
+        if result is None:
+            eligible_players, _ = get_game_eligible_players(game, now)
+
+            if not eligible_players:
+                diagnostic["skipped"] = "outside_pick_window_or_no_rotation"
+                continue
+
+            game_players = {}
+
+            for player in eligible_players:
+                player_key = str(player["player_id"])
+
+                if player_key in game_players:
+                    continue
+
+                game_players[player_key] = {
+                    "player_id": player["player_id"],
+                    "player_name": player["player_name"],
+                    "espn_athlete_id": player["espn_athlete_id"],
+                    "team": player["team"],
+                    "team_abbr": player["team_abbr"],
+                    "position": player["position"],
+                    "role": player["role"],
+                    "status": player["status"],
+                    "average_minutes": player["average_minutes"],
+                    "props": {}
+                }
+
+            result = {
+                "event_id": event_id,
+                "espn_game_id": espn_game_id,
+                "home_team": event.get("home_team"),
+                "away_team": event.get("away_team"),
+                "commence_time": event.get("commence_time"),
+                "players": game_players,
+                "seen_outcomes": set()
+            }
+            results_by_game[espn_game_id] = result
+
+        else:
+            print(
+                f"PropLine event {event_id} matched ESPN game {espn_game_id}, "
+                f"already matched by event {result['event_id']}; merging props."
+            )
+
+        game_players = result["players"]
+        seen_outcomes = result["seen_outcomes"]
+
+        for bookmaker in event.get("bookmakers", []) or []:
+            if bookmaker.get("key") != "draftkings":
+                continue
+
+            for market in bookmaker.get("markets", []) or []:
+                if market.get("line_type") != "main":
+                    continue
+
+                market_key = market.get("key")
+
+                if market_key not in PLAYER_PROP_MARKETS:
+                    continue
+
+                for outcome in market.get("outcomes", []) or []:
+                    player_id = outcome.get("player_id")
+
+                    if player_id is None:
+                        continue
+
+                    # Only this game's ESPN eligible players.
+                    player = game_players.get(str(player_id))
+
+                    if not player:
+                        continue
+
+                    outcome_key = (
+                        str(player_id),
+                        market_key,
+                        outcome.get("book_outcome_id")
+                        or (
+                            outcome.get("name"),
+                            outcome.get("point"),
+                            outcome.get("price")
+                        )
+                    )
+
+                    if outcome_key in seen_outcomes:
+                        continue
+
+                    seen_outcomes.add(outcome_key)
+
+                    player["props"].setdefault(market_key, []).append({
+                        "sportsbook": bookmaker.get("title"),
+                        "sportsbook_key": bookmaker.get("key"),
+                        "book_event_id": bookmaker.get("book_event_id"),
+                        "market": market_key,
+                        "side": outcome.get("name"),
+                        "line": outcome.get("point"),
+                        "odds": outcome.get("price"),
+                        "book_outcome_id": outcome.get("book_outcome_id")
+                    })
+
+        diagnostic["eligible_players"] = len(game_players)
+        diagnostic["players_with_props"] = sum(
+            1 for player in game_players.values() if player["props"]
+        )
+
+    results = []
+
+    for result in results_by_game.values():
+        results.append({
+            "event_id": result["event_id"],
+            "espn_game_id": result["espn_game_id"],
+            "home_team": result["home_team"],
+            "away_team": result["away_team"],
+            "commence_time": result["commence_time"],
+            "players": list(result["players"].values())
+        })
+
+    if include_diagnostics:
+        return results, diagnostics
+
+    return results
 
 
 def find_matching_lineup(game):
@@ -636,6 +1441,18 @@ def fetch_player_stats(player_id):
         if game.get("status") == "final"
     ]
 
+    # Newest first, so last_5 is the five most recent completed games.
+    def game_date(game):
+        return str(
+            game.get("game_date")
+            or game.get("date")
+            or game.get("commence_time")
+            or ""
+        )
+
+    if completed_games and all(game_date(game) for game in completed_games):
+        completed_games.sort(key=game_date, reverse=True)
+
     current_season = "2026-27"
 
     season_games = [
@@ -699,6 +1516,58 @@ def fetch_player_stats(player_id):
     return player_stats_cache[player_id]
 
 
+def get_player_minutes_by_player_id(player_id):
+    """
+    Return {"minutes": float | None, "status": str} for a PropLine player.
+
+    status is "ok", "no_completed_games", "no_minutes_stat" or
+    "request_failed". Every result is cached: successful lookups and
+    players with no usable game logs for 24 hours, failed requests for
+    15 minutes, so the same player is never requested on every call.
+    """
+
+    cached = player_minutes_cache.get(player_id)
+    last_updated = player_minutes_last_updated.get(player_id)
+
+    if cached is not None and last_updated is not None:
+        ttl = (
+            PLAYER_MINUTES_RETRY_SECONDS
+            if cached["status"] == "request_failed"
+            else PLAYER_MINUTES_CACHE_SECONDS
+        )
+
+        if time.time() - last_updated < ttl:
+            return cached
+
+    try:
+        stats = fetch_player_stats(player_id)
+        last_five = stats.get("last_5", {})
+        minutes = last_five.get("averages", {}).get("minutes")
+
+        if not last_five.get("games_played"):
+            status = "no_completed_games"
+        elif minutes is None:
+            status = "no_minutes_stat"
+        else:
+            status = "ok"
+
+        result = {"minutes": minutes, "status": status}
+
+    except (
+        requests.exceptions.RequestException,
+        ValueError,
+        KeyError,
+        TypeError
+    ) as error:
+        print(f"Could not retrieve minutes for PropLine player {player_id}: {error}")
+        result = {"minutes": None, "status": "request_failed"}
+
+    player_minutes_cache[player_id] = result
+    player_minutes_last_updated[player_id] = time.time()
+
+    return result
+
+
 def get_player_minutes(espn_athlete_id):
     """
     Get a player's average minutes across their last five completed games.
@@ -707,45 +1576,12 @@ def get_player_minutes(espn_athlete_id):
     PropLine player directory. Results are cached for 24 hours.
     """
 
-    espn_athlete_id = str(espn_athlete_id)
-
-    player = next(
-        (
-            player for player in players_cache
-            if str(player.get("espn_athlete_id")) == espn_athlete_id
-        ),
-        None
-    )
+    player = get_propline_player_by_espn_id(espn_athlete_id)
 
     if not player:
         return None
 
-    player_id = player.get("player_id")
-
-    if not player_id:
-        return None
-
-    cached_minutes = player_minutes_cache.get(player_id)
-    last_updated = player_minutes_last_updated.get(player_id)
-
-    if cached_minutes is not None and last_updated is not None:
-        age = time.time() - last_updated
-
-        if age < PLAYER_MINUTES_CACHE_SECONDS:
-            return cached_minutes
-
-    stats = fetch_player_stats(player_id)
-
-    minutes = (
-        stats.get("last_5", {})
-        .get("averages", {})
-        .get("minutes")
-    )
-
-    player_minutes_cache[player_id] = minutes
-    player_minutes_last_updated[player_id] = time.time()
-
-    return minutes
+    return get_player_minutes_by_player_id(player["player_id"])["minutes"]
 
 
 # =========================================================
@@ -886,6 +1722,8 @@ async def refresh_depth_charts_loop():
 
             print("ESPN depth charts and injury report refreshed.")
 
+            await asyncio.to_thread(warm_group_rotations)
+
         except Exception as error:
             print(
                 f"Unexpected error refreshing ESPN depth charts: {error}"
@@ -898,57 +1736,59 @@ async def refresh_pregame_depth_charts_loop():
     Refresh both teams' depth charts every five minutes,
     starting 40 minutes before tipoff.
 
-    Stop refreshing once the game starts.
+    Stop refreshing once the game starts. The injury report is
+    refreshed in the same cycle whenever a game is in that window,
+    and rotations for games in the pick window are rebuilt in the
+    background so the Groups endpoint answers from cache.
     """
 
     while True:
         try:
             now = datetime.now(timezone.utc)
+            pregame_games = []
 
-            for game in games_cache:
-                # Only consider games that have not started.
+            for game in list(games_cache):
                 if game.get("status_state") != "scheduled":
                     continue
 
-                # Skip postponed games.
                 if game.get("postponed"):
                     continue
 
-                scheduled_start = datetime.fromisoformat(
-                    game["scheduled_start"].replace("Z", "+00:00")
-                )
+                try:
+                    scheduled_start = datetime.fromisoformat(
+                        game["scheduled_start"].replace("Z", "+00:00")
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
 
                 minutes_until_start = (
                     scheduled_start - now
                 ).total_seconds() / 60
 
-                # Only refresh within the 40-minute pregame window.
-                if not (
-                    0 < minutes_until_start <= PREGAME_REFRESH_WINDOW_MINUTES
-                ):
-                    continue
+                if 0 < minutes_until_start <= PREGAME_REFRESH_WINDOW_MINUTES:
+                    pregame_games.append(game)
 
+            if pregame_games:
+                await asyncio.to_thread(fetch_espn_injury_report)
+
+            for game in pregame_games:
                 home_abbr = game.get("home_abbreviation")
                 visitor_abbr = game.get("visitor_abbreviation")
 
-                if home_abbr:
-                    await asyncio.to_thread(
-                        fetch_espn_depth_chart,
-                        home_abbr,
-                        True
-                    )
-
-                if visitor_abbr:
-                    await asyncio.to_thread(
-                        fetch_espn_depth_chart,
-                        visitor_abbr,
-                        True
-                    )
+                for team_abbr in (home_abbr, visitor_abbr):
+                    if team_abbr:
+                        await asyncio.to_thread(
+                            fetch_espn_depth_chart,
+                            team_abbr,
+                            True
+                        )
 
                 print(
                     f"Pregame depth charts refreshed: "
                     f"{visitor_abbr} @ {home_abbr}"
                 )
+
+            await asyncio.to_thread(warm_group_rotations)
 
         except Exception as error:
             print(
@@ -956,6 +1796,7 @@ async def refresh_pregame_depth_charts_loop():
             )
 
         await asyncio.sleep(PREGAME_REFRESH_SECONDS)
+
 
 # =========================================================
 # FastAPI Lifespan
@@ -1255,120 +2096,33 @@ def get_lineups():
     return lineups_cache
 
 @app.get("/api/groups/eligible-players")
-def get_eligible_group_players():
+def get_eligible_group_players(debug: bool = False):
     """
     Return five ESPN depth-chart starters and three rotation
     players per team during the Groups pick window.
+
+    Add ?debug=true to see, per team, which players were excluded
+    and why (injury, no PropLine match, no usable minutes).
     """
 
     eligible_players = []
+    team_diagnostics = []
     now = datetime.now(timezone.utc)
 
-    for game in games_cache:
-        if game.get("postponed"):
-            continue
+    for game in list(games_cache):
+        players, diagnostics = get_game_eligible_players(game, now)
+        eligible_players.extend(players)
+        team_diagnostics.extend(diagnostics)
 
-        if game.get("status_state") == "final":
-            continue
-
-        scheduled_start = game.get("scheduled_start")
-
-        if not scheduled_start:
-            continue
-
-        try:
-            game_start = datetime.fromisoformat(
-                scheduled_start.replace("Z", "+00:00")
-            )
-
-            if game_start.tzinfo is None:
-                game_start = game_start.replace(
-                    tzinfo=timezone.utc
-                )
-
-        except (TypeError, ValueError):
-            continue
-
-        # Picks open four hours before tipoff and close
-        # three minutes after tipoff.
-        if now < game_start - timedelta(hours=4):
-            continue
-
-        if now > game_start + timedelta(minutes=3):
-            continue
-
-        # Get both teams from the ESPN depth-chart system.
-        game_teams = [
-            {
-                "team": game.get("home_team"),
-                "team_abbr": game.get("home_abbreviation")
-            },
-            {
-                "team": game.get("visitor_team"),
-                "team_abbr": game.get("visitor_abbreviation")
-            }
-        ]
-
-        for team in game_teams:
-            team_abbr = team.get("team_abbr")
-
-            if not team_abbr:
-                continue
-
-            # Build the team's eight-player rotation.
-            rotation = get_espn_eight_player_rotation(
-                team_abbr
-            )
-
-            if not rotation:
-                print(
-                    f"No eligible ESPN rotation found for "
-                    f"{team_abbr}"
-                )
-                continue
-
-            # Match ESPN athlete IDs to PropLine player IDs.
-            for player in rotation:
-                espn_id = str(player.get("espn_athlete_id"))
-
-                propline_player = next(
-                    (
-                        p for p in players_cache
-                        if str(p.get("espn_athlete_id")) == espn_id
-                    ),
-                    None
-                )
-
-                if not propline_player:
-                    print(
-                        f"No PropLine match found for "
-                        f"{player.get('name')} ({espn_id})"
-                    )
-                    continue
-
-                player_id = propline_player.get("player_id")
-
-                if not player_id:
-                    continue
-
-                eligible_players.append({
-                    "player_id": player_id,
-                    "player_name": player.get("name"),
-                    "position": player.get("position", "").upper(),
-                    "role": player.get("role"),
-                    "status": "expected",
-                    "team": team.get("team"),
-                    "team_abbr": team_abbr,
-                    "game_id": game.get("id"),
-                    "scheduled_start": scheduled_start,
-                    "home_team": game.get("home_team"),
-                    "visitor_team": game.get("visitor_team")
-                })
-
-    return {
+    response = {
         "count": len(eligible_players),
         "players": eligible_players
     }
+
+    if debug:
+        response["diagnostics"] = team_diagnostics
+
+    return response
 
 
 @app.get("/api/players/stats-test")
@@ -1607,114 +2361,20 @@ def get_eligible_lineup_players(game):
     return eligible_teams
 
 
-def build_player_props():
-    """Combine eligible lineup players with their available sportsbook props."""
-
-    props_data = fetch_player_props()
-    eligible_games = {}
-
-    for lineup_game in lineups_cache:
-        event_id = str(lineup_game.get("event_id"))
-
-        eligible_teams = get_eligible_lineup_players(lineup_game)
-
-        eligible_players = {}
-
-        for team in eligible_teams:
-            for player in team["players"]:
-                player_id = player.get("player_id")
-
-                if player_id:
-                    eligible_players[player_id] = {
-                        **player,
-                        "team": team["team"],
-                        "team_abbr": team["team_abbr"]
-                    }
-
-        eligible_games[event_id] = {
-            "game_date": lineup_game.get("game_date"),
-            "teams": eligible_teams,
-            "players": eligible_players
-        }
-
-    results = []
-
-    for game in props_data:
-        event_id = str(game.get("id"))
-        lineup_game = eligible_games.get(event_id)
-
-        if not lineup_game:
-            continue
-
-        game_players = {
-            player_id: {
-                "player_id": player_id,
-                "player_name": player["player_name"],
-                "team": player["team"],
-                "team_abbr": player["team_abbr"],
-                "position": player.get("position"),
-                "role": player.get("role"),
-                "status": player.get("status"),
-                "props": {}
-            }
-            for player_id, player in lineup_game["players"].items()
-        }
-
-        for bookmaker in game.get("bookmakers", []):
-            if bookmaker.get("key") != "draftkings":
-                continue
-
-            for market in bookmaker.get("markets", []):
-
-                if market.get("line_type") != "main":
-                    continue
-
-                if market.get("key") not in (
-                    "player_points",
-                    "player_rebounds",
-                    "player_assists",
-                    "player_steals",
-                    "player_blocks"
-                ):
-                    continue
-
-                for outcome in market.get("outcomes", []):
-                    player_id = outcome.get("player_id")
-                    player = lineup_game["players"].get(player_id)
-
-                    if not player:
-                        continue
-
-                    market_key = market["key"]
-
-                    if market_key not in game_players[player_id]["props"]:
-                        game_players[player_id]["props"][market_key] = []
-
-                    game_players[player_id]["props"][market_key].append({
-                        "sportsbook": bookmaker.get("title"),
-                        "sportsbook_key": bookmaker.get("key"),
-                        "book_event_id": bookmaker.get("book_event_id"),
-                        "market": market_key,
-                        "side": outcome.get("name"),
-                        "line": outcome.get("point"),
-                        "odds": outcome.get("price"),
-                        "book_outcome_id": outcome.get("book_outcome_id")
-                    })
-
-        results.append({
-            "event_id": event_id,
-            "home_team": game.get("home_team"),
-            "away_team": game.get("away_team"),
-            "commence_time": game.get("commence_time"),
-            "players": list(game_players.values())
-        })
-
-    return results
-
-
 @app.get("/api/player-props")
-def get_player_props():
+def get_player_props(debug: bool = False):
+    """
+    DraftKings props for each game's ESPN eligible players.
+
+    Add ?debug=true to also see how each PropLine event was matched
+    to an ESPN game: {"events": [...], "diagnostics": [...]}.
+    """
+
     try:
+        if debug:
+            results, diagnostics = build_player_props(include_diagnostics=True)
+            return {"events": results, "diagnostics": diagnostics}
+
         return build_player_props()
 
     except ValueError as error:
