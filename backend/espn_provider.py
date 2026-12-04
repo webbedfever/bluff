@@ -1,12 +1,21 @@
 
 import requests
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+
+# =========================================================
+# ESPN API URLs
+# =========================================================
 
 ESPN_SCOREBOARD_URL = (
     "https://site.api.espn.com/apis/site/v2/"
     "sports/basketball/nba/scoreboard"
+)
+
+ESPN_STANDINGS_URL = (
+    "https://site.api.espn.com/apis/v2/"
+    "sports/basketball/nba/standings"
 )
 
 ESPN_HEADERS = {
@@ -14,7 +23,11 @@ ESPN_HEADERS = {
     "Accept": "application/json"
 }
 
-# ESPN and BallDontLie don't always use the same abbreviations.
+
+# =========================================================
+# Team Abbreviation Normalization
+# =========================================================
+
 TEAM_ABBREVIATIONS = {
     "GS": "GSW",
     "NY": "NYK",
@@ -31,6 +44,10 @@ def normalize_abbreviation(abbreviation):
         abbreviation
     )
 
+
+# =========================================================
+# NBA Game Helpers
+# =========================================================
 
 def get_local_game_date(event_date):
     """Convert ESPN's UTC start date to Central local date."""
@@ -52,6 +69,10 @@ def convert_score(score):
     except (TypeError, ValueError):
         return 0
 
+
+# =========================================================
+# NBA Game Normalization
+# =========================================================
 
 def normalize_game(event):
     competition = event["competitions"][0]
@@ -89,7 +110,6 @@ def normalize_game(event):
     clock = status.get("displayClock")
     status_detail = status_type.get("detail", "")
 
-    # Normalize the game clock for Bluff's frontend.
     if "halftime" in status_detail.lower():
         game_time = "Halftime"
     elif "end of" in status_detail.lower():
@@ -131,11 +151,12 @@ def normalize_game(event):
     }
 
 
+# =========================================================
+# Fetch NBA Games
+# =========================================================
+
 def fetch_espn_games():
     today = date.today()
-
-    start_date = today - timedelta(days=1)
-    end_date = today + timedelta(days=7)
 
     params = {
         "dates": today.strftime("%Y%m")
@@ -160,3 +181,204 @@ def fetch_espn_games():
     ]
 
     return games
+
+
+# =========================================================
+# NBA Standings Helpers
+# =========================================================
+
+def get_standings_stat(stats, stat_name):
+    """Find a specific statistic in ESPN's stats array."""
+
+    if isinstance(stats, list):
+        for stat in stats:
+            identifiers = [
+                stat.get("name"),
+                stat.get("abbreviation"),
+                stat.get("type")
+            ]
+
+            if stat_name in identifiers:
+                return (
+                    stat.get("displayValue")
+                    or stat.get("value")
+                    or stat.get("summary")
+                )
+
+    elif isinstance(stats, dict):
+        value = stats.get(stat_name)
+
+        if isinstance(value, dict):
+            return (
+                value.get("displayValue")
+                or value.get("value")
+                or value.get("summary")
+            )
+
+        return value
+
+    return None
+
+
+def convert_standings_number(value, default=0):
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def convert_win_percentage(value, wins, losses):
+    try:
+        percentage = str(value).strip()
+
+        if percentage.endswith("%"):
+            return float(percentage[:-1]) / 100
+
+        return float(percentage)
+
+    except (TypeError, ValueError):
+        games_played = wins + losses
+
+        if games_played == 0:
+            return 0.0
+
+        return wins / games_played
+
+
+# =========================================================
+# Normalize Individual Standings Entries
+# =========================================================
+
+def normalize_standings_entry(entry, conference, fallback_rank):
+    team = entry.get("team", {})
+    stats = entry.get("stats", [])
+
+    wins = convert_standings_number(
+        get_standings_stat(stats, "wins")
+    )
+
+    losses = convert_standings_number(
+        get_standings_stat(stats, "losses")
+    )
+
+    win_pct = convert_win_percentage(
+        get_standings_stat(stats, "winPercent"),
+        wins,
+        losses
+    )
+
+    rank = convert_standings_number(
+        get_standings_stat(stats, "playoffSeed"),
+        fallback_rank
+    )
+
+    if rank <= 0:
+        rank = fallback_rank
+
+    abbreviation = team.get("abbreviation", "")
+
+    return {
+        "conference": conference,
+        "conference_rank": rank,
+
+        "team": {
+            "abbreviation": normalize_abbreviation(abbreviation),
+            "name": team.get(
+                "displayName",
+                team.get("name", "Unknown Team")
+            )
+        },
+
+        "wins": wins,
+        "losses": losses,
+        "win_pct": win_pct
+    }
+
+
+# =========================================================
+# Find Conference Standings
+# =========================================================
+
+def collect_conference_entries(node, inherited_conference=None):
+    """
+    Recursively find Eastern and Western conference standings.
+    """
+
+    if not isinstance(node, dict):
+        return []
+
+    group_name = str(node.get("name", "")).lower()
+
+    if "eastern" in group_name:
+        conference = "Eastern"
+    elif "western" in group_name:
+        conference = "Western"
+    else:
+        conference = inherited_conference
+
+    results = []
+
+    standings = node.get("standings", {})
+
+    if isinstance(standings, dict):
+        entries = standings.get("entries", [])
+
+        if conference and entries:
+            for rank, entry in enumerate(entries, start=1):
+                results.append(
+                    normalize_standings_entry(
+                        entry,
+                        conference,
+                        rank
+                    )
+                )
+
+    for child in node.get("children", []):
+        results.extend(
+            collect_conference_entries(
+                child,
+                conference
+            )
+        )
+
+    return results
+
+
+# =========================================================
+# Fetch NBA Standings
+# =========================================================
+
+def fetch_espn_standings():
+    """Fetch and normalize NBA standings from ESPN."""
+
+    response = requests.get(
+        ESPN_STANDINGS_URL,
+        headers=ESPN_HEADERS,
+        timeout=10
+    )
+
+    response.raise_for_status()
+
+    standings_data = response.json()
+
+    standings = collect_conference_entries(standings_data)
+
+    if not standings:
+        print(
+            "ESPN standings response keys:",
+            list(standings_data.keys())
+        )
+
+        print(
+            "ESPN standings groups:",
+            [
+                child.get("name")
+                for child in standings_data.get("children", [])
+            ]
+        )
+
+        raise ValueError(
+            "ESPN did not return recognizable Eastern or Western standings."
+        )
+
+    return standings
