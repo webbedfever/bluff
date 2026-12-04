@@ -619,6 +619,65 @@
     });
   }
 
+    /* ---------- Mobile App Download Popup ---------- */
+  const appDownloadPopup = document.getElementById("appDownloadPopup");
+  const closeAppDownload = document.getElementById("closeAppDownload");
+  const downloadAppButton = document.getElementById("downloadAppButton");
+
+  if (appDownloadPopup && closeAppDownload && downloadAppButton) {
+    const APP_STORE_URL = "https://apps.apple.com/";
+    const GOOGLE_PLAY_URL = "https://play.google.com/store";
+
+    const userAgent = navigator.userAgent || "";
+
+    // Detect iPhones, iPads, and iPadOS devices.
+    const isIPad =
+      /iPad/i.test(userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+    const isIOS = /iPhone|iPod/i.test(userAgent) || isIPad;
+    const isAndroid = /Android/i.test(userAgent);
+
+    const isMobileDevice = isIOS || isAndroid;
+
+    const dismissedKey = "bluffAppPopupDismissed";
+
+    let hasDismissed = false;
+
+    try {
+      hasDismissed = localStorage.getItem(dismissedKey) === "true";
+    } catch (error) {
+      console.warn("Could not access localStorage:", error);
+    }
+
+    // Only show the popup on mobile devices that haven't dismissed it.
+    if (isMobileDevice && !hasDismissed) {
+      appDownloadPopup.hidden = false;
+      appDownloadPopup.classList.add("is-visible");
+    }
+
+    // Close the popup and remember the user's choice.
+    closeAppDownload.addEventListener("click", () => {
+      appDownloadPopup.classList.remove("is-visible");
+      appDownloadPopup.hidden = true;
+
+      try {
+        localStorage.setItem(dismissedKey, "true");
+      } catch (error) {
+        console.warn("Could not save popup dismissal:", error);
+      }
+    });
+
+    // Redirect to the appropriate app store.
+    downloadAppButton.addEventListener("click", () => {
+      const destination = isIOS
+        ? APP_STORE_URL
+        : GOOGLE_PLAY_URL;
+
+      window.location.href = destination;
+    });
+  }
+  
   /* ---------- Initial Data Loading ---------- */
   loadStandings();
   loadGames();
