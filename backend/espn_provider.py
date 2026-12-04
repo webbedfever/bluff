@@ -13,6 +13,11 @@ ESPN_SCOREBOARD_URL = (
     "sports/basketball/nba/scoreboard"
 )
 
+ESPN_SUMMARY_URL = (
+    "https://site.api.espn.com/apis/site/v2/"
+    "sports/basketball/nba/summary"
+)
+
 ESPN_STANDINGS_URL = (
     "https://site.api.espn.com/apis/v2/"
     "sports/basketball/nba/standings"
@@ -136,6 +141,10 @@ def normalize_game(event):
         "postseason": season_type == 3,
         "postponed": postponed,
 
+        # Timeout information
+        "is_timeout": False,
+        "timeout_team": None,
+
         "home_team": home["team"]["displayName"],
         "home_abbreviation": normalize_abbreviation(
             home["team"]["abbreviation"]
@@ -149,6 +158,106 @@ def normalize_game(event):
         "home_team_score": convert_score(home.get("score")),
         "visitor_team_score": convert_score(visitor.get("score"))
     }
+
+
+# =========================================================
+# Live Timeout Detection
+# =========================================================
+
+def get_live_timeout(event):
+    """
+    Check the latest ESPN play for a timeout.
+
+    Returns:
+        (True, team_location) if the latest play is a timeout.
+        (False, None) otherwise.
+    """
+
+    event_id = event.get("id")
+
+    if not event_id:
+        return False, None
+
+    try:
+        response = requests.get(
+            ESPN_SUMMARY_URL,
+            headers=ESPN_HEADERS,
+            params={"event": event_id},
+            timeout=10
+        )
+
+        response.raise_for_status()
+
+        summary_data = response.json()
+        plays = summary_data.get("plays", [])
+
+        if not isinstance(plays, list) or not plays:
+            return False, None
+
+        # Find the most recent play using its sequence number.
+        # Fall back to the last item if sequence numbers are missing.
+        try:
+            latest_play = max(
+                plays,
+                key=lambda play: int(
+                    play.get("sequenceNumber", 0)
+                )
+            )
+        except (TypeError, ValueError):
+            latest_play = plays[-1]
+
+        play_type = (
+            latest_play.get("type", {}).get("text", "")
+        )
+
+        play_text = latest_play.get("text", "")
+
+        is_timeout = (
+            "timeout" in play_type.lower()
+            or "timeout" in play_text.lower()
+        )
+
+        if not is_timeout:
+            return False, None
+
+        # Identify the team that called the timeout.
+        timeout_team_id = str(
+            latest_play.get("team", {}).get("id", "")
+        )
+
+        competitors = (
+            event.get("competitions", [{}])[0]
+            .get("competitors", [])
+        )
+
+        for competitor in competitors:
+            team = competitor.get("team", {})
+
+            if str(team.get("id", "")) == timeout_team_id:
+                team_location = (
+                    team.get("location")
+                    or team.get("shortDisplayName")
+                    or team.get("displayName")
+                )
+
+                return True, team_location
+
+        # ESPN did not provide a team we could identify.
+        return True, None
+
+    except requests.RequestException as error:
+        print(
+            f"ESPN timeout request failed for event {event_id}:",
+            error
+        )
+
+    except (ValueError, TypeError, AttributeError) as error:
+        print(
+            f"Error processing timeout data for event {event_id}:",
+            error
+        )
+
+    return False, None
 
 
 # =========================================================
@@ -175,10 +284,19 @@ def fetch_espn_games():
 
     events = scoreboard_data.get("events", [])
 
-    games = [
-        normalize_game(event)
-        for event in events
-    ]
+    games = []
+
+    for event in events:
+        game = normalize_game(event)
+
+        # Only check ESPN's play-by-play summary for live games.
+        if game["status_state"] == "in_progress":
+            is_timeout, timeout_team = get_live_timeout(event)
+
+            game["is_timeout"] = is_timeout
+            game["timeout_team"] = timeout_team
+
+        games.append(game)
 
     return games
 

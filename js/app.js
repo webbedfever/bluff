@@ -15,19 +15,28 @@
     const hash = (location.hash || "#home").slice(1);
     const route = ROUTES.includes(hash) ? hash : "notfound";
 
-    views.forEach((v) => { v.hidden = v.dataset.view !== route; });
+    views.forEach((v) => {
+      v.hidden = v.dataset.view !== route;
+    });
+
     navLinks.forEach((a) => {
       const active = a.dataset.route === route;
       a.classList.toggle("is-active", active);
+
       if (active) a.setAttribute("aria-current", "page");
       else a.removeAttribute("aria-current");
     });
 
-    const title = route === "home" ? "Bluff — NBA hub" : `${capitalize(route === "matchup" ? "2K Matchups" : route)} — Bluff`;
+    const title = route === "home"
+      ? "Bluff — NBA hub"
+      : `${capitalize(route === "matchup" ? "2K Matchups" : route)} — Bluff`;
+
     document.title = title;
   }
 
-  function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  function capitalize(s) {
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
 
   window.addEventListener("hashchange", () => {
     showRoute();
@@ -40,47 +49,80 @@
   /* ---------- Profile dropdown ---------- */
   const profileBtn = document.getElementById("profileButton");
   const profileMenu = document.getElementById("profileMenu");
-  const menuItems = () => Array.from(profileMenu.querySelectorAll('[role="menuitem"]'));
+  const menuItems = () => Array.from(
+    profileMenu.querySelectorAll('[role="menuitem"]')
+  );
 
   function openMenu(focusFirst) {
     profileMenu.hidden = false;
     profileBtn.setAttribute("aria-expanded", "true");
+
     if (focusFirst) menuItems()[0].focus();
   }
 
   function closeMenu(returnFocus) {
     profileMenu.hidden = true;
     profileBtn.setAttribute("aria-expanded", "false");
+
     if (returnFocus) profileBtn.focus();
   }
 
   profileBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    profileMenu.hidden ? openMenu(e.detail === 0) : closeMenu(false);
+
+    profileMenu.hidden
+      ? openMenu(e.detail === 0)
+      : closeMenu(false);
   });
 
   document.addEventListener("click", (e) => {
-    if (!profileMenu.hidden && !profileMenu.contains(e.target)) closeMenu(false);
+    if (!profileMenu.hidden && !profileMenu.contains(e.target)) {
+      closeMenu(false);
+    }
   });
 
   profileMenu.addEventListener("click", (e) => {
-    if (e.target.closest('[role="menuitem"]')) closeMenu(false);
+    if (e.target.closest('[role="menuitem"]')) {
+      closeMenu(false);
+    }
   });
 
   profileMenu.addEventListener("keydown", (e) => {
     const items = menuItems();
     const i = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
-    if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
-    if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
-    if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(i + 1) % items.length].focus();
+    }
+
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i - 1 + items.length) % items.length].focus();
+    }
+
+    if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    }
+
+    if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
+
     if (e.key === "Tab") closeMenu(false);
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !profileMenu.hidden) closeMenu(true);
+    if (e.key === "Escape" && !profileMenu.hidden) {
+      closeMenu(true);
+    }
 
-    if (e.key === "/" && !/input|textarea/i.test(document.activeElement.tagName)) {
+    if (
+      e.key === "/" &&
+      !/input|textarea/i.test(document.activeElement.tagName)
+    ) {
       e.preventDefault();
       document.querySelector(".search input").focus();
     }
@@ -88,14 +130,17 @@
 
   /* ---------- Date selection ---------- */
   const dateEl = document.getElementById("todayDate");
+
   const fmt = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     month: "long",
     day: "numeric"
   });
+
   const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   function setDate(offset) {
+    selectedDateOffset = offset;
     const d = new Date();
     d.setDate(d.getDate() + offset);
 
@@ -110,9 +155,9 @@
       const btn = e.target.closest(".segmented__btn");
       if (!btn) return;
 
-      group.querySelectorAll(".segmented__btn").forEach((b) =>
-        b.setAttribute("aria-selected", String(b === btn))
-      );
+      group.querySelectorAll(".segmented__btn").forEach((b) => {
+        b.setAttribute("aria-selected", String(b === btn));
+      });
 
       if (btn.dataset.day !== undefined) {
         setDate(Number(btn.dataset.day));
@@ -132,6 +177,7 @@
 
       group.querySelectorAll(".chip").forEach((c) => {
         const on = c === chip;
+
         c.classList.toggle("is-active", on);
         c.setAttribute("aria-pressed", String(on));
       });
@@ -177,7 +223,9 @@
   let showAllStandings = false;
 
   async function loadStandings() {
-    const response = await fetch("http://127.0.0.1:8000/api/standings");
+    const response = await fetch(
+      "http://127.0.0.1:8000/api/standings"
+    );
 
     if (!response.ok) {
       throw new Error("Failed to fetch standings");
@@ -191,13 +239,18 @@
   function renderStandings(conference) {
     const body = document.getElementById("standingsBody");
 
-    const apiConference = conference === "East" ? "Eastern" : "Western";
+    const apiConference = conference === "East"
+      ? "Eastern"
+      : "Western";
 
     const teams = standingsData
       .filter((team) => team.conference === apiConference)
       .sort((a, b) => a.conference_rank - b.conference_rank);
 
-    const visibleTeams = showAllStandings ? teams : teams.slice(0, 6);
+    const visibleTeams = showAllStandings
+      ? teams
+      : teams.slice(0, 6);
+
     const conferenceLeader = [...teams].sort((a, b) => {
       const aWinPct = a.wins / (a.wins + a.losses);
       const bWinPct = b.wins / (b.wins + b.losses);
@@ -206,6 +259,7 @@
     })[0];
 
     body.innerHTML = "";
+
     const standingsToggle = document.getElementById("standingsToggle");
 
     standingsToggle.textContent = showAllStandings
@@ -268,12 +322,14 @@
     renderStandings(selectedButton.dataset.conference);
   });
 
-  
   /* ---------- Games ---------- */
   let gamesData = [];
+  let selectedDateOffset = 0;
 
   async function loadGames() {
-    const response = await fetch("http://127.0.0.1:8000/api/games");
+    const response = await fetch(
+      "http://127.0.0.1:8000/api/games"
+    );
 
     if (!response.ok) {
       throw new Error("Failed to fetch games");
@@ -281,9 +337,47 @@
 
     gamesData = await response.json();
 
-    renderGames(0);
+    renderGames(selectedDateOffset);  
   }
 
+  /* ---------- Score change indicator ---------- */
+  function updateTeamScore(node, field, newScore, isNewCard) {
+    const scoreElement = node.querySelector(
+      `[data-field="${field}"]`
+    );
+
+    const previousScore = Number(scoreElement.textContent);
+    const currentScore = Number(newScore);
+
+    // Only show an indicator for existing cards.
+    if (!isNewCard && currentScore > previousScore) {
+      const pointsAdded = currentScore - previousScore;
+
+      // Remove an existing indicator if another score update arrives.
+      const existingIndicator = scoreElement.parentElement.querySelector(
+        ".score-change"
+      );
+
+      if (existingIndicator) {
+        existingIndicator.remove();
+      }
+
+      const indicator = document.createElement("span");
+
+      indicator.className = "score-change";
+      indicator.textContent = `+${pointsAdded}`;
+
+      scoreElement.parentElement.appendChild(indicator);
+
+      setTimeout(() => {
+        indicator.remove();
+      }, 1800);
+    }
+
+    scoreElement.textContent = currentScore;
+  }
+
+  /* ---------- Render Games ---------- */
   function renderGames(offset) {
     const rail = document.getElementById("boardRail");
     const emptyState = document.getElementById("boardEmpty");
@@ -302,15 +396,17 @@
       return game.date === dateString;
     });
 
-      if (rail.dataset.date !== dateString) {
-        rail.innerHTML = "";
-        rail.dataset.date = dateString;
+    if (rail.dataset.date !== dateString) {
+      rail.innerHTML = "";
+      rail.dataset.date = dateString;
     }
 
     emptyState.hidden = filteredGames.length > 0;
 
     filteredGames.forEach((game) => {
-      let node = rail.querySelector(`[data-game-id="${game.id}"]`);
+      let node = rail.querySelector(
+        `[data-game-id="${game.id}"]`
+      );
 
       const isNewCard = !node;
 
@@ -319,8 +415,13 @@
         node.dataset.gameId = game.id;
       }
 
-      const homeLogo = node.querySelector('[data-field="home-logo"]');
-      const visitorLogo = node.querySelector('[data-field="visitor-logo"]');
+      const homeLogo = node.querySelector(
+        '[data-field="home-logo"]'
+      );
+
+      const visitorLogo = node.querySelector(
+        '[data-field="visitor-logo"]'
+      );
 
       homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
       visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
@@ -328,18 +429,40 @@
       homeLogo.alt = `${game.home_team} logo`;
       visitorLogo.alt = `${game.visitor_team} logo`;
 
-      node.querySelector('[data-field="home-team"]').textContent = game.home_team;
-      node.querySelector('[data-field="visitor-team"]').textContent = game.visitor_team;
+      node.querySelector(
+        '[data-field="home-team"]'
+      ).textContent = game.home_team;
 
-      node.querySelector('[data-field="home-score"]').textContent = game.home_team_score;
-      node.querySelector('[data-field="visitor-score"]').textContent = game.visitor_team_score;
+      node.querySelector(
+        '[data-field="visitor-team"]'
+      ).textContent = game.visitor_team;
 
-      const status = node.querySelector('[data-field="status"]');
-      const time = node.querySelector('[data-field="time"]');
+      updateTeamScore(
+        node,
+        "home-score",
+        game.home_team_score,
+        isNewCard
+      );
+
+      updateTeamScore(
+        node,
+        "visitor-score",
+        game.visitor_team_score,
+        isNewCard
+      );
+
+      const status = node.querySelector(
+        '[data-field="status"]'
+      );
+
+      const time = node.querySelector(
+        '[data-field="time"]'
+      );
 
       if (game.status_state === "final") {
         status.textContent = "Final";
         time.textContent = "";
+
       } else if (game.status_state === "scheduled") {
         status.textContent = "Upcoming";
 
@@ -352,26 +475,56 @@
               minute: "2-digit",
               timeZone: userTimeZone
             });
+
+
+      } else {
+        // Game is currently in progress.
+        const period = Number(game.period);
+
+        status.innerHTML = `
+          <span class="live-indicator">
+            <span class="live-indicator__dot"></span>
+            LIVE
+          </span>
+        `;
+
+        // Display the active timeout next to LIVE.
+        if (game.is_timeout && game.timeout_team) {
+          const timeoutIndicator = document.createElement("span");
+
+          timeoutIndicator.className = "timeout-indicator";
+          timeoutIndicator.textContent = `Timeout - ${game.timeout_team}`;
+
+          status.appendChild(timeoutIndicator);
+        }
+
+        // Keep the existing quarter and clock display.
+        if (game.time === "Halftime") {
+          time.textContent = "Halftime";
+
+        } else if (game.time === "End of Period") {
+          time.textContent = `End Q${period}`;
+
+        } else if (period > 4) {
+          const overtimeNumber = period - 4;
+          const overtimeLabel = overtimeNumber === 1
+            ? "OT"
+            : `OT${overtimeNumber}`;
+
+          time.textContent = `${overtimeLabel} · ${game.time || ""}`;
+
         } else {
-          // Game is currently in progress
-          const period = Number(game.period);
+          const quarterLabels = {
+            1: "1st",
+            2: "2nd",
+            3: "3rd",
+            4: "4th"
+          };
 
-          status.innerHTML = `
-            <span class="live-indicator">
-              <span class="live-indicator__dot"></span>
-              LIVE
-            </span>
-          `;
+          const quarterLabel = quarterLabels[period] || `Q${period}`;
 
-          if (game.time === "Halftime") {
-            time.textContent = "Halftime";
-          } else if (game.time === "End of Period") {
-            time.textContent = `End Q${period}`;
-          } else if (period > 4) {
-            time.textContent = `OT ${game.time || ""}`.trim();
-          } else {
-              time.textContent = game.time || `Q${period}`;
-          }
+          time.textContent = `${quarterLabel} QTR · ${game.time || ""}`;
+        }
       }
 
       if (isNewCard) {
@@ -380,11 +533,12 @@
     });
   }
 
+  /* ---------- Initial Data Loading ---------- */
   loadStandings();
   loadGames();
 
-  // Automatically refresh dashboard data
-  setInterval(loadGames, 15000);
+  /* ---------- Automatic Dashboard Refresh ---------- */
+  setInterval(loadGames, 7000);
   setInterval(loadStandings, 300000);
 
 })();
