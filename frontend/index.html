@@ -465,7 +465,33 @@
       <a class="tabbar__item" href="#predictions" data-route="predictions"><svg class="icon"><use href="#i-predict"/></svg><span>Predict</span></a>
     </nav>
   </div>
+    <!-- Mobile App Download Popup -->
+    <div class="app-download-popup" id="appDownloadPopup" hidden>
+      <button
+        class="app-download-popup__close"
+        id="closeAppDownload"
+        aria-label="Close popup"
+      >
+        &times;
+      </button>
 
+      <div class="app-download-popup__content">
+        <img
+          src="assets/bluff-logos/b_bluff_logo.jpg"
+          alt="Bluff"
+          class="app-download-popup__logo"
+        />
+
+        <div class="app-download-popup__text">
+          <h2>Take Bluff With You</h2>
+          <p>Get the full Bluff experience on your phone.</p>
+        </div>
+      </div>
+
+      <button class="app-download-popup__button" id="downloadAppButton">
+        Download the App
+      </button>
+    </div>
   <script src="js/app.js"></script>
 </body>
 </html>
