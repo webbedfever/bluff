@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -184,7 +185,7 @@
                 <svg class="icon icon--lg"><use href="#i-signal"/></svg>
                 <div>
                   <p class="board__empty-title">No games scheduled</p>
-                  <p class="board__empty-copy">Live scores, tip-off times, and final results will appear here once games are scheduled.</p>                
+                  <p class="board__empty-copy">Live scores, tip-off times, and final results will appear here once games are scheduled.</p>
                 </div>
               </div>
             </div>
@@ -211,17 +212,6 @@
                 <div class="slot__foot">
                   <span data-field="date"></span>
                 </div>
-              </article>
-            </template>
-              <article class="slot" aria-hidden="true">
-                <div class="slot__status"><span class="bar bar--xs"></span><span class="bar bar--xxs"></span></div>
-                <div class="slot__team">
-                  <span class="slot__logo"></span><span class="bar bar--md"></span><span class="slot__score"></span>
-                </div>
-                <div class="slot__team">
-                  <span class="slot__logo"></span><span class="bar bar--sm"></span><span class="slot__score"></span>
-                </div>
-                <div class="slot__foot"><span class="bar bar--xs"></span></div>
               </article>
             </template>
           </div>
@@ -284,22 +274,22 @@
                   <h2 class="block__title" id="standingsTitle">Standings</h2>
                   <div class="segmented segmented--sm" role="tablist" aria-label="Conference">
                     <button
-                        role="tab"
-                        class="segmented__btn"
-                        data-conference="East"
-                        aria-selected="true"
-                      >
-                        East
-                      </button>
+                      role="tab"
+                      class="segmented__btn"
+                      data-conference="East"
+                      aria-selected="true"
+                    >
+                      East
+                    </button>
 
-                      <button
-                        role="tab"
-                        class="segmented__btn"
-                        data-conference="West"
-                        aria-selected="false"
-                      >
-                        West
-                      </button>
+                    <button
+                      role="tab"
+                      class="segmented__btn"
+                      data-conference="West"
+                      aria-selected="false"
+                    >
+                      West
+                    </button>
                   </div>
                 </header>
                 <table class="table">
@@ -310,11 +300,11 @@
                   <tbody id="standingsBody"><!-- empty rows rendered by JS --></tbody>
                 </table>
                 <a
-                    class="text-link block__foot-link"
-                    href="#"
-                    id="standingsToggle"
+                  class="text-link block__foot-link"
+                  href="#"
+                  id="standingsToggle"
                 >
-                    Show full standings
+                  Show full standings
                 </a>
               </section>
 
@@ -351,10 +341,70 @@
           <div class="soon"><svg class="icon icon--lg"><use href="#i-stats"/></svg><p>Stats is in development.</p></div>
         </section>
 
-        <section class="view view--placeholder" data-view="groups" hidden>
-          <h1 class="page-title">Groups</h1>
-          <p class="page-lede">Private groups of up to five friends, with leaderboards and season rankings.</p>
-          <div class="soon"><svg class="icon icon--lg"><use href="#i-groups"/></svg><p>Groups is in development.</p></div>
+        <!-- ================= GROUPS ================= -->
+        <section class="view" data-view="groups" hidden>
+
+          <header class="groups-header">
+            <div>
+              <h1 class="page-title">Your Groups</h1>
+              <p class="page-lede">
+                Compete with friends, make your picks, and climb the leaderboard.
+              </p>
+            </div>
+          </header>
+
+          <div class="groups-actions">
+            <button class="groups-btn groups-btn--primary">Create a Group</button>
+            <button class="groups-btn">Join a Group</button>
+          </div>
+
+          <div class="groups-list">
+            <a href="#groups/nba-friends" class="group-card">
+              <div class="group-card__header">
+                <h2>NBA Friends</h2>
+                <span>5 Members</span>
+              </div>
+
+              <div class="group-card__members">
+
+                <div class="group-member">
+                  <div class="group-member__avatar">
+                    <svg class="icon"><use href="#i-user"/></svg>
+                  </div>
+                  <span>Carlos</span>
+                </div>
+
+                <div class="group-member">
+                  <div class="group-member__avatar">
+                    <svg class="icon"><use href="#i-user"/></svg>
+                  </div>
+                  <span>Caleb</span>
+                </div>
+
+                <div class="group-member">
+                  <div class="group-member__avatar">
+                    <svg class="icon"><use href="#i-user"/></svg>
+                  </div>
+                  <span>Duffy</span>
+                </div>
+
+                <div class="group-member">
+                  <div class="group-member__avatar">
+                    <svg class="icon"><use href="#i-user"/></svg>
+                  </div>
+                  <span>Harrison</span>
+                </div>
+
+                <div class="group-member">
+                  <div class="group-member__avatar">
+                    <svg class="icon"><use href="#i-user"/></svg>
+                  </div>
+                  <span>Limiting</span>
+                </div>
+
+              </div>
+            </a>
+          </div>
         </section>
 
         <section class="view view--placeholder" data-view="predictions" hidden>
