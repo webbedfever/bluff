@@ -71,15 +71,15 @@ async def refresh_games_loop():
     while True:
         try:
             await asyncio.to_thread(fetch_games)
-            await asyncio.sleep(15)
+            await asyncio.sleep(7)
 
         except requests.exceptions.RequestException as e:
             print(f"Failed to Retrieve ESPN Games: {e}")
-            await asyncio.sleep(15)
+            await asyncio.sleep(7)
 
         except (KeyError, TypeError, ValueError) as e:
             print(f"Failed to Process ESPN Games: {e}")
-            await asyncio.sleep(15)
+            await asyncio.sleep(7)
 
 
 async def refresh_standings_loop():
