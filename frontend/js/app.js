@@ -5,12 +5,10 @@
 (function () {
   "use strict";
 
-  /* ---------- Backend API location ----------
-     Local testing talks to the FastAPI server on your machine.
-     After the backend is deployed on Render, paste its URL into
-     PRODUCTION_API_BASE (no trailing slash). */
+  /* ---------- Backend API location ---------- */
   const LOCAL_API_BASE = "http://127.0.0.1:8000";
   const PRODUCTION_API_BASE = "https://bluff-api.onrender.com";
+
   const API_BASE = ["localhost", "127.0.0.1", ""].includes(location.hostname)
     ? LOCAL_API_BASE
     : PRODUCTION_API_BASE;
@@ -59,6 +57,7 @@
   /* ---------- Profile dropdown ---------- */
   const profileBtn = document.getElementById("profileButton");
   const profileMenu = document.getElementById("profileMenu");
+
   const menuItems = () => Array.from(
     profileMenu.querySelectorAll('[role="menuitem"]')
   );
@@ -149,8 +148,11 @@
 
   const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+  let selectedDateOffset = 0;
+
   function setDate(offset) {
     selectedDateOffset = offset;
+
     const d = new Date();
     d.setDate(d.getDate() + offset);
 
@@ -233,17 +235,23 @@
   let showAllStandings = false;
 
   async function loadStandings() {
-    const response = await fetch(
-      `${API_BASE}/api/standings`
-    );
+    try {
+      const response = await fetch(`${API_BASE}/api/standings`);
 
-    if (!response.ok) {
-      throw new Error("Failed to fetch standings");
+      if (!response.ok) {
+        throw new Error("Failed to fetch standings");
+      }
+
+      standingsData = await response.json();
+
+      const selectedButton = document.querySelector(
+        '[data-conference][aria-selected="true"]'
+      );
+
+      renderStandings(selectedButton?.dataset.conference || "East");
+    } catch (error) {
+      console.error("Error loading standings:", error);
     }
-
-    standingsData = await response.json();
-
-    renderStandings("East");
   }
 
   function renderStandings(conference) {
@@ -282,13 +290,20 @@
       const abbreviation = team.team.abbreviation;
       const logo = TEAM_LOGOS[abbreviation];
 
+      const gamesBehind = conferenceLeader
+        ? (
+            (conferenceLeader.wins - team.wins) +
+            (team.losses - conferenceLeader.losses)
+          ) / 2
+        : 0;
+
       row.innerHTML = `
         <td class="num">${team.conference_rank}</td>
         <td>
           <span class="team-cell">
             <img
               class="slot__logo slot__logo--sm"
-              src="assets/logos/${logo}"
+              src="assets/logos/${logo || ""}"
               alt="${team.team.name} logo"
             />
             <span>${team.team.name}</span>
@@ -297,17 +312,7 @@
         <td class="num">${team.wins}</td>
         <td class="num">${team.losses}</td>
         <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
-        <td class="num">${
-          (
-            (conferenceLeader.wins - team.wins) +
-            (team.losses - conferenceLeader.losses)
-          ) / 2 === 0
-            ? "-"
-            : (
-                (conferenceLeader.wins - team.wins) +
-                (team.losses - conferenceLeader.losses)
-              ) / 2
-        }</td>
+        <td class="num">${gamesBehind === 0 ? "-" : gamesBehind}</td>
       `;
 
       if (team.conference_rank === 7) {
@@ -329,29 +334,36 @@
       '[data-conference][aria-selected="true"]'
     );
 
-    renderStandings(selectedButton.dataset.conference);
+    renderStandings(selectedButton?.dataset.conference || "East");
   });
 
   /* ---------- Games ---------- */
   let gamesData = [];
-  let selectedDateOffset = 0;
 
   async function loadGames() {
-    const response = await fetch(
-      `${API_BASE}/api/games`
-    );
+    try {
+      const response = await fetch(`${API_BASE}/api/games`);
 
-    if (!response.ok) {
-      throw new Error("Failed to fetch games");
+      if (!response.ok) {
+        throw new Error("Failed to fetch games");
+      }
+
+      gamesData = await response.json();
+
+      renderGames(selectedDateOffset);
+    } catch (error) {
+      console.error("Error loading games:", error);
     }
-
-    gamesData = await response.json();
-
-    renderGames(selectedDateOffset);  
   }
 
   /* ---------- Score change indicator ---------- */
-  function updateTeamScore(node, field, newScore, isNewCard) {
+  function updateTeamScore(
+    node,
+    field,
+    newScore,
+    isNewCard,
+    allowIndicator = true
+  ) {
     const scoreElement = node.querySelector(
       `[data-field="${field}"]`
     );
@@ -359,11 +371,15 @@
     const previousScore = Number(scoreElement.textContent);
     const currentScore = Number(newScore);
 
-    // Only show an indicator for existing cards.
-    if (!isNewCard && currentScore > previousScore) {
+    if (
+      allowIndicator &&
+      !isNewCard &&
+      Number.isFinite(previousScore) &&
+      Number.isFinite(currentScore) &&
+      currentScore > previousScore
+    ) {
       const pointsAdded = currentScore - previousScore;
 
-      // Remove an existing indicator if another score update arrives.
       const existingIndicator = scoreElement.parentElement.querySelector(
         ".score-change"
       );
@@ -385,6 +401,30 @@
     }
 
     scoreElement.textContent = currentScore;
+  }
+
+  /* ---------- Winner trophy ---------- */
+  function addWinnerTrophy(teamElement) {
+    // Prevent duplicate trophies when the card refreshes.
+    if (teamElement.querySelector(".winner-trophy")) return;
+
+    teamElement.insertAdjacentHTML(
+      "beforeend",
+      ` <span class="winner-trophy" aria-label="Winner" title="Winner">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M7 4h10v5a5 5 0 0 1-10 0V4Z"
+              fill="currentColor"
+              stroke="none"
+            />
+            <path
+              d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4M8 21h8M12 17v4"
+              fill="none"
+              stroke="currentColor"
+            />
+          </svg>
+        </span>`
+    );
   }
 
   /* ---------- Render Games ---------- */
@@ -425,6 +465,25 @@
         node.dataset.gameId = game.id;
       }
 
+      // Determine the winner only for completed games with valid scores.
+      const isFinal = game.status_state === "final";
+
+      const homeScore = Number(game.home_team_score);
+      const visitorScore = Number(game.visitor_team_score);
+
+      const hasValidScores =
+        game.home_team_score !== null &&
+        game.home_team_score !== undefined &&
+        game.home_team_score !== "" &&
+        game.visitor_team_score !== null &&
+        game.visitor_team_score !== undefined &&
+        game.visitor_team_score !== "" &&
+        Number.isFinite(homeScore) &&
+        Number.isFinite(visitorScore);
+
+      const homeWon = isFinal && hasValidScores && homeScore > visitorScore;
+      const visitorWon = isFinal && hasValidScores && visitorScore > homeScore;
+
       const homeLogo = node.querySelector(
         '[data-field="home-logo"]'
       );
@@ -433,32 +492,50 @@
         '[data-field="visitor-logo"]'
       );
 
-      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
-      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
+      // Display the away team in the top row.
+      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation] || ""}`;
+      homeLogo.alt = `${game.visitor_team} logo`;
 
-      homeLogo.alt = `${game.home_team} logo`;
-      visitorLogo.alt = `${game.visitor_team} logo`;
-
-      node.querySelector(
+      const visitorTeamElement = node.querySelector(
         '[data-field="home-team"]'
-      ).textContent = game.home_team;
+      );
 
-      node.querySelector(
+      visitorTeamElement.textContent = game.visitor_team;
+
+      if (visitorWon) {
+        addWinnerTrophy(visitorTeamElement);
+      }
+
+      // Display the home team in the bottom row.
+      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation] || ""}`;
+      visitorLogo.alt = `${game.home_team} logo`;
+
+      const homeTeamElement = node.querySelector(
         '[data-field="visitor-team"]'
-      ).textContent = game.visitor_team;
+      );
 
+      homeTeamElement.textContent = game.home_team;
+
+      if (homeWon) {
+        addWinnerTrophy(homeTeamElement);
+      }
+
+      // The top row now represents the away team.
       updateTeamScore(
         node,
         "home-score",
-        game.home_team_score,
-        isNewCard
+        game.visitor_team_score,
+        isNewCard,
+        !isFinal
       );
 
+      // The bottom row now represents the home team.
       updateTeamScore(
         node,
         "visitor-score",
-        game.visitor_team_score,
-        isNewCard
+        game.home_team_score,
+        isNewCard,
+        !isFinal
       );
 
       const status = node.querySelector(
@@ -485,7 +562,6 @@
               minute: "2-digit",
               timeZone: userTimeZone
             });
-
 
       } else {
         // Game is currently in progress.

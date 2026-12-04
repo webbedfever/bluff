@@ -151,7 +151,12 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   padding: 0 var(--s-3);
   height: 36px;
 }
-.brand__mark { width: 28px; height: 28px; flex: none; }
+.brand__mark {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
 .brand__word {
   font-family: var(--font-display);
   font-weight: 900;
@@ -160,6 +165,20 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   letter-spacing: 0.01em;
   text-transform: uppercase;
   transform: translateY(1px);
+}
+.brand__logo {
+  display: block;
+  width: 120px;
+  height: 36px;
+  object-fit: contain;
+  object-position: left center;
+  flex-shrink: 0;
+}
+.sidebar .brand__logo {
+  width: 160px;
+  height: 52px;
+  object-fit: contain;
+  object-position: left center;
 }
 
 .nav {
@@ -991,4 +1010,26 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   margin-left: 8px;
   opacity: 0.7;
   white-space: nowrap;
+}
+
+/* ---------- Winner trophy icon ---------- */
+.winner-trophy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 5px;
+  vertical-align: middle;
+  position: relative;
+  top: -1px;
+  color: #888888;
+}
+
+.winner-trophy svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
