@@ -10,7 +10,7 @@
      After the backend is deployed on Render, paste its URL into
      PRODUCTION_API_BASE (no trailing slash). */
   const LOCAL_API_BASE = "http://127.0.0.1:8000";
-  const PRODUCTION_API_BASE = "https://YOUR-BACKEND.onrender.com";
+  const PRODUCTION_API_BASE = "https://bluff-api.onrender.com";
   const API_BASE = ["localhost", "127.0.0.1", ""].includes(location.hostname)
     ? LOCAL_API_BASE
     : PRODUCTION_API_BASE;
