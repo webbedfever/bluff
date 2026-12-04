@@ -9,20 +9,20 @@ from dotenv import load_dotenv
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 
-from espn_provider import fetch_espn_games
+from espn_provider import fetch_espn_games, fetch_espn_standings
 
 
 load_dotenv()
 
 
-# API credentials
+# API-Sports credentials (kept for the provider-status endpoint)
 api_sports_key = os.getenv("API_SPORTS_KEY")
-api_ninjas_key = os.getenv("API_NINJAS_KEY")
 
-
-# API base URLs
 api_sports_base_url = "https://v2.nba.api-sports.io"
-api_ninjas_base_url = "https://api.api-ninjas.com"
+
+api_sports_headers = {
+    "x-apisports-key": api_sports_key
+}
 
 
 # Cached NBA games
@@ -35,17 +35,8 @@ standings_cache = []
 standings_last_updated = None
 
 
-# API authentication headers
-api_sports_headers = {
-    "x-apisports-key": api_sports_key
-}
+# ---------- Fetch and Cache Data ----------
 
-api_ninjas_headers = {
-    "X-Api-Key": api_ninjas_key
-}
-
-
-# Fetch NBA games from ESPN
 def fetch_games():
     global games_last_updated
 
@@ -60,33 +51,22 @@ def fetch_games():
     return games_cache
 
 
-# Fetch NBA standings from API Ninjas
 def fetch_standings():
     global standings_last_updated
 
-    params = {
-        "league": "nba"
-    }
+    standings = fetch_espn_standings()
 
-    response = requests.get(
-        f"{api_ninjas_base_url.rstrip('/')}/v1/basketballstandings",
-        headers=api_ninjas_headers,
-        params=params,
-        timeout=10
-    )
-
-    response.raise_for_status()
-    standings_data = response.json()
-
+    # Update cache only after successful fetch and parsing
     standings_cache.clear()
-    standings_cache.extend(standings_data)
+    standings_cache.extend(standings)
 
     standings_last_updated = datetime.now().isoformat()
 
     return standings_cache
 
 
-# Automatically refresh ESPN games every 15 seconds
+# ---------- Automatic Refresh Loops ----------
+
 async def refresh_games_loop():
     while True:
         try:
@@ -102,18 +82,38 @@ async def refresh_games_loop():
             await asyncio.sleep(15)
 
 
+async def refresh_standings_loop():
+    while True:
+        try:
+            await asyncio.to_thread(fetch_standings)
+            await asyncio.sleep(300)
+
+        except requests.exceptions.RequestException as e:
+            print(f"Failed to Retrieve ESPN Standings: {e}")
+            await asyncio.sleep(300)
+
+        except (KeyError, TypeError, ValueError) as e:
+            print(f"Failed to Process ESPN Standings: {e}")
+            await asyncio.sleep(300)
+
+
+# ---------- FastAPI Lifespan ----------
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     games_task = asyncio.create_task(refresh_games_loop())
+    standings_task = asyncio.create_task(refresh_standings_loop())
 
     yield
 
     games_task.cancel()
+    standings_task.cancel()
 
-    try:
-        await games_task
-    except asyncio.CancelledError:
-        pass
+    for task in (games_task, standings_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(lifespan=lifespan)
@@ -128,7 +128,8 @@ app.add_middleware(
 )
 
 
-# Routes
+# ---------- Routes ----------
+
 @app.get("/")
 def home():
     return {"message": "Welcome to Bluff"}
@@ -163,6 +164,8 @@ def provider_status():
     return status_data
 
 
+# ---------- Games ----------
+
 @app.get("/api/games/test")
 def test_games():
     games = fetch_games()
@@ -178,17 +181,24 @@ def get_games():
     return games_cache
 
 
+# ---------- Standings ----------
+
 @app.get("/api/standings/test")
 def test_standings():
     standings = fetch_standings()
 
-    return standings
+    return {
+        "count": len(standings),
+        "standings": standings
+    }
 
 
 @app.get("/api/standings")
 def get_standings():
     return standings_cache
 
+
+# ---------- Cache Status ----------
 
 @app.get("/api/cache-status")
 def cache_status():
