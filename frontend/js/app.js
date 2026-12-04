@@ -5,30 +5,37 @@
 (function () {
   "use strict";
 
-  /* ---------- Backend API location ---------- */
+  /* ---------- Backend API location ----------
+     Local testing talks to the FastAPI server on your machine.
+     After the backend is deployed on Render, paste its URL into
+     PRODUCTION_API_BASE (no trailing slash). */
   const LOCAL_API_BASE = "http://127.0.0.1:8000";
   const PRODUCTION_API_BASE = "https://bluff-api.onrender.com";
-
   const API_BASE = ["localhost", "127.0.0.1", ""].includes(location.hostname)
     ? LOCAL_API_BASE
     : PRODUCTION_API_BASE;
 
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup"];
+  // Detail pages under a section, e.g. #groups/nba-friends → the "group" view (rendered by group.js)
+  const DETAIL_VIEWS = { groups: "group" };
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");
   const main = document.getElementById("main");
 
   function showRoute() {
     const hash = (location.hash || "#home").slice(1);
-    const route = ROUTES.includes(hash) ? hash : "notfound";
+    const [section, detail] = hash.split("/");
+    const isDetail = Boolean(detail) && Object.prototype.hasOwnProperty.call(DETAIL_VIEWS, section);
+    const route = isDetail ? DETAIL_VIEWS[section] : (ROUTES.includes(hash) ? hash : "notfound");
+    const navRoute = isDetail ? section : route;
 
     views.forEach((v) => {
       v.hidden = v.dataset.view !== route;
     });
 
     navLinks.forEach((a) => {
-      const active = a.dataset.route === route;
+      const active = a.dataset.route === navRoute;
       a.classList.toggle("is-active", active);
 
       if (active) a.setAttribute("aria-current", "page");
@@ -57,7 +64,6 @@
   /* ---------- Profile dropdown ---------- */
   const profileBtn = document.getElementById("profileButton");
   const profileMenu = document.getElementById("profileMenu");
-
   const menuItems = () => Array.from(
     profileMenu.querySelectorAll('[role="menuitem"]')
   );
@@ -148,11 +154,8 @@
 
   const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  let selectedDateOffset = 0;
-
   function setDate(offset) {
     selectedDateOffset = offset;
-
     const d = new Date();
     d.setDate(d.getDate() + offset);
 
@@ -230,28 +233,25 @@
     WAS: "washington-wizards.svg"
   };
 
+  // Shared with group.js so the logo list lives in one place
+  window.BluffTeamLogos = TEAM_LOGOS;
+
   /* ---------- Standings ---------- */
   let standingsData = [];
   let showAllStandings = false;
 
   async function loadStandings() {
-    try {
-      const response = await fetch(`${API_BASE}/api/standings`);
+    const response = await fetch(
+      `${API_BASE}/api/standings`
+    );
 
-      if (!response.ok) {
-        throw new Error("Failed to fetch standings");
-      }
-
-      standingsData = await response.json();
-
-      const selectedButton = document.querySelector(
-        '[data-conference][aria-selected="true"]'
-      );
-
-      renderStandings(selectedButton?.dataset.conference || "East");
-    } catch (error) {
-      console.error("Error loading standings:", error);
+    if (!response.ok) {
+      throw new Error("Failed to fetch standings");
     }
+
+    standingsData = await response.json();
+
+    renderStandings("East");
   }
 
   function renderStandings(conference) {
@@ -290,20 +290,13 @@
       const abbreviation = team.team.abbreviation;
       const logo = TEAM_LOGOS[abbreviation];
 
-      const gamesBehind = conferenceLeader
-        ? (
-            (conferenceLeader.wins - team.wins) +
-            (team.losses - conferenceLeader.losses)
-          ) / 2
-        : 0;
-
       row.innerHTML = `
         <td class="num">${team.conference_rank}</td>
         <td>
           <span class="team-cell">
             <img
               class="slot__logo slot__logo--sm"
-              src="assets/logos/${logo || ""}"
+              src="assets/logos/${logo}"
               alt="${team.team.name} logo"
             />
             <span>${team.team.name}</span>
@@ -312,7 +305,17 @@
         <td class="num">${team.wins}</td>
         <td class="num">${team.losses}</td>
         <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
-        <td class="num">${gamesBehind === 0 ? "-" : gamesBehind}</td>
+        <td class="num">${
+          (
+            (conferenceLeader.wins - team.wins) +
+            (team.losses - conferenceLeader.losses)
+          ) / 2 === 0
+            ? "-"
+            : (
+                (conferenceLeader.wins - team.wins) +
+                (team.losses - conferenceLeader.losses)
+              ) / 2
+        }</td>
       `;
 
       if (team.conference_rank === 7) {
@@ -334,36 +337,29 @@
       '[data-conference][aria-selected="true"]'
     );
 
-    renderStandings(selectedButton?.dataset.conference || "East");
+    renderStandings(selectedButton.dataset.conference);
   });
 
   /* ---------- Games ---------- */
   let gamesData = [];
+  let selectedDateOffset = 0;
 
   async function loadGames() {
-    try {
-      const response = await fetch(`${API_BASE}/api/games`);
+    const response = await fetch(
+      `${API_BASE}/api/games`
+    );
 
-      if (!response.ok) {
-        throw new Error("Failed to fetch games");
-      }
-
-      gamesData = await response.json();
-
-      renderGames(selectedDateOffset);
-    } catch (error) {
-      console.error("Error loading games:", error);
+    if (!response.ok) {
+      throw new Error("Failed to fetch games");
     }
+
+    gamesData = await response.json();
+
+    renderGames(selectedDateOffset);  
   }
 
   /* ---------- Score change indicator ---------- */
-  function updateTeamScore(
-    node,
-    field,
-    newScore,
-    isNewCard,
-    allowIndicator = true
-  ) {
+  function updateTeamScore(node, field, newScore, isNewCard) {
     const scoreElement = node.querySelector(
       `[data-field="${field}"]`
     );
@@ -371,15 +367,11 @@
     const previousScore = Number(scoreElement.textContent);
     const currentScore = Number(newScore);
 
-    if (
-      allowIndicator &&
-      !isNewCard &&
-      Number.isFinite(previousScore) &&
-      Number.isFinite(currentScore) &&
-      currentScore > previousScore
-    ) {
+    // Only show an indicator for existing cards.
+    if (!isNewCard && currentScore > previousScore) {
       const pointsAdded = currentScore - previousScore;
 
+      // Remove an existing indicator if another score update arrives.
       const existingIndicator = scoreElement.parentElement.querySelector(
         ".score-change"
       );
@@ -401,30 +393,6 @@
     }
 
     scoreElement.textContent = currentScore;
-  }
-
-  /* ---------- Winner trophy ---------- */
-  function addWinnerTrophy(teamElement) {
-    // Prevent duplicate trophies when the card refreshes.
-    if (teamElement.querySelector(".winner-trophy")) return;
-
-    teamElement.insertAdjacentHTML(
-      "beforeend",
-      ` <span class="winner-trophy" aria-label="Winner" title="Winner">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M7 4h10v5a5 5 0 0 1-10 0V4Z"
-              fill="currentColor"
-              stroke="none"
-            />
-            <path
-              d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4M8 21h8M12 17v4"
-              fill="none"
-              stroke="currentColor"
-            />
-          </svg>
-        </span>`
-    );
   }
 
   /* ---------- Render Games ---------- */
@@ -465,25 +433,6 @@
         node.dataset.gameId = game.id;
       }
 
-      // Determine the winner only for completed games with valid scores.
-      const isFinal = game.status_state === "final";
-
-      const homeScore = Number(game.home_team_score);
-      const visitorScore = Number(game.visitor_team_score);
-
-      const hasValidScores =
-        game.home_team_score !== null &&
-        game.home_team_score !== undefined &&
-        game.home_team_score !== "" &&
-        game.visitor_team_score !== null &&
-        game.visitor_team_score !== undefined &&
-        game.visitor_team_score !== "" &&
-        Number.isFinite(homeScore) &&
-        Number.isFinite(visitorScore);
-
-      const homeWon = isFinal && hasValidScores && homeScore > visitorScore;
-      const visitorWon = isFinal && hasValidScores && visitorScore > homeScore;
-
       const homeLogo = node.querySelector(
         '[data-field="home-logo"]'
       );
@@ -492,50 +441,32 @@
         '[data-field="visitor-logo"]'
       );
 
-      // Display the away team in the top row.
-      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation] || ""}`;
-      homeLogo.alt = `${game.visitor_team} logo`;
+      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
+      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
 
-      const visitorTeamElement = node.querySelector(
+      homeLogo.alt = `${game.home_team} logo`;
+      visitorLogo.alt = `${game.visitor_team} logo`;
+
+      node.querySelector(
         '[data-field="home-team"]'
-      );
+      ).textContent = game.home_team;
 
-      visitorTeamElement.textContent = game.visitor_team;
-
-      if (visitorWon) {
-        addWinnerTrophy(visitorTeamElement);
-      }
-
-      // Display the home team in the bottom row.
-      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation] || ""}`;
-      visitorLogo.alt = `${game.home_team} logo`;
-
-      const homeTeamElement = node.querySelector(
+      node.querySelector(
         '[data-field="visitor-team"]'
-      );
+      ).textContent = game.visitor_team;
 
-      homeTeamElement.textContent = game.home_team;
-
-      if (homeWon) {
-        addWinnerTrophy(homeTeamElement);
-      }
-
-      // The top row now represents the away team.
       updateTeamScore(
         node,
         "home-score",
-        game.visitor_team_score,
-        isNewCard,
-        !isFinal
+        game.home_team_score,
+        isNewCard
       );
 
-      // The bottom row now represents the home team.
       updateTeamScore(
         node,
         "visitor-score",
-        game.home_team_score,
-        isNewCard,
-        !isFinal
+        game.visitor_team_score,
+        isNewCard
       );
 
       const status = node.querySelector(
@@ -562,6 +493,7 @@
               minute: "2-digit",
               timeZone: userTimeZone
             });
+
 
       } else {
         // Game is currently in progress.
@@ -619,65 +551,6 @@
     });
   }
 
-    /* ---------- Mobile App Download Popup ---------- */
-  const appDownloadPopup = document.getElementById("appDownloadPopup");
-  const closeAppDownload = document.getElementById("closeAppDownload");
-  const downloadAppButton = document.getElementById("downloadAppButton");
-
-  if (appDownloadPopup && closeAppDownload && downloadAppButton) {
-    const APP_STORE_URL = "https://apps.apple.com/";
-    const GOOGLE_PLAY_URL = "https://play.google.com/store";
-
-    const userAgent = navigator.userAgent || "";
-
-    // Detect iPhones, iPads, and iPadOS devices.
-    const isIPad =
-      /iPad/i.test(userAgent) ||
-      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-
-    const isIOS = /iPhone|iPod/i.test(userAgent) || isIPad;
-    const isAndroid = /Android/i.test(userAgent);
-
-    const isMobileDevice = isIOS || isAndroid;
-
-    const dismissedKey = "bluffAppPopupDismissed";
-
-    let hasDismissed = false;
-
-    try {
-      hasDismissed = localStorage.getItem(dismissedKey) === "true";
-    } catch (error) {
-      console.warn("Could not access localStorage:", error);
-    }
-
-    // Only show the popup on mobile devices that haven't dismissed it.
-    if (isMobileDevice && !hasDismissed) {
-      appDownloadPopup.hidden = false;
-      appDownloadPopup.classList.add("is-visible");
-    }
-
-    // Close the popup and remember the user's choice.
-    closeAppDownload.addEventListener("click", () => {
-      appDownloadPopup.classList.remove("is-visible");
-      appDownloadPopup.hidden = true;
-
-      try {
-        localStorage.setItem(dismissedKey, "true");
-      } catch (error) {
-        console.warn("Could not save popup dismissal:", error);
-      }
-    });
-
-    // Redirect to the appropriate app store.
-    downloadAppButton.addEventListener("click", () => {
-      const destination = isIOS
-        ? APP_STORE_URL
-        : GOOGLE_PLAY_URL;
-
-      window.location.href = destination;
-    });
-  }
-  
   /* ---------- Initial Data Loading ---------- */
   loadStandings();
   loadGames();
