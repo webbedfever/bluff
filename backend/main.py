@@ -2,7 +2,7 @@
 import asyncio
 import os
 import requests
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from fastapi import FastAPI
 from dotenv import load_dotenv
 from contextlib import asynccontextmanager
@@ -21,7 +21,7 @@ balldontlie_base_url = "https://api.balldontlie.io"
 api_ninjas_base_url = "https://api.api-ninjas.com"
 
 # Cached NBA games
-todays_games = []
+games_cache = []
 games_last_updated = None
 
 # Cached NBA standings
@@ -67,13 +67,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Fetch today's NBA games from BALLDONTLIE
-def fetch_todays_games():
+# Fetch NBA games from yesterday through the next seven days
+def fetch_games():
     global games_last_updated
-    today = date.today().isoformat()
+    today = date.today()
+
+    date_range = [
+        (today + timedelta(days=day)).isoformat()
+        for day in range(-1, 8)
+    ]
 
     params = {
-        "dates[]": today,
+        "dates[]": date_range,
         "per_page": 100
     }
 
@@ -85,9 +90,9 @@ def fetch_todays_games():
     )
 
     response.raise_for_status()
-    todays_games_data = response.json()
+    games_data = response.json()
 
-    games = todays_games_data["data"]
+    games = games_data["data"]
 
     filtered_games = [
         {
@@ -110,12 +115,13 @@ def fetch_todays_games():
     ]
 
     # Update cache only after successful fetch and parsing
-    todays_games.clear()
-    todays_games.extend(filtered_games)
+    games_cache.clear()
+    games_cache.extend(filtered_games)
 
     games_last_updated = datetime.now().isoformat()
 
-    return todays_games
+    return games_cache
+
 
 def fetch_standings():
     global standings_last_updated
@@ -144,12 +150,13 @@ def fetch_standings():
 async def refresh_games_loop():
     while True:
         try:
-            await asyncio.to_thread(fetch_todays_games)
+            await asyncio.to_thread(fetch_games)
             await asyncio.sleep(15)
 
         except requests.exceptions.RequestException as e:
             print(f"Failed to Retrieve Data: {e}")
             await asyncio.sleep(15)
+
 
 async def refresh_standings_loop():
     while True:
@@ -197,35 +204,39 @@ def provider_status():
     return status_data
 
 
-@app.get("/api/games/test") # to be removed
+@app.get("/api/games/test")  # to be removed
 def test_games():
-    games = fetch_todays_games()
+    games = fetch_games()
 
     return {
         "count": len(games),
         "games": games
     }
 
+
 @app.get("/api/games")
 def get_games():
-    return todays_games
+    return games_cache
 
-@app.get("/api/standings/test") # to be removed
+
+@app.get("/api/standings/test")  # to be removed
 def test_standings():
     standings = fetch_standings()
 
     return standings
 
+
 @app.get("/api/standings")
 def get_standings():
     return standings_cache
+
 
 @app.get("/api/cache-status")
 def cache_status():
     return {
         "games": {
-            "loaded": len(todays_games) > 0,
-            "count": len(todays_games),
+            "loaded": len(games_cache) > 0,
+            "count": len(games_cache),
             "last_updated": games_last_updated
         },
         "standings": {

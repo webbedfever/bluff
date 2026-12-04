@@ -1,8 +1,6 @@
+
 /* =========================================================
    Bluff — static prototype interactions
-   Visual behavior only: routing between placeholder views,
-   profile menu, toggles, and empty structural slots.
-   No data fetching, no game/stat/credit logic.
    ========================================================= */
 (function () {
   "use strict";
@@ -36,6 +34,7 @@
     window.scrollTo({ top: 0 });
     main.focus({ preventScroll: true });
   });
+
   showRoute();
 
   /* ---------- Profile dropdown ---------- */
@@ -48,6 +47,7 @@
     profileBtn.setAttribute("aria-expanded", "true");
     if (focusFirst) menuItems()[0].focus();
   }
+
   function closeMenu(returnFocus) {
     profileMenu.hidden = true;
     profileBtn.setAttribute("aria-expanded", "false");
@@ -79,49 +79,57 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !profileMenu.hidden) closeMenu(true);
-    // "/" focuses search, like most sports/media apps
+
     if (e.key === "/" && !/input|textarea/i.test(document.activeElement.tagName)) {
       e.preventDefault();
       document.querySelector(".search input").focus();
     }
   });
 
-  /* ---------- Date line (display only) ---------- */
+  /* ---------- Date selection ---------- */
   const dateEl = document.getElementById("todayDate");
-  const fmt = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const fmt = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric"
+  });
+  const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   function setDate(offset) {
     const d = new Date();
     d.setDate(d.getDate() + offset);
+
     dateEl.textContent = fmt.format(d);
+
+    renderGames(offset);
   }
-  setDate(0);
 
- /* ---------- Segmented controls ---------- */
-document.querySelectorAll(".segmented").forEach((group) => {
+  /* ---------- Segmented controls ---------- */
+  document.querySelectorAll(".segmented").forEach((group) => {
     group.addEventListener("click", (e) => {
-        const btn = e.target.closest(".segmented__btn");
-        if (!btn) return;
+      const btn = e.target.closest(".segmented__btn");
+      if (!btn) return;
 
-        group.querySelectorAll(".segmented__btn").forEach((b) =>
-            b.setAttribute("aria-selected", String(b === btn))
-        );
+      group.querySelectorAll(".segmented__btn").forEach((b) =>
+        b.setAttribute("aria-selected", String(b === btn))
+      );
 
-        if (btn.dataset.day !== undefined) {
-            setDate(Number(btn.dataset.day));
-        }
+      if (btn.dataset.day !== undefined) {
+        setDate(Number(btn.dataset.day));
+      }
 
-        if (btn.dataset.conference) {
-            renderStandings(btn.dataset.conference);
-        }
+      if (btn.dataset.conference) {
+        renderStandings(btn.dataset.conference);
+      }
     });
-});
+  });
 
-  /* ---------- Filter chips (visual toggle only) ---------- */
+  /* ---------- Filter chips ---------- */
   document.querySelectorAll(".chips").forEach((group) => {
     group.addEventListener("click", (e) => {
       const chip = e.target.closest(".chip");
       if (!chip) return;
+
       group.querySelectorAll(".chip").forEach((c) => {
         const on = c === chip;
         c.classList.toggle("is-active", on);
@@ -130,7 +138,8 @@ document.querySelectorAll(".segmented").forEach((group) => {
     });
   });
 
-const TEAM_LOGOS = {
+  /* ---------- Team logos ---------- */
+  const TEAM_LOGOS = {
     ATL: "atlanta-hawks.svg",
     BOS: "boston-celtics.svg",
     BKN: "brooklyn-nets.svg",
@@ -161,137 +170,221 @@ const TEAM_LOGOS = {
     TOR: "toronto-raptors.svg",
     UTA: "utah-jazz.svg",
     WAS: "washington-wizards.svg"
-};
+  };
 
-let standingsData = [];
-let showAllStandings = false;
+  /* ---------- Standings ---------- */
+  let standingsData = [];
+  let showAllStandings = false;
 
-async function loadStandings() {
+  async function loadStandings() {
     const response = await fetch("http://127.0.0.1:8000/api/standings");
 
     if (!response.ok) {
-        throw new Error("Failed to fetch standings");
+      throw new Error("Failed to fetch standings");
     }
 
     standingsData = await response.json();
 
     renderStandings("East");
-}
+  }
 
-function renderStandings(conference) {
+  function renderStandings(conference) {
     const body = document.getElementById("standingsBody");
 
     const apiConference = conference === "East" ? "Eastern" : "Western";
 
     const teams = standingsData
-        .filter((team) => team.conference === apiConference)
-        .sort((a, b) => a.conference_rank - b.conference_rank);
-        const visibleTeams = showAllStandings ? teams : teams.slice(0, 6);
+      .filter((team) => team.conference === apiConference)
+      .sort((a, b) => a.conference_rank - b.conference_rank);
+
+    const visibleTeams = showAllStandings ? teams : teams.slice(0, 6);
+    const conferenceLeader = [...teams].sort((a, b) => {
+      const aWinPct = a.wins / (a.wins + a.losses);
+      const bWinPct = b.wins / (b.wins + b.losses);
+
+      return bWinPct - aWinPct;
+    })[0];
 
     body.innerHTML = "";
     const standingsToggle = document.getElementById("standingsToggle");
 
     standingsToggle.textContent = showAllStandings
-        ? "Show less"
-        : "Show full standings";
+      ? "Show less"
+      : "Show full standings";
 
     visibleTeams.forEach((team) => {
-        const row = document.createElement("tr");
+      const row = document.createElement("tr");
 
-        const abbreviation = team.team.abbreviation;
-        const logo = TEAM_LOGOS[abbreviation];
+      const abbreviation = team.team.abbreviation;
+      const logo = TEAM_LOGOS[abbreviation];
 
-        row.innerHTML = `
-            <td class="num">${team.conference_rank}</td>
-            <td>
-                <span class="team-cell">
-                    <img
-                        class="slot__logo slot__logo--sm"
-                        src="assets/logos/${logo}"
-                        alt="${team.team.name} logo"
-                    />
-                    <span>${team.team.name}</span>
-                </span>
-            </td>
-            <td class="num">${team.wins}</td>
-            <td class="num">${team.losses}</td>
-            <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
-            <td class="num">${team.games_behind === 0 ? "-" : team.games_behind}</td>
-        `;
+      row.innerHTML = `
+        <td class="num">${team.conference_rank}</td>
+        <td>
+          <span class="team-cell">
+            <img
+              class="slot__logo slot__logo--sm"
+              src="assets/logos/${logo}"
+              alt="${team.team.name} logo"
+            />
+            <span>${team.team.name}</span>
+          </span>
+        </td>
+        <td class="num">${team.wins}</td>
+        <td class="num">${team.losses}</td>
+        <td class="num pct">${(team.win_pct * 100).toFixed(1)}%</td>
+        <td class="num">${
+          (
+            (conferenceLeader.wins - team.wins) +
+            (team.losses - conferenceLeader.losses)
+          ) / 2 === 0
+            ? "-"
+            : (
+                (conferenceLeader.wins - team.wins) +
+                (team.losses - conferenceLeader.losses)
+              ) / 2
+        }</td>
+      `;
 
-        if (team.conference_rank === 7) {
-            row.classList.add("is-cut");
-        }
+      if (team.conference_rank === 7) {
+        row.classList.add("is-cut");
+      }
 
-        body.appendChild(row);
+      body.appendChild(row);
     });
-}
+  }
 
-const standingsToggle = document.getElementById("standingsToggle");
+  const standingsToggle = document.getElementById("standingsToggle");
 
-standingsToggle.addEventListener("click", (e) => {
+  standingsToggle.addEventListener("click", (e) => {
     e.preventDefault();
 
     showAllStandings = !showAllStandings;
 
     const selectedButton = document.querySelector(
-        '[data-conference][aria-selected="true"]'
+      '[data-conference][aria-selected="true"]'
     );
 
     renderStandings(selectedButton.dataset.conference);
-});
+  });
+
+  
+  /* ---------- Games ---------- */
+  let gamesData = [];
 
   async function loadGames() {
-      const response = await fetch("http://127.0.0.1:8000/api/games");
+    const response = await fetch("http://127.0.0.1:8000/api/games");
 
-      if (!response.ok) {
-          throw new Error("Failed to fetch games");
-      }
+    if (!response.ok) {
+      throw new Error("Failed to fetch games");
+    }
 
-      const games = await response.json();
-      const rail = document.getElementById("boardRail");
-      const emptyState = document.getElementById("boardEmpty");
-      const tpl = document.getElementById("slotTemplate");
+    gamesData = await response.json();
 
-      rail.innerHTML = "";
-      emptyState.hidden = games.length > 0;
-
-      games.forEach((game) => {
-          const node = tpl.content.firstElementChild.cloneNode(true);
-          const homeLogo = node.querySelector('[data-field="home-logo"]');
-          const visitorLogo = node.querySelector('[data-field="visitor-logo"]');
-          console.log(game.home_abbreviation, TEAM_LOGOS[game.home_abbreviation]);
-          console.log(game.visitor_abbreviation, TEAM_LOGOS[game.visitor_abbreviation]);
-
-          homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
-          visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
-
-          homeLogo.alt = `${game.home_team} logo`;
-          visitorLogo.alt = `${game.visitor_team} logo`;
-
-          node.querySelector('[data-field="home-team"]').textContent = game.home_team;
-          node.querySelector('[data-field="visitor-team"]').textContent = game.visitor_team;
-
-          node.querySelector('[data-field="home-score"]').textContent = game.home_team_score;
-          node.querySelector('[data-field="visitor-score"]').textContent = game.visitor_team_score;
-
-          node.querySelector('[data-field="status"]').textContent =
-              game.status_state === "scheduled" ? "Upcoming" : game.status_state;
-
-          const gameTime = new Date(game.scheduled_start);
-
-          node.querySelector('[data-field="time"]').textContent =
-              gameTime.toLocaleTimeString([], {
-                  hour: "numeric",
-                  minute: "2-digit"
-              });
-          rail.appendChild(node);
-      });
-
-      console.log(games);
+    renderGames(0);
   }
 
-loadStandings();
-loadGames();
+  function renderGames(offset) {
+    const rail = document.getElementById("boardRail");
+    const emptyState = document.getElementById("boardEmpty");
+    const tpl = document.getElementById("slotTemplate");
+
+    const selectedDate = new Date();
+    selectedDate.setDate(selectedDate.getDate() + offset);
+
+    const dateString = [
+      selectedDate.getFullYear(),
+      String(selectedDate.getMonth() + 1).padStart(2, "0"),
+      String(selectedDate.getDate()).padStart(2, "0")
+    ].join("-");
+
+    const filteredGames = gamesData.filter((game) => {
+      return game.date === dateString;
+    });
+
+      if (rail.dataset.date !== dateString) {
+        rail.innerHTML = "";
+        rail.dataset.date = dateString;
+    }
+
+    emptyState.hidden = filteredGames.length > 0;
+
+    filteredGames.forEach((game) => {
+      let node = rail.querySelector(`[data-game-id="${game.id}"]`);
+
+      const isNewCard = !node;
+
+      if (isNewCard) {
+        node = tpl.content.firstElementChild.cloneNode(true);
+        node.dataset.gameId = game.id;
+      }
+
+      const homeLogo = node.querySelector('[data-field="home-logo"]');
+      const visitorLogo = node.querySelector('[data-field="visitor-logo"]');
+
+      homeLogo.src = `assets/logos/${TEAM_LOGOS[game.home_abbreviation]}`;
+      visitorLogo.src = `assets/logos/${TEAM_LOGOS[game.visitor_abbreviation]}`;
+
+      homeLogo.alt = `${game.home_team} logo`;
+      visitorLogo.alt = `${game.visitor_team} logo`;
+
+      node.querySelector('[data-field="home-team"]').textContent = game.home_team;
+      node.querySelector('[data-field="visitor-team"]').textContent = game.visitor_team;
+
+      node.querySelector('[data-field="home-score"]').textContent = game.home_team_score;
+      node.querySelector('[data-field="visitor-score"]').textContent = game.visitor_team_score;
+
+      const status = node.querySelector('[data-field="status"]');
+      const time = node.querySelector('[data-field="time"]');
+
+      if (game.status_state === "final") {
+        status.textContent = "Final";
+        time.textContent = "";
+      } else if (game.status_state === "scheduled") {
+        status.textContent = "Upcoming";
+
+        const gameTime = new Date(game.scheduled_start);
+
+        time.textContent = isNaN(gameTime.getTime())
+          ? ""
+          : gameTime.toLocaleTimeString([], {
+              hour: "numeric",
+              minute: "2-digit",
+              timeZone: userTimeZone
+            });
+        } else {
+          // Game is currently in progress
+          const period = Number(game.period);
+
+          status.innerHTML = `
+            <span class="live-indicator">
+              <span class="live-indicator__dot"></span>
+              LIVE
+            </span>
+          `;
+
+          if (game.time === "Halftime") {
+            time.textContent = "Halftime";
+          } else if (game.time === "End of Period") {
+            time.textContent = `End Q${period}`;
+          } else if (period > 4) {
+            time.textContent = `OT ${game.time || ""}`.trim();
+          } else {
+              time.textContent = game.time || `Q${period}`;
+          }
+      }
+
+      if (isNewCard) {
+        rail.appendChild(node);
+      }
+    });
+  }
+
+  loadStandings();
+  loadGames();
+
+  // Automatically refresh dashboard data
+  setInterval(loadGames, 15000);
+  setInterval(loadStandings, 300000);
 
 })();
