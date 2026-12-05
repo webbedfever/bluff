@@ -338,10 +338,10 @@
                   <li class="podium__row"><span class="medal medal--silver"></span><span class="slot__logo slot__logo--sm"></span><span class="bar bar--sm"></span><span class="bar bar--xxs"></span></li>
                   <li class="podium__row"><span class="medal medal--bronze"></span><span class="slot__logo slot__logo--sm"></span><span class="bar bar--md"></span><span class="bar bar--xxs"></span></li>
                 </ol>
-                <p class="empty__copy">Start a private group with up to five friends. Call game winners and player stat lines, earn Credits, and climb your group's board.</p>
+                <p class="empty__copy">Start a private group of up to five. Draft game winners and player stat lines, bet your Credits, and climb your group's board.</p>
                 <div class="btn-row">
-                  <button class="btn btn--primary" type="button"><svg class="icon"><use href="#i-plus"/></svg>Create a group</button>
-                  <button class="btn btn--ghost" type="button"><svg class="icon"><use href="#i-link"/></svg>Join with code</button>
+                  <a class="btn btn--primary" href="#groups"><svg class="icon"><use href="#i-plus"/></svg>Create a group</a>
+                  <a class="btn btn--ghost" href="#groups"><svg class="icon"><use href="#i-link"/></svg>Join with code</a>
                 </div>
               </section>
             </div>
@@ -377,58 +377,8 @@
             </div>
           </header>
 
-          <div class="groups-actions">
-            <button class="groups-btn groups-btn--primary">Create a Group</button>
-            <button class="groups-btn">Join a Group</button>
-          </div>
-
-          <div class="groups-list">
-            <a href="#groups/nba-friends" class="group-card">
-              <div class="group-card__header">
-                <h2>NBA Friends</h2>
-                <span>5 Members</span>
-              </div>
-
-              <div class="group-card__members">
-
-                <div class="group-member">
-                  <div class="group-member__avatar">
-                    <svg class="icon"><use href="#i-user"/></svg>
-                  </div>
-                  <span>Carlos</span>
-                </div>
-
-                <div class="group-member">
-                  <div class="group-member__avatar">
-                    <svg class="icon"><use href="#i-user"/></svg>
-                  </div>
-                  <span>Caleb</span>
-                </div>
-
-                <div class="group-member">
-                  <div class="group-member__avatar">
-                    <svg class="icon"><use href="#i-user"/></svg>
-                  </div>
-                  <span>Duffy</span>
-                </div>
-
-                <div class="group-member">
-                  <div class="group-member__avatar">
-                    <svg class="icon"><use href="#i-user"/></svg>
-                  </div>
-                  <span>Harrison</span>
-                </div>
-
-                <div class="group-member">
-                  <div class="group-member__avatar">
-                    <svg class="icon"><use href="#i-user"/></svg>
-                  </div>
-                  <span>Limiting</span>
-                </div>
-
-              </div>
-            </a>
-          </div>
+          <!-- Rendered by js/group.js: create / join and your real groups -->
+          <div id="groupsHome"></div>
         </section>
 
         <!-- ================= GROUP DETAIL (rendered by js/group.js) ================= -->

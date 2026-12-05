@@ -1,6 +1,5 @@
 """
-Database tables for Bluff accounts and credits.
-Group, draft and bet tables are added in later stages.
+Database tables for Bluff: accounts, credits, groups, drafts and bets.
 """
 
 import uuid
@@ -15,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -126,3 +126,140 @@ class CreditTransaction(Base):
         CheckConstraint("amount <> 0", name="ck_credit_tx_nonzero"),
         Index("ix_credit_tx_user_created", "user_id", "id"),
     )
+
+# =========================================================
+# Groups, drafts and bets
+# =========================================================
+
+MAX_GROUP_MEMBERS = 5
+
+
+def new_group_id():
+    return uuid.uuid4().hex[:12]
+
+
+class Group(Base):
+    __tablename__ = "groups"
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=new_group_id)
+    name: Mapped[str] = mapped_column(String(40))
+    # XXXX-XXXX, uppercase hex. Unique, generated with the secrets module.
+    code: Mapped[str] = mapped_column(String(9), unique=True, index=True)
+    owner_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Set while a draft is running; the conditional UPDATE on it means only
+    # one draft can start at a time.
+    active_draft_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(
+        String(12), ForeignKey("groups.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    joined_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_group_member"),)
+
+
+class Draft(Base):
+    __tablename__ = "drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(
+        String(12), ForeignKey("groups.id", ondelete="CASCADE"), index=True
+    )
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    home_abbr: Mapped[str] = mapped_column(String(5))
+    away_abbr: Mapped[str] = mapped_column(String(5))
+    home_name: Mapped[str] = mapped_column(String(60))
+    away_name: Mapped[str] = mapped_column(String(60))
+    game_start: Mapped[datetime] = mapped_column(DateTime)
+    rounds: Mapped[int] = mapped_column(Integer)
+    # JSON list of user IDs, generated on the server with secrets.SystemRandom.
+    order_json: Mapped[str] = mapped_column(Text)
+    # 1-based number of the pick on the clock. Greater than the total when done.
+    current_pick: Mapped[int] = mapped_column(Integer, default=1)
+    turn_deadline: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="active", index=True)
+    ended_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    started_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("rounds >= 1 AND rounds <= 5", name="ck_drafts_rounds"),
+    )
+
+
+class DraftPick(Base):
+    """
+    One turn of a draft. A bet when kind is "prop" or "moneyline";
+    kind "skip" records a turn that was passed or ran out of time.
+    """
+
+    __tablename__ = "draft_picks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    draft_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("drafts.id", ondelete="CASCADE"), index=True
+    )
+    group_id: Mapped[str] = mapped_column(String(12), index=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    pick_number: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(12))
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    # Exclusive outcome within a group and game: "prop:<player>:<market>:<side>"
+    # or "ml:<team>". NULL for skipped turns (NULLs never collide).
+    outcome_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    player_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    player_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    espn_athlete_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    team_abbr: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    market: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    side: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # Lines are kept as text ("24.5") so settlement compares exact decimals.
+    line: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    odds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wager: Mapped[int] = mapped_column(BigInteger, default=0)
+    # pending · won · lost · push · void · skipped
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    skip_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    payout: Mapped[int] = mapped_column(BigInteger, default=0)
+    actual_value: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    game_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        # One action per turn: a second pick for the same turn is rejected.
+        UniqueConstraint("draft_id", "pick_number", name="uq_draft_pick_turn"),
+        # One member per outcome within a group and game.
+        UniqueConstraint("group_id", "espn_game_id", "outcome_key", name="uq_group_outcome"),
+        CheckConstraint("wager >= 0", name="ck_draft_picks_wager"),
+        CheckConstraint("payout >= 0", name="ck_draft_picks_payout"),
+    )
+
+
+class GroupEvent(Base):
+    """The group's activity feed."""
+
+    __tablename__ = "group_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(
+        String(12), ForeignKey("groups.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    text: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

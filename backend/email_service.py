@@ -11,7 +11,9 @@ add it to get_email_provider(). Nothing else changes.
 
 import html
 import os
+import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import requests
 
@@ -109,6 +111,51 @@ def frontend_url():
     return os.getenv("FRONTEND_URL", "http://127.0.0.1:5500").rstrip("/")
 
 
+# Sites allowed to appear in email links. Anything else falls back to FRONTEND_URL,
+# so a sign-up request can't make Bluff email a link to someone else's site.
+TRUSTED_ORIGINS = {
+    "https://bluff-e0dp.onrender.com",
+    "https://bluffsportsapp.com",
+    "https://www.bluffsportsapp.com",
+}
+LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
+
+
+def _origin(url):
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+def link_base(app_url=None):
+    """
+    The page links should open: the page the person signed up from (for
+    example http://127.0.0.1:5500/frontend/) when it's a trusted Bluff
+    address, otherwise FRONTEND_URL.
+    """
+
+    if app_url:
+        try:
+            parts = urlsplit(str(app_url).strip())
+        except ValueError:
+            parts = None
+        if parts and parts.scheme in ("http", "https") and parts.netloc and not parts.username:
+            origin = f"{parts.scheme}://{parts.netloc}".lower()
+            trusted = (
+                origin in TRUSTED_ORIGINS
+                or origin == _origin(frontend_url())
+                or LOCAL_ORIGIN.match(origin)
+            )
+            path = parts.path or "/"
+            if trusted and re.fullmatch(r"[A-Za-z0-9_\-./]*", path) and ".." not in path:
+                return f"{origin}{path}".rstrip("/") if not path.endswith(".html") else f"{origin}{path}"
+    return frontend_url()
+
+
+def _link(base, fragment):
+    joiner = "#" if base.endswith(".html") else "/#"
+    return f"{base}{joiner}{fragment}"
+
+
 def _wrap(title, paragraphs, button_label=None, button_url=None):
     body = "".join(f'<p style="margin:0 0 14px;color:#cfcfcf">{p}</p>' for p in paragraphs)
     button = ""
@@ -128,8 +175,8 @@ def _wrap(title, paragraphs, button_label=None, button_url=None):
     )
 
 
-def verification_email(to, username, token, hours_left):
-    link = f"{frontend_url()}/#verify:{token}"
+def verification_email(to, username, token, hours_left, app_url=None):
+    link = _link(link_base(app_url), f"verify:{token}")
     name = html.escape(username)
     return EmailMessage(
         to=to,

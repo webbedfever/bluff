@@ -32,6 +32,9 @@
   let lastRefresh = 0;
   let history = { items: [], more: false, loading: false, loaded: false };
   let notifications = { items: [], loaded: false };
+  let bets = { items: [], loaded: false, loading: false };
+  const MARKET_LABELS = { player_points: "Points", player_rebounds: "Rebounds", player_assists: "Assists", player_steals: "Steals", player_blocks: "Blocks" };
+  const BET_STATUS = { pending: "Pending", won: "Won", lost: "Lost", push: "Push · refunded", void: "No action · refunded" };
   let usernameEdit = { open: false, confirm: null, error: "" };
   let admin = { user: null, error: "", busy: false };
 
@@ -53,6 +56,8 @@
   }
 
   const fmtCredits = (n) => Number(n || 0).toLocaleString();
+  // This page's address (without the #route), so email links come back here.
+  const appUrl = () => `${location.origin}${location.pathname}`;
   const now = () => Date.now() + serverOffset;
   const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -254,7 +259,8 @@
         body: {
           email: String(data.get("email") || "").trim(),
           username: String(data.get("username") || "").trim(),
-          password
+          password,
+          app_url: appUrl()
         }
       });
       storeToken(result.token);
@@ -289,6 +295,7 @@
   function resetPrivateState() {
     history = { items: [], more: false, loading: false, loaded: false };
     notifications = { items: [], loaded: false };
+    bets = { items: [], loaded: false, loading: false };
     usernameEdit = { open: false, confirm: null, error: "" };
     admin = { user: null, error: "", busy: false };
   }
@@ -418,6 +425,47 @@
       </section>`;
   }
 
+  /* ---------- Bet history (wins, losses, pushes, pending) ---------- */
+  async function loadBets() {
+    if (!me || !me.verified || bets.loading) return;
+    bets.loading = true;
+    try {
+      bets.items = await api("/api/bets?limit=30");
+    } catch (e) {
+      bets.items = [];
+    } finally {
+      bets.loaded = true;
+      bets.loading = false;
+      renderAccount();
+    }
+  }
+
+  function betLabel(b) {
+    if (b.kind === "moneyline") return `${b.team_abbr} to win`;
+    return `${b.player_name} ${String(b.side || "").replace(/^./, (c) => c.toUpperCase())} ${b.line} ${MARKET_LABELS[b.market] || b.market}`;
+  }
+
+  function betsPanelHTML() {
+    if (!me.verified) return "";
+    const rows = bets.items.map((b) => {
+      const odds = b.odds > 0 ? `+${b.odds}` : `${b.odds}`;
+      const net = b.status === "won" ? b.payout - b.wager : b.status === "lost" ? -b.wager : 0;
+      const amount = b.status === "pending"
+        ? `<span class="acct-amount">${fmtCredits(b.wager)} at risk</span>`
+        : `<span class="acct-amount ${net > 0 ? "is-plus" : net < 0 ? "is-minus" : ""}">${net > 0 ? "+" : net < 0 ? "−" : "±"}${fmtCredits(Math.abs(net))}</span>`;
+      return `<li>
+        <span><b>${esc(betLabel(b))} · ${esc(odds)}</b><small>${esc(b.group_name)} · ${esc(b.game)} · ${fmtCredits(b.wager)} wagered${b.actual ? ` · final ${esc(b.actual)}` : ""}</small></span>
+        ${amount}
+        <span class="acct-after">${esc(BET_STATUS[b.status] || b.status)}</span>
+      </li>`;
+    }).join("");
+    return `
+      <section class="g-panel acct-panel">
+        <div class="g-panel__head"><h2 class="g-panel__title">Bets</h2></div>
+        ${!bets.loaded ? `<p class="g-muted g-small">Loading…</p>` : rows ? `<ul class="acct-history">${rows}</ul>` : `<p class="g-muted g-small">No bets yet. Join a group and draft to place one.</p>`}
+      </section>`;
+  }
+
   function profilePanelHTML() {
     const left = me.username_changes_left;
     let username;
@@ -505,6 +553,7 @@
     if (onAccountPage()) {
       if (!history.loaded && !history.loading) loadHistory();
       if (!notifications.loaded) { notifications.loaded = true; loadNotifications(); }
+      if (!bets.loaded && !bets.loading) loadBets();
     }
 
     const focusName = document.activeElement && root.contains(document.activeElement) ? document.activeElement.name : null;
@@ -514,7 +563,7 @@
       <p class="page-lede">Your account, credits and notifications.</p>
       ${verifyPanelHTML()}
       <div class="acct-grid">
-        <div class="acct-col">${creditsPanelHTML()}${adminPanelHTML()}</div>
+        <div class="acct-col">${creditsPanelHTML()}${betsPanelHTML()}${adminPanelHTML()}</div>
         <div class="acct-col">${profilePanelHTML()}${notificationsPanelHTML()}</div>
       </div>`;
 
@@ -530,7 +579,7 @@
   /* ---------- Account page actions ---------- */
   async function resend() {
     try {
-      await api("/api/auth/resend-verification", { method: "POST" });
+      await api("/api/auth/resend-verification", { method: "POST", body: { app_url: appUrl() } });
       toast(`Verification email sent to ${me.email}.`);
     } catch (e) {
       toast(e.message);
@@ -653,6 +702,7 @@
     if ((route === "login" || route === "register") && me) { location.replace("#account"); return; }
     if (route === "account") {
       history.loaded = false;
+      bets.loaded = false;
       notifications.loaded = false;
       if (me) refresh();
     }
