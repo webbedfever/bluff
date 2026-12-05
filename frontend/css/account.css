@@ -235,3 +235,7 @@
   .acct-verify__icon { display: none; }
   .acct-balance b { font-size: 2.6rem; }
 }
+.acct-units { display: inline-flex; }
+.acct-units .segmented__btn { display: grid; height: auto; padding: 8px 16px; line-height: 1.2; text-align: left; }
+.acct-units .segmented__btn small { color: inherit; font-size: 11px; font-weight: 600; opacity: 0.7; }
+.acct-units .segmented__btn[aria-checked="true"] { background: var(--text); color: var(--bg); }

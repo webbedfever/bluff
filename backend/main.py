@@ -20,6 +20,10 @@ from groups import advance_due_drafts, router as groups_router
 from predictions import router as predictions_router
 import game_updates
 import game_views
+import headshots
+import nba_compare
+import nba_data
+import user_settings
 from espn_provider import (
     fetch_espn_games,
     fetch_espn_standings,
@@ -1871,6 +1875,30 @@ def fetch_final_summary(game_id):
 
 
 GAME_UPDATES_SECONDS = 7
+NBA_DATA_TICK_SECONDS = 5
+
+
+async def nba_data_loop():
+    """
+    Slow-changing NBA data (rosters, league stats, player histories, news):
+    one small fetch per tick, so requests stay spread out. Also records
+    standout performances from final box scores already in memory.
+    """
+
+    try:
+        count = await asyncio.to_thread(nba_data.load_from_db, SessionLocal)
+        print(f"Bluff: loaded {count} saved NBA data entries.")
+    except Exception as error:
+        print(f"Bluff: couldn't load saved NBA data: {error}")
+
+    while True:
+        try:
+            await asyncio.to_thread(nba_data.tick)
+            await asyncio.to_thread(nba_data.scan_standouts, SessionLocal)
+        except Exception as error:
+            print(f"Unexpected NBA data error: {error}")
+
+        await asyncio.sleep(NBA_DATA_TICK_SECONDS)
 
 
 async def game_updates_loop():
@@ -1930,6 +1958,13 @@ async def lifespan(app: FastAPI):
     draft_clock_task = asyncio.create_task(draft_clock_loop())
     settlement_task = asyncio.create_task(settlement_loop())
     game_updates_task = asyncio.create_task(game_updates_loop())
+    nba_data.configure(
+        games=lambda: list(games_cache),
+        standings=lambda: list(standings_cache),
+        depth_charts=lambda: dict(depth_charts_cache),
+        session_factory=SessionLocal,
+    )
+    nba_data_task = asyncio.create_task(nba_data_loop())
     games_task = asyncio.create_task(refresh_games_loop())
     standings_task = asyncio.create_task(refresh_standings_loop())
     players_task = asyncio.create_task(refresh_players_loop())
@@ -1951,6 +1986,7 @@ async def lifespan(app: FastAPI):
         draft_clock_task,
         settlement_task,
         game_updates_task,
+        nba_data_task,
         games_task,
         standings_task,
         players_task,
@@ -2665,3 +2701,7 @@ app.include_router(groups_router)
 app.include_router(predictions_router)
 app.include_router(game_updates.router)
 app.include_router(game_views.router)
+app.include_router(nba_data.router)
+app.include_router(nba_compare.router)
+app.include_router(headshots.router)
+app.include_router(user_settings.router)

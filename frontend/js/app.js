@@ -19,7 +19,9 @@
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
-  const DETAIL_VIEWS = { groups: "group", scores: "scores" };
+  const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare" };
+  // Team and player pages live under the Stats tab.
+  const NAV_FOR = { teams: "stats", players: "stats", compare: "stats" };
 
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");
@@ -39,7 +41,7 @@
         ? hash
         : "notfound";
 
-    const navRoute = isDetail ? section : route;
+    const navRoute = isDetail ? (NAV_FOR[section] || section) : route;
 
     views.forEach((view) => {
       view.hidden = view.dataset.view !== route;

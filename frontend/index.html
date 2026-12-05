@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="css/daily.css" />
   <link rel="stylesheet" href="css/predictions.css" />
   <link rel="stylesheet" href="css/games.css" />
+  <link rel="stylesheet" href="css/nba.css" />
 </head>
 
 <body>
@@ -41,6 +42,9 @@
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4h4.5a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H14M10 8l-4 4 4 4M6 12h10"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-news" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M7 9h10M7 12.5h10M7 16h6"/></symbol>
+    <symbol id="i-compare" viewBox="0 0 24 24"><path d="M8 4v16M16 4v16M4 8l4-4 4 4M12 16l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-revert" viewBox="0 0 24 24"><path d="M9 7H4V2M4.5 7A8.5 8.5 0 1 1 3.5 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z"/></symbol>
     <symbol id="i-signal" viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 13v7"/></symbol>
     <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5c0 3 1.5 4.5 3.7 4.8M16 6h3.5c0 3-1.5 4.5-3.7 4.8M12 13v4M8.5 20.5h7M10 17h4l.5 3.5h-5z"/></symbol>
@@ -104,10 +108,10 @@
         </a>
       </nav>
 
-      <div class="sidebar__foot">
+      <div class="sidebar__foot" id="followingList">
         <p class="sidebar__foot-title">Following</p>
         <p class="sidebar__foot-copy">Teams and players you follow get pinned here for one-click access.</p>
-        <a class="text-link" href="#home" data-action="follow">Pick favorites</a>
+        <a class="text-link" href="#stats">Pick favorites</a>
       </div>
     </aside>
 
@@ -122,12 +126,14 @@
           />
         </a>
 
-        <label class="search">
+        <div class="search" id="globalSearch">
           <svg class="icon"><use href="#i-search"/></svg>
-          <span class="visually-hidden">Search</span>
-          <input type="search" placeholder="Search teams, players, games" autocomplete="off" />
+          <label class="visually-hidden" for="globalSearchInput">Search teams and players</label>
+          <input type="search" id="globalSearchInput" placeholder="Search teams and players" autocomplete="off"
+            role="combobox" aria-expanded="false" aria-controls="globalSearchList" aria-autocomplete="list" spellcheck="false" />
           <kbd class="search__kbd">/</kbd>
-        </label>
+          <ul class="search__list" id="globalSearchList" role="listbox" hidden></ul>
+        </div>
 
         <a class="credit-chip" id="creditChip" href="#account" title="Your credits" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-coin"/></svg>
@@ -179,15 +185,13 @@
 
           <!-- Today in the NBA -->
           <div class="today">
-            <div class="today__head">
-              <div>
-                <div class="today__titlerow">
-                  <h1 class="today__title" id="todayTitle">Today in the NBA</h1>
-                  <!-- Daily login credits (rendered by js/daily.js; claimed only on click) -->
-                  <div class="daily" id="dailyClaim" aria-live="polite" hidden></div>
-                </div>
-                <p class="today__date" id="todayDate" aria-live="polite"></p>
+            <div class="today__head today__head--daily">
+              <div class="today__titlerow">
+                <h1 class="today__title" id="todayTitle">Today in the NBA</h1>
+                <!-- Daily login credits (rendered by js/daily.js; claimed only on click) -->
+                <div class="daily" id="dailyClaim" aria-live="polite" hidden></div>
               </div>
+              <p class="today__date" id="todayDate" aria-live="polite"></p>
 
               <div class="today__controls">
                 <div class="segmented" role="tablist" aria-label="Choose day">
@@ -377,24 +381,22 @@
           <div id="scoresRoot"></div>
         </section>
 
-        <section class="view view--placeholder" data-view="stats" hidden>
-          <h1 class="page-title">Stats</h1>
-          <p class="page-lede">Player and team statistics, comparisons and charts.</p>
-
-          <div class="stats-player-search">
-            <label for="statsPlayerSearch">Search Players</label>
-            <input
-              type="text"
-              id="statsPlayerSearch"
-              placeholder="Search by player name..."
-              autocomplete="off"
-            />
-
-            <div id="statsPlayerResults" class="stats-player-results"></div>
-          </div>
-
-          <div id="statsPlayerProfile" class="stats-player-profile" hidden></div>
+        <!-- ================= STATS: popular players, standouts, leaders, all 30 teams ================= -->
+        <section class="view nba" data-view="stats" aria-labelledby="statsTitle" hidden>
+          <div id="statsRoot"></div>
         </section>
+
+        <!-- Team page (#teams/MEM) and player profile (#players/<id>) -->
+        <section class="view nba" data-view="team" hidden>
+          <div id="teamRoot"></div>
+        </section>
+        <section class="view nba" data-view="player" hidden>
+          <div id="playerRoot"></div>
+        </section>
+        <section class="view nba" data-view="compare" hidden>
+          <div id="compareRoot"></div>
+        </section>
+
         <!-- ================= GROUPS ================= -->
         <section class="view" data-view="groups" hidden>
 
@@ -495,5 +497,11 @@
   <script src="js/predictions.js"></script>
   <script src="js/home-games.js"></script>
   <script src="js/scores.js"></script>
+  <script src="js/nba.js"></script>
+  <script src="js/search.js"></script>
+  <script src="js/stats.js"></script>
+  <script src="js/team.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/compare.js"></script>
 </body>
 </html>

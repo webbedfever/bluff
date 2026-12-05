@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -427,3 +428,131 @@ class DraftOptOut(Base):
     __table_args__ = (
         UniqueConstraint("group_id", "user_id", "espn_game_id", name="uq_draft_opt_out"),
     )
+
+
+# =========================================================
+# NBA reference data (teams, players, stats) and personalization
+# =========================================================
+
+class NbaCacheEntry(Base):
+    """
+    Slow-changing NBA data fetched in the background (rosters, schedules,
+    league stats, player histories). Kept in the database so a restart
+    doesn't mean fetching everything again.
+    """
+
+    __tablename__ = "nba_cache"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    data: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Follow(Base):
+    """A person following a team or a player (one table for both)."""
+
+    __tablename__ = "follows"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(10))          # team · player
+    target_id: Mapped[str] = mapped_column(String(20))     # team abbreviation or ESPN athlete id
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "target_id", name="uq_follow"),
+    )
+
+
+class PlayerNickname(Base):
+    """A nickname one person gave a player. Only that person ever sees it."""
+
+    __tablename__ = "player_nicknames"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    player_id: Mapped[str] = mapped_column(String(20))
+    nickname: Mapped[str] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "player_id", name="uq_player_nickname"),
+    )
+
+
+class SearchClick(Base):
+    """How often a search result was chosen, per day (drives 'popular players')."""
+
+    __tablename__ = "search_clicks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    target_id: Mapped[str] = mapped_column(String(20))
+    day: Mapped[str] = mapped_column(String(10))
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+    __table_args__ = (
+        UniqueConstraint("kind", "target_id", "day", name="uq_search_click_day"),
+    )
+
+
+class StandoutPerformance(Base):
+    """A big night found in a final box score. One row per player per game."""
+
+    __tablename__ = "standout_performances"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    espn_game_id: Mapped[str] = mapped_column(String(20))
+    athlete_id: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(80))
+    team: Mapped[str] = mapped_column(String(5))
+    opponent: Mapped[str] = mapped_column(String(5))
+    game_date: Mapped[str] = mapped_column(String(10))
+    headline: Mapped[str] = mapped_column(String(120))
+    statline: Mapped[str] = mapped_column(String(160))
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("espn_game_id", "athlete_id", name="uq_standout"),
+    )
+
+
+class CustomHeadshot(Base):
+    """
+    A picture one person chose for a player they follow. Only that person
+    ever sees it; it's re-encoded by the server (never stored as uploaded)
+    and served only to its owner.
+    """
+
+    __tablename__ = "custom_headshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    player_id: Mapped[str] = mapped_column(String(20))
+    image: Mapped[bytes] = mapped_column(LargeBinary)
+    content_type: Mapped[str] = mapped_column(String(30), default="image/webp")
+    sha256: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "player_id", name="uq_custom_headshot"),
+    )
+
+
+class UserSetting(Base):
+    """Per-account display settings (measurement units for now)."""
+
+    __tablename__ = "user_settings"
+
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    units: Mapped[str] = mapped_column(String(10), default="imperial")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
