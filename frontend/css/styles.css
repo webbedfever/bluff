@@ -671,6 +671,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
     display: none;
 }
 
+/* No cards for this day or filter: show the message in place, never over the chips. */
+.board.is-empty .board__empty { position: static; transform: none; max-width: none; }
 .board__empty-title { color: var(--text); font-weight: 600; }
 .board__empty-copy { font-size: var(--fs-sm); color: var(--text-2); }
 @keyframes fade { to { opacity: 1; } }

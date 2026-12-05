@@ -882,15 +882,16 @@ def warm_group_rotations():
             print(f"Failed to build Groups rotation for {team_abbr}: {error}")
 
 
-def get_game_eligible_players(game, now=None):
+def get_game_eligible_players(game, now=None, ignore_window=False):
     """
     The Groups eligible-player pool for one ESPN game: each team's ESPN
-    eight-player rotation, only while the game is in the pick window.
-    Used by both the eligible-players endpoint and the player props.
+    eight-player rotation, only while the game is in the pick window
+    (unless ignore_window, used for the before-lines preview).
+    Used by the eligible-players endpoint, the preview and the player props.
     Returns (players, team_diagnostics).
     """
 
-    if not game_in_pick_window(game, now):
+    if not ignore_window and not game_in_pick_window(game, now):
         return [], []
 
     players = []
@@ -2462,6 +2463,73 @@ def get_eligible_lineup_players(game):
         })
 
     return eligible_teams
+
+
+# Players can be previewed (no odds) this far ahead of tipoff. Each new
+# team rotation may look up bench minutes on PropLine (cached for 24 hours),
+# so the preview stays close to game day to protect the daily request limit.
+PREVIEW_HOURS = 24
+
+
+@app.get("/api/games/{game_id}/eligible-players")
+def get_game_preview_players(game_id: str):
+    """
+    Each team's expected eligible players for one game, before or after
+    lines open. Never includes odds: betting stays closed until the pick
+    window opens, and picks are validated against /api/player-props.
+    """
+
+    game = next((g for g in list(games_cache) if str(g.get("id")) == str(game_id)), None)
+
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found.")
+
+    now = datetime.now(timezone.utc)
+    start = parse_utc_datetime(game.get("scheduled_start"))
+
+    if start is None:
+        raise HTTPException(status_code=404, detail="This game has no start time yet.")
+
+    opens = start - timedelta(hours=4)
+    closes = start + timedelta(minutes=3)
+    over = game.get("postponed") or game.get("status_state") == "final"
+    window = "closed" if over or now > closes else "open" if now >= opens else "upcoming"
+    in_range = window != "closed" and start - now <= timedelta(hours=PREVIEW_HOURS)
+
+    players = []
+
+    if in_range:
+        try:
+            eligible, _ = get_game_eligible_players(game, now, ignore_window=True)
+        except Exception as error:
+            print(f"Bluff: could not build the player preview for game {game_id}: {error}")
+            eligible = []
+
+        players = [
+            {
+                "player_id": player["player_id"],
+                "player_name": player["player_name"],
+                "espn_athlete_id": player["espn_athlete_id"],
+                "team": player["team"],
+                "team_abbr": player["team_abbr"],
+                "position": player["position"],
+                "role": player["role"],
+                "status": player["status"],
+                "average_minutes": player["average_minutes"],
+                "props": {}
+            }
+            for player in eligible
+        ]
+
+    return {
+        "espn_game_id": str(game.get("id")),
+        "window": window,
+        "lines_open_at": opens.isoformat().replace("+00:00", "Z"),
+        "picks_close_at": closes.isoformat().replace("+00:00", "Z"),
+        "preview_available": in_range,
+        "preview_hours": PREVIEW_HOURS,
+        "players": players
+    }
 
 
 @app.get("/api/player-props")

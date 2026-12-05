@@ -187,10 +187,10 @@
 
             <div class="today__bar">
               <div class="chips" role="group" aria-label="Filter games">
-                <button class="chip is-active" aria-pressed="true">All games</button>
-                <button class="chip" aria-pressed="false"><span class="live-dot" aria-hidden="true"></span>Live</button>
-                <button class="chip" aria-pressed="false">Upcoming</button>
-                <button class="chip" aria-pressed="false">Final</button>
+                <button class="chip is-active" type="button" aria-pressed="true" data-filter="all">All games</button>
+                <button class="chip" type="button" aria-pressed="false" data-filter="live"><span class="live-dot" aria-hidden="true"></span>Live</button>
+                <button class="chip" type="button" aria-pressed="false" data-filter="upcoming">Upcoming</button>
+                <button class="chip" type="button" aria-pressed="false" data-filter="final">Final</button>
               </div>
               <a class="text-link" href="#scores">Full scoreboard</a>
             </div>
@@ -333,15 +333,13 @@
                 <header class="block__head">
                   <h2 class="block__title" id="groupTitle">Your group</h2>
                 </header>
-                <ol class="podium" aria-hidden="true">
-                  <li class="podium__row"><span class="medal medal--gold"></span><span class="slot__logo slot__logo--sm"></span><span class="bar bar--md"></span><span class="bar bar--xxs"></span></li>
-                  <li class="podium__row"><span class="medal medal--silver"></span><span class="slot__logo slot__logo--sm"></span><span class="bar bar--sm"></span><span class="bar bar--xxs"></span></li>
-                  <li class="podium__row"><span class="medal medal--bronze"></span><span class="slot__logo slot__logo--sm"></span><span class="bar bar--md"></span><span class="bar bar--xxs"></span></li>
-                </ol>
-                <p class="empty__copy">Start a private group of up to five. Draft game winners and player stat lines, bet your Credits, and climb your group's board.</p>
-                <div class="btn-row">
-                  <a class="btn btn--primary" href="#groups"><svg class="icon"><use href="#i-plus"/></svg>Create a group</a>
-                  <a class="btn btn--ghost" href="#groups"><svg class="icon"><use href="#i-link"/></svg>Join with code</a>
+                <!-- Rendered by js/group.js: your most recently active group, or a create/join prompt -->
+                <div class="home-group" id="homeGroup" aria-live="polite">
+                  <p class="empty__copy">Start a private group of up to five. Draft game winners and player stat lines, bet your Credits, and climb your group's board.</p>
+                  <div class="btn-row">
+                    <a class="btn btn--primary" href="#groups"><svg class="icon"><use href="#i-plus"/></svg>Create a group</a>
+                    <a class="btn btn--ghost" href="#groups"><svg class="icon"><use href="#i-link"/></svg>Join with code</a>
+                  </div>
                 </div>
               </section>
             </div>

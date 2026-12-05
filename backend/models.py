@@ -263,3 +263,21 @@ class GroupEvent(Base):
     kind: Mapped[str] = mapped_column(String(30))
     text: Mapped[str] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class GroupSchedule(Base):
+    """The game a group's leader has scheduled for the next draft (one per group)."""
+
+    __tablename__ = "group_schedules"
+
+    group_id: Mapped[str] = mapped_column(
+        String(12), ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    espn_game_id: Mapped[str] = mapped_column(String(20))
+    home_abbr: Mapped[str] = mapped_column(String(5))
+    away_abbr: Mapped[str] = mapped_column(String(5))
+    home_name: Mapped[str] = mapped_column(String(60))
+    away_name: Mapped[str] = mapped_column(String(60))
+    game_start: Mapped[datetime] = mapped_column(DateTime)
+    scheduled_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

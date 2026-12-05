@@ -616,3 +616,75 @@ body.has-turn-alert .content { padding-bottom: 150px; }
   .groups-list { grid-template-columns: 1fr; }
   body.has-turn-alert .content { padding-bottom: 210px; }
 }
+
+/* =========================================================
+   Scheduling, locked lines, group info, home "Your group"
+   ========================================================= */
+
+/* ---------- Place number when no medal applies ---------- */
+.g-place { display: inline-grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--text-3); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.g-place--lg { width: 40px; height: 40px; font-family: var(--font-display); font-size: 1.25rem; font-weight: 800; }
+
+/* ---------- Scheduled game (status card) ---------- */
+.g-sched { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: var(--s-4); padding: 12px var(--s-4); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--bg); }
+.g-sched__team { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-display); font-weight: 800; font-size: 1.35rem; line-height: 1; }
+.g-sched__team img { width: 30px; height: 30px; object-fit: contain; }
+.g-sched__team small { color: var(--text-2); font-family: var(--font-ui); font-weight: 500; font-size: var(--fs-sm); }
+.g-sched__at { color: var(--text-3); font-weight: 600; }
+.g-sched__when { margin-left: auto; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+.g-sched__lead { margin-top: var(--s-3); }
+.g-sched__lead b { color: var(--text); }
+.g-sched__lead .g-linkbtn { margin-left: 6px; }
+.g-status .btn-row { margin-top: var(--s-4); }
+
+/* ---------- Selectable game cards (leader, Draft tab) ---------- */
+.g-game.is-selectable { cursor: pointer; }
+.g-game.is-selectable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.g-game.is-chosen { border-color: var(--accent); background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); }
+.g-game__cta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); animation: g-cta-in 0.18s var(--ease); }
+.g-game__cta .btn { height: 38px; }
+.g-game__done { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-size: var(--fs-sm); font-weight: 700; }
+.g-game__done .icon { width: 16px; height: 16px; }
+@keyframes g-cta-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* ---------- Lines not open yet ---------- */
+.g-lock { display: flex; align-items: flex-start; gap: 12px; margin-bottom: var(--s-4); padding: 14px var(--s-4); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--panel); color: var(--text-2); }
+.g-lock .icon { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--accent); }
+.g-lock b { color: var(--text); }
+.g-pcard.is-locked { border-style: dashed; background: transparent; }
+.g-pcard.is-locked:hover { border-color: var(--line); }
+.g-pcard.is-locked .g-pcard__line em { color: var(--text-3); font-style: normal; font-size: 12px; font-weight: 600; }
+.g-pcard.is-locked .g-stat, .g-pcard.is-locked .g-side { opacity: 0.38; cursor: not-allowed; filter: grayscale(1); }
+.g-side.is-locked b { color: var(--text-3); }
+
+/* ---------- Group info ---------- */
+.g-info { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.g-info__item { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); }
+.g-info__item dt { color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+.g-info__item dd { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 6px; overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.g-info__item--code { grid-column: 1 / -1; }
+.g-info__item--code dd { justify-content: space-between; }
+.g-info__item--code b { font-family: var(--font-display); font-weight: 800; font-size: 1.5rem; letter-spacing: 0.12em; }
+.g-copybtn { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border: 1px solid var(--line-strong); border-radius: var(--r-sm); color: var(--text-2); transition: border-color 0.15s var(--ease), color 0.15s var(--ease); }
+.g-copybtn:hover { border-color: var(--accent); color: var(--accent); }
+.g-copybtn .icon { width: 16px; height: 16px; }
+
+/* ---------- Home: Your group ---------- */
+.home-group { display: grid; gap: var(--s-3); }
+.home-group__name { display: flex; align-items: baseline; gap: 10px; color: var(--text); }
+.home-group__name b { font-family: var(--font-display); font-weight: 800; font-size: 1.5rem; line-height: 1; text-transform: uppercase; }
+.home-group__name span { color: var(--text-3); font-size: var(--fs-sm); }
+.home-group__name .icon { width: 16px; height: 16px; margin-left: auto; color: var(--text-3); align-self: center; }
+.home-group__name:hover .icon { color: var(--accent); }
+.home-group .g-pill { justify-self: start; }
+.home-group .gain { color: var(--gain); }
+.home-group .loss { color: var(--text-2); }
+.home-group .btn-row { margin: 0; }
+
+@media (max-width: 760px) {
+  .g-info { grid-template-columns: 1fr; }
+  .g-sched__when { margin-left: 0; flex-basis: 100%; }
+}
+
+/* Placeholder lines in the order and history lists span the full width. */
+.g-order li.g-faint, .g-hist li.g-faint { display: block; padding: 6px 0; font-size: var(--fs-sm); }
