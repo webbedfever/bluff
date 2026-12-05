@@ -309,8 +309,8 @@
   async function handleVerifyLink(verifyToken) {
     location.replace("#account");
     try {
-      await api("/api/auth/verify", { method: "POST", signedIn: false, body: { token: verifyToken } });
-      toast("Email verified. Groups and drafts are unlocked.");
+      const result = await api("/api/auth/verify", { method: "POST", signedIn: false, body: { token: verifyToken } });
+      toast(result && result.already_verified ? "Your email is already verified." : "Email verified. Groups and drafts are unlocked.");
       notifications.loaded = false;
       await refresh();
       maybeClaimDaily();
