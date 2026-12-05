@@ -18,7 +18,8 @@
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account"];
 
-  const DETAIL_VIEWS = { groups: "group" };
+  // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
+  const DETAIL_VIEWS = { groups: "group", scores: "scores" };
 
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");
@@ -416,6 +417,8 @@
       }
 
       gamesData = await response.json();
+      window.BluffGames = { list: gamesData, updatedAt: Date.now() };
+      window.dispatchEvent(new CustomEvent("bluff:games", { detail: { games: gamesData } }));
 
       renderGames(selectedDateOffset);
     } catch (error) {
@@ -872,6 +875,9 @@ async function loadPlayerStats(player) {
         if (card) rail.appendChild(card);
       });
     }
+
+    // Lets home-games.js add the bell and the play-by-play panel to the cards.
+    window.dispatchEvent(new CustomEvent("bluff:games-rendered", { detail: { games: filteredGames } }));
   }
 
   /* ---------- Initial Data Loading ---------- */

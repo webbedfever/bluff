@@ -754,3 +754,18 @@ def test_user_facing_messages_never_name_the_sportsbook(client, trio, fake):
     source = inspect.getsource(groups_module)
     details = re.findall(r'detail="([^"]*)"', source) + re.findall(r'detail=f"([^"]*)"', source)
     assert details and not any("DraftKings" in d for d in details)
+
+
+# ---------- Next phase: no one-person drafts ----------
+
+def test_a_group_of_one_cannot_schedule_or_begin_a_draft(client, outbox):
+    a = user(client, outbox, "Solo")
+    group = client.post("/api/groups", json={"name": "Just me"}, headers=a).json()
+    sched = client.post(f"/api/groups/{group['id']}/schedule", json={"espn_game_id": GAME_ID}, headers=a)
+    assert sched.status_code == 409 and "Invite at least one friend" in sched.json()["detail"]
+    begin = client.post(f"/api/groups/{group['id']}/drafts", json={"rounds": 1, "espn_game_id": GAME_ID}, headers=a)
+    assert begin.status_code == 409 and "Invite at least one friend" in begin.json()["detail"]
+
+    b = user(TestClient(client.app), outbox, "Pal")
+    assert client.post("/api/groups/join", json={"code": group["code"]}, headers=b).status_code == 200
+    assert client.post(f"/api/groups/{group['id']}/schedule", json={"espn_game_id": GAME_ID}, headers=a).status_code == 200

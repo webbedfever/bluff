@@ -281,3 +281,125 @@ class GroupSchedule(Base):
     game_start: Mapped[datetime] = mapped_column(DateTime)
     scheduled_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# =========================================================
+# Solo predictions (Predictions tab: no group, no draft, no turns)
+# =========================================================
+
+class SoloBet(Base):
+    """
+    A bet one person places on their own. Same lines, limits and settlement
+    as a draft pick; no draft order and no limit on how many.
+    """
+
+    __tablename__ = "solo_bets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(12))              # prop · moneyline
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    home_abbr: Mapped[str] = mapped_column(String(5), default="")
+    away_abbr: Mapped[str] = mapped_column(String(5), default="")
+    home_name: Mapped[str] = mapped_column(String(60), default="")
+    away_name: Mapped[str] = mapped_column(String(60), default="")
+    outcome_key: Mapped[str] = mapped_column(String(120))
+    player_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    player_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    espn_athlete_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    team_abbr: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    market: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    side: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    line: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    odds: Mapped[int] = mapped_column(Integer)
+    wager: Mapped[int] = mapped_column(BigInteger)
+    # pending · won · lost · push · void
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    payout: Mapped[int] = mapped_column(BigInteger, default=0)
+    actual_value: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    game_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        # The same outcome can't be bet twice on one game (double-clicks,
+        # two tabs): a second identical bet is refused by the database.
+        UniqueConstraint("user_id", "espn_game_id", "outcome_key", name="uq_solo_outcome"),
+    )
+
+
+# =========================================================
+# Game updates ("Receive Updates" bell on a game card)
+# =========================================================
+
+class GameSubscription(Base):
+    """A person asked for updates on one game."""
+
+    __tablename__ = "game_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "espn_game_id", name="uq_game_subscription"),
+    )
+
+
+class GameUpdateEvent(Base):
+    """
+    Something that happened in a game (end of a quarter, overtime, final).
+    Recorded once per game and event, whatever the refresh rate, restarts or
+    number of server processes: the unique key is the guarantee.
+    """
+
+    __tablename__ = "game_update_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    # end_q1 · end_q2 · end_q3 · ot1_start · ot2_start … · final
+    event_key: Mapped[str] = mapped_column(String(20))
+    home_abbr: Mapped[str] = mapped_column(String(5), default="")
+    away_abbr: Mapped[str] = mapped_column(String(5), default="")
+    home_name: Mapped[str] = mapped_column(String(60), default="")
+    away_name: Mapped[str] = mapped_column(String(60), default="")
+    home_score: Mapped[int] = mapped_column(Integer, default=0)
+    away_score: Mapped[int] = mapped_column(Integer, default=0)
+    # False when the moment had already passed by the time it was noticed
+    # (for example the server was asleep): recorded, but nobody is emailed.
+    deliver: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("espn_game_id", "event_key", name="uq_game_update_event"),
+    )
+
+
+class GameUpdateDelivery(Base):
+    """One message about one event to one person on one channel (email now; push later)."""
+
+    __tablename__ = "game_update_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("game_update_events.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    channel: Mapped[str] = mapped_column(String(12))
+    # pending · sending · sent · failed · skipped
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("event_id", "user_id", "channel", name="uq_game_update_delivery"),
+    )

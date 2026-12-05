@@ -52,7 +52,9 @@ class StrictModel(BaseModel):
 
 class RegisterBody(StrictModel):
     email: EmailStr
-    username: str = Field(min_length=3, max_length=20)
+    # Length and characters are checked by clean_username, which explains
+    # exactly what's wrong ("Spaces aren't allowed", ...).
+    username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=8, max_length=128)
     # The page the person signed up on, so the email link opens the same site.
     app_url: str | None = Field(default=None, max_length=300)
@@ -63,7 +65,10 @@ class ResendBody(StrictModel):
 
 
 class LoginBody(StrictModel):
-    email: EmailStr
+    # Email address or username. Browsers sometimes autofill the username
+    # here, so both are accepted. The field keeps the name "email" so saved
+    # logins and existing clients keep working.
+    email: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -72,7 +77,7 @@ class VerifyBody(StrictModel):
 
 
 class UsernameBody(StrictModel):
-    username: str = Field(min_length=3, max_length=20)
+    username: str = Field(min_length=1, max_length=64)
 
 
 class NotificationsReadBody(StrictModel):
@@ -92,13 +97,32 @@ def normalize_email(email):
     return str(email).strip().lower()
 
 
+def username_problem(username):
+    """The specific reason a username isn't allowed, or None if it's fine."""
+
+    if " " in username or any(ch.isspace() for ch in username):
+        suggestion = "_".join(username.split())
+        hint = f" Try {suggestion}." if suggestion and USERNAME_PATTERN.fullmatch(suggestion) else ""
+        return f"Spaces aren't allowed in usernames. Use an underscore instead.{hint}"
+    if len(username) < 3:
+        return "Usernames need at least 3 characters."
+    if len(username) > 20:
+        return f"Usernames can be at most 20 characters (yours has {len(username)})."
+    bad = []
+    for ch in username:
+        if not (ch.isascii() and (ch.isalnum() or ch == "_")) and ch not in bad:
+            bad.append(ch)
+    if bad:
+        shown = " ".join(bad[:5])
+        return f"Usernames can only use letters, numbers and underscores. Remove: {shown}"
+    return None
+
+
 def clean_username(username):
     username = username.strip()
-    if not USERNAME_PATTERN.fullmatch(username):
-        raise HTTPException(
-            status_code=422,
-            detail="Usernames are 3–20 characters: letters, numbers and underscores.",
-        )
+    problem = username_problem(username)
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
     return username
 
 
@@ -136,6 +160,7 @@ def user_payload(db, user):
             "amount": credits.DAILY_REWARD,
             "available": available_at is None or available_at <= now,
             "available_at": iso(available_at) if available_at and available_at > now else None,
+            "last_claimed_at": iso(user.last_daily_reward_at),
         },
         "unread_notifications": unread or 0,
         "is_admin": is_admin(user),
@@ -264,18 +289,24 @@ def register(body: RegisterBody, request: Request, background: BackgroundTasks, 
 
 @router.post("/auth/login")
 def login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
-    email = normalize_email(body.email)
+    identifier = body.email.strip()
     enforce(request, "login", limit=10, window_seconds=300)
-    enforce(request, "login-email", limit=8, window_seconds=900, extra=email)
+    enforce(request, "login-email", limit=8, window_seconds=900, extra=identifier.lower())
 
-    user = db.scalar(select(User).where(User.email == email))
+    if "@" in identifier:
+        try:
+            user = db.scalar(select(User).where(User.email == normalize_email(identifier)))
+        except HTTPException:
+            user = None
+    else:
+        user = db.scalar(select(User).where(User.username_key == identifier.lower()))
 
     if user is None:
         burn_password_check(body.password)
-        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+        raise HTTPException(status_code=401, detail="Incorrect email, username or password.")
 
     if not verify_password(user.password_hash, body.password):
-        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+        raise HTTPException(status_code=401, detail="Incorrect email, username or password.")
 
     if password_needs_rehash(user.password_hash):
         user.password_hash = hash_password(body.password)

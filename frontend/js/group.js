@@ -482,6 +482,12 @@
   const draftActive = () => Boolean(draft() && draft().status === "active");
   const youId = () => (state && state.data ? state.data.you.id : null);
   const isOwner = () => Boolean(state && state.data && state.data.you.is_owner);
+  // Drafts need at least two people; solo picks live in Predictions.
+  const enoughMembers = () => Boolean(state && state.data && state.data.members.length >= (state.data.min_draft_members || 2));
+  const needFriendsHTML = () => `<div class="g-needfriends">
+      <p class="g-muted g-sched__lead">${isOwner() ? "Invite at least one friend to schedule a draft." : "A draft needs at least two members."} Want to bet on your own? Use <a class="g-linkbtn" href="#predictions">Predictions</a>.</p>
+      ${isOwner() ? `<div class="btn-row"><button class="btn btn--accent" type="button" data-action="tab" data-tab="members">${icon("userplus")}Invite friends</button></div>` : ""}
+    </div>`;
   const isDraftGame = (gameId) => draftActive() && String(draft().game.espn_game_id) === String(gameId);
   const limits = () => (state && state.data ? state.data.limits : { min_bet: 50, max_bet: 10000, pick_seconds: 60, max_rounds: 5 });
   const schedule = () => (state && state.data ? state.data.schedule : null);
@@ -1205,7 +1211,6 @@
         <div>
           <h1 class="g-head__title">${esc(g.name)}</h1>
           <div class="g-head__meta">
-            <span class="g-stack">${g.members.map((m) => avatarFor(m.user_id, m.username, "g-av--sm")).join("")}</span>
             <span><b>${g.members.length}</b> member${g.members.length === 1 ? "" : "s"}</span>
           </div>
         </div>
@@ -1277,6 +1282,8 @@
     const s = schedule();
     const leader = esc(g.owner_id ? nameOf(g.owner_id) : "the leader");
     const lead = (html) => `<p class="g-muted g-sched__lead">${html}</p>`;
+
+    if (!enoughMembers()) return `${s ? scheduledGameHTML(s) : ""}${needFriendsHTML()}`;
 
     if (!s) {
       if (!isOwner()) return lead(`Waiting for <b>${leader}</b> to schedule the next draft.`);
@@ -1424,11 +1431,12 @@
     return `<section class="g-panel" aria-labelledby="g-info-title">
       <div class="g-panel__head"><h2 class="g-panel__title" id="g-info-title">Group info</h2></div>
       <dl class="g-info">
-        <div class="g-info__item"><dt>Group name</dt><dd>${esc(g.name)}</dd></div>
-        <div class="g-info__item"><dt>Created</dt><dd>${esc(fmtMonth(g.created_at))}</dd></div>
-        <div class="g-info__item"><dt>Leader</dt><dd>${g.owner_id ? avatar(g.owner_id, "g-av--sm") : ""}${esc(leader)}</dd></div>
-        <div class="g-info__item g-info__item--code"><dt>Code</dt><dd><b class="g-mono">${esc(g.code)}</b>
-          <button class="g-copybtn" type="button" data-action="copy-code" data-key="info-copy" aria-label="Copy group code ${esc(g.code)}" title="Copy code">${icon("copy")}</button></dd></div>
+        <div class="g-info__item"><dt>Leader</dt><dd title="${esc(leader)}">${esc(leader)}</dd></div>
+        <div class="g-info__item g-info__item--right"><dt>Created</dt><dd>${esc(fmtMonth(g.created_at))}</dd></div>
+        <div class="g-info__item g-info__item--code"><dt>Group code</dt><dd>
+          <button class="g-codecopy" type="button" data-action="copy-code" data-key="info-copy" aria-label="Copy group code ${esc(g.code)}" title="Copy code">
+            <b class="g-mono">${esc(g.code)}</b><span class="g-codecopy__hint">${icon("copy")}Copy</span>
+          </button></dd></div>
       </dl>
     </section>`;
   }
@@ -1580,7 +1588,11 @@
             ? `<div class="g-sectionhead"><div><h2 class="block__title">Make a pick</h2><p class="g-muted g-small">Wager ${fmtCredits(lim.min_bet)}–${fmtCredits(lim.max_bet)} credits per pick · Each outcome can be claimed by one member</p></div></div>
                ${slipHTML("draft")}
                ${gamesGridHTML(games)}`
-            : `<div class="g-sectionhead"><div><h2 class="block__title">${isOwner() ? "Choose a game for the next draft" : "Upcoming NBA games"}</h2><p class="g-muted g-small">${isOwner() ? "Select a game to schedule it. Picks open four hours before tipoff." : "The leader chooses the game for the next draft."}</p></div></div>
+            : !enoughMembers()
+              ? `<div class="g-sectionhead"><div><h2 class="block__title">Upcoming NBA games</h2></div></div>
+               ${needFriendsHTML()}
+               ${gamesGridHTML(getDisplayGames(8), false)}`
+              : `<div class="g-sectionhead"><div><h2 class="block__title">${isOwner() ? "Choose a game for the next draft" : "Upcoming NBA games"}</h2><p class="g-muted g-small">${isOwner() ? "Select a game to schedule it. Picks open four hours before tipoff." : "The leader chooses the game for the next draft."}</p></div></div>
                ${gamesGridHTML(getDisplayGames(8), isOwner())}`}
         </div>
         <aside class="g-col g-col--tight">

@@ -183,14 +183,14 @@ def verification_email(to, username, token, hours_left, app_url=None):
         subject="Verify your Bluff account",
         text=(
             f"Hi {username},\n\nVerify your email to finish setting up your Bluff account:\n{link}\n\n"
-            f"This link works once and expires in {hours_left} hours. Unverified accounts are deleted "
+            f"This link expires in {hours_left} hours. Unverified accounts are deleted "
             "72 hours after sign-up.\n\nIf you didn't create this account, ignore this email."
         ),
         html=_wrap(
             "Verify your email",
             [
                 f"Hi {name}, confirm this is your email to unlock Groups and drafts on Bluff.",
-                f"This link works once and expires in {hours_left} hours. Unverified accounts are deleted 72 hours after sign-up.",
+                f"This link expires in {hours_left} hours. Unverified accounts are deleted 72 hours after sign-up.",
             ],
             "Verify email",
             link,

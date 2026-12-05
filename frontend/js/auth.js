@@ -200,8 +200,8 @@
       banner.hidden = !show;
       if (show) {
         banner.innerHTML = `
-          <svg class="icon" aria-hidden="true"><use href="#i-signal"/></svg>
-          <p><b>Verify your email to unlock Groups and drafts.</b> We sent a link to ${esc(me.email)}. Unverified accounts are deleted in ${esc(fmtLeft(me.deletes_at))}.</p>
+          <span class="verify-note__icon" aria-hidden="true"><svg class="icon"><use href="#i-signal"/></svg></span>
+          <p><b>Verify your email</b> to unlock Groups, Predictions and daily credits. We sent a link to <span class="verify-note__email">${esc(me.email)}</span> · deleted in ${esc(fmtLeft(me.deletes_at))} if unverified.</p>
           <button class="btn btn--ghost" type="button" data-auth-action="resend">Resend email</button>`;
       }
     }
@@ -233,6 +233,7 @@
       resetPrivateState();
       setMe(result.user);
       form.reset();
+      hidePasswords(form);
       afterSignIn();
     } catch (e) {
       formError(form, e.message);
@@ -245,6 +246,13 @@
     const data = new FormData(form);
     const password = String(data.get("password") || "");
     formError(form, "");
+
+    const nameProblem = usernameProblem(data.get("username"));
+    if (nameProblem) {
+      formError(form, nameProblem);
+      form.querySelector("[name=username]").focus();
+      return;
+    }
 
     if (password !== String(data.get("confirm") || "")) {
       formError(form, "Passwords don't match.");
@@ -280,7 +288,6 @@
     const target = sessionStorage.getItem("bluff_after_login");
     sessionStorage.removeItem("bluff_after_login");
     location.hash = target || "#home";
-    maybeClaimDaily();
   }
 
   async function logout() {
@@ -313,27 +320,86 @@
       toast(result && result.already_verified ? "Your email is already verified." : "Email verified. Groups and drafts are unlocked.");
       notifications.loaded = false;
       await refresh();
-      maybeClaimDaily();
     } catch (e) {
       toast(me && me.verified ? "Your email is already verified." : e.message);
     }
   }
 
-  /* ---------- Daily reward (claimed automatically on sign-in) ---------- */
-  let claiming = false;
-  async function maybeClaimDaily() {
-    if (claiming || !me || !me.verified || !me.daily_reward.available) return;
-    claiming = true;
-    try {
-      const result = await api("/api/credits/daily", { method: "POST" });
-      history.loaded = false;
-      setMe(result.user);
-      toast(`+${result.transaction.amount} daily login credits`);
-    } catch (e) {
-      if (e.status === 409) refresh();
-    } finally {
-      claiming = false;
+  /* ---------- Daily reward (claimed only when the person clicks) ----------
+     The server decides: it records the claim time and refuses a second claim
+     within 20 hours, whatever the device clock says. */
+  let claiming = null;
+  function claimDaily({ quiet = false } = {}) {
+    if (claiming) return claiming;
+    if (!me || !me.verified) return Promise.resolve(null);
+    claiming = (async () => {
+      try {
+        const result = await api("/api/credits/daily", { method: "POST" });
+        history.loaded = false;
+        setMe(result.user);
+        if (!quiet) toast(`+${result.transaction.amount} daily login credits`);
+        return result;
+      } catch (e) {
+        if (e.status === 409) await refresh();
+        else if (!quiet) toast(e.message);
+        return null;
+      } finally {
+        claiming = null;
+      }
+    })();
+    return claiming;
+  }
+
+  /* ---------- Username rules (same wording as the server) ---------- */
+  function usernameProblem(raw) {
+    const value = String(raw || "").trim();
+    if (!value) return "";
+    if (/\s/.test(value)) {
+      const suggestion = value.split(/\s+/).join("_");
+      const hint = /^[A-Za-z0-9_]{3,20}$/.test(suggestion) ? ` Try ${suggestion}.` : "";
+      return `Spaces aren't allowed in usernames. Use an underscore instead.${hint}`;
     }
+    if (value.length < 3) return "Usernames need at least 3 characters.";
+    if (value.length > 20) return `Usernames can be at most 20 characters (yours has ${value.length}).`;
+    const bad = [...new Set([...value].filter((ch) => !/[A-Za-z0-9_]/.test(ch)))];
+    if (bad.length) return `Usernames can only use letters, numbers and underscores. Remove: ${bad.slice(0, 5).join(" ")}`;
+    return "";
+  }
+
+  const USERNAME_HELP = "3–20 characters: letters, numbers and underscores (_). No spaces. You can change it up to 3 times.";
+  function showUsernameHint(input) {
+    const hint = input.id === "registerUsername" ? $("#usernameHint") : input.closest("form") && input.closest("form").querySelector(".field-hint");
+    if (!hint) return;
+    const problem = usernameProblem(input.value);
+    // Short names are still being typed: only flag them once the field loses focus.
+    const typing = document.activeElement === input && problem.startsWith("Usernames need at least");
+    const show = problem && !typing;
+    hint.textContent = show ? problem : (input.id === "registerUsername" ? USERNAME_HELP : hint.dataset.help || USERNAME_HELP);
+    hint.classList.toggle("is-error", Boolean(show));
+    input.setAttribute("aria-invalid", show ? "true" : "false");
+  }
+
+  /* ---------- Show / hide password ---------- */
+  function togglePassword(button) {
+    const input = button.parentElement.querySelector("input");
+    if (!input) return;
+    const reveal = input.type === "password";
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    input.type = reveal ? "text" : "password";
+    button.setAttribute("aria-pressed", String(reveal));
+    button.setAttribute("aria-label", reveal ? "Hide password" : "Show password");
+    button.querySelector("use").setAttribute("href", reveal ? "#i-eye" : "#i-eye-off");
+    // Keep the cursor where it was so typing carries on normally.
+    if (document.activeElement === input || document.activeElement === button) {
+      input.focus({ preventScroll: true });
+      try { input.setSelectionRange(start, end); } catch (err) { /* some inputs don't support it */ }
+    }
+  }
+
+  // Forms are reset after sign-in; put every password box back to hidden.
+  function hidePasswords(root) {
+    root.querySelectorAll("[data-pw-toggle][aria-pressed='true']").forEach(togglePassword);
   }
 
   /* ---------- Account page ---------- */
@@ -389,12 +455,16 @@
   function verifyPanelHTML() {
     if (me.verified) return "";
     return `
-      <section class="acct-verify">
-        <div>
+      <section class="acct-verify g-panel" aria-labelledby="verifyTitle">
+        <span class="acct-verify__icon" aria-hidden="true"><svg class="icon"><use href="#i-signal"/></svg></span>
+        <div class="acct-verify__body">
           <span class="acct-eyebrow">Action needed</span>
-          <h2>Verify your email</h2>
-          <p>We sent a verification link to <b>${esc(me.email)}</b>. Verifying unlocks Groups, drafts and daily rewards.
-          Unverified accounts are deleted 72 hours after sign-up — yours in <b>${esc(fmtLeft(me.deletes_at))}</b>.</p>
+          <h2 id="verifyTitle">Verify your email</h2>
+          <p>Open the link in the email we sent you to unlock Groups, Predictions and daily credits. Check your spam folder if you don't see it.</p>
+          <div class="acct-verify__meta">
+            <span><small>Sent to</small><b>${esc(me.email)}</b></span>
+            <span><small>Account deleted in</small><b>${esc(fmtLeft(me.deletes_at))}</b></span>
+          </div>
         </div>
         <button class="btn btn--accent" type="button" data-auth-action="resend">Resend email</button>
       </section>`;
@@ -454,7 +524,7 @@
         ? `<span class="acct-amount">${fmtCredits(b.wager)} at risk</span>`
         : `<span class="acct-amount ${net > 0 ? "is-plus" : net < 0 ? "is-minus" : ""}">${net > 0 ? "+" : net < 0 ? "−" : "±"}${fmtCredits(Math.abs(net))}</span>`;
       return `<li>
-        <span><b>${esc(betLabel(b))} · ${esc(odds)}</b><small>${esc(b.group_name)} · ${esc(b.game)} · ${fmtCredits(b.wager)} wagered${b.actual ? ` · final ${esc(b.actual)}` : ""}</small></span>
+        <span><b>${esc(betLabel(b))} · ${esc(odds)}</b><small>${esc(b.group_name || "Solo prediction")} · ${esc(b.game)} · ${fmtCredits(b.wager)} wagered${b.actual ? ` · final ${esc(b.actual)}` : ""}</small></span>
         ${amount}
         <span class="acct-after">${esc(BET_STATUS[b.status] || b.status)}</span>
       </li>`;
@@ -479,12 +549,13 @@
     } else if (usernameEdit.open) {
       username = `
         <form class="acct-inline" data-auth-form="username" novalidate>
-          <input class="acct-input" name="username" value="${esc(me.username)}" maxlength="20" autocomplete="username" aria-label="New username">
+          <input class="acct-input" name="username" value="${esc(me.username)}" maxlength="20" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="New username" data-username-input>
           <button class="btn btn--accent" type="submit">Continue</button>
           <button class="btn btn--ghost" type="button" data-auth-action="cancel-username">Cancel</button>
         </form>
         ${usernameEdit.error ? `<p class="form-error" role="alert">${esc(usernameEdit.error)}</p>` : ""}
-        <p class="acct-hint">3–20 letters, numbers or underscores. You have ${left} username change${left === 1 ? "" : "s"} left, and each change is permanent.</p>`;
+        <p class="acct-hint field-hint" aria-live="polite" data-help="3–20 characters: letters, numbers and underscores. No spaces.">3–20 characters: letters, numbers and underscores. No spaces.</p>
+        <p class="acct-hint">You have ${left} username change${left === 1 ? "" : "s"} left, and each change is permanent.</p>`;
     } else {
       username = `
         <div class="acct-row"><b class="acct-big">${esc(me.username)}</b>
@@ -588,8 +659,9 @@
 
   async function submitUsername(form) {
     const value = String(new FormData(form).get("username") || "").trim();
-    if (!/^[A-Za-z0-9_]{3,20}$/.test(value)) {
-      usernameEdit.error = "Usernames are 3–20 characters: letters, numbers and underscores.";
+    const problem = usernameProblem(value) || (value ? "" : "Enter a username.");
+    if (problem) {
+      usernameEdit.error = problem;
       renderAccount();
       return;
     }
@@ -669,7 +741,23 @@
     }
   });
 
+  document.addEventListener("input", (e) => {
+    if (e.target.id === "registerUsername" || e.target.matches("[data-username-input]")) showUsernameHint(e.target);
+  });
+  document.addEventListener("focusout", (e) => {
+    if (e.target.id === "registerUsername" || (e.target.matches && e.target.matches("[data-username-input]"))) {
+      setTimeout(() => showUsernameHint(e.target), 0);
+    }
+  });
+  // mousedown keeps focus (and the caret) in the password box.
+  document.addEventListener("mousedown", (e) => {
+    if (e.target.closest("[data-pw-toggle]")) e.preventDefault();
+  });
+
   document.addEventListener("click", (e) => {
+    const pwToggle = e.target.closest("[data-pw-toggle]");
+    if (pwToggle) { togglePassword(pwToggle); return; }
+
     const authButton = e.target.closest("#menuAuthButton");
     if (authButton) {
       if (authButton.dataset.mode === "logout") logout();
@@ -682,7 +770,7 @@
     const action = el.dataset.authAction;
 
     if (action === "resend") resend();
-    else if (action === "claim") maybeClaimDaily();
+    else if (action === "claim") claimDaily();
     else if (action === "more-history") loadHistory(true);
     else if (action === "edit-username") { usernameEdit = { open: true, confirm: null, error: "" }; renderAccount(); }
     else if (action === "cancel-username") { usernameEdit = { open: false, confirm: null, error: "" }; renderAccount(); }
@@ -712,7 +800,7 @@
 
   // Keep the balance and countdowns current when the tab regains focus.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && token && Date.now() - lastRefresh > 30000) refresh().then(maybeClaimDaily);
+    if (!document.hidden && token && Date.now() - lastRefresh > 30000) refresh();
   });
   setInterval(() => { if (me) { renderChrome(); if (onAccountPage() && !usernameEdit.open && !admin.busy) renderAccount(); } }, 60000);
 
@@ -725,6 +813,10 @@
     get signedIn() { return Boolean(me); },
     get verified() { return Boolean(me && me.verified); },
     get token() { return token; },
+    /** Current time by the server's clock (ms). */
+    now,
+    claimDaily,
+    usernameProblem,
     requireLogin(returnHash) {
       sessionStorage.setItem("bluff_after_login", returnHash || location.hash || "#home");
       location.hash = "#login";
@@ -738,6 +830,6 @@
   if (startToken) {
     refresh().then(() => handleVerifyLink(startToken));
   } else {
-    refresh().then(maybeClaimDaily);
+    refresh();
   }
 })();
