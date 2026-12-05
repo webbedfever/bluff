@@ -22,6 +22,7 @@ import game_data
 from accounts import iso, notify, verified_user
 from db import SessionLocal, get_db
 from models import (
+    SoloBet,
     MAX_GROUP_MEMBERS,
     AuthSession,
     Draft,
@@ -125,6 +126,16 @@ def window_close(draft_or_start):
 
 def event(db, group_id, kind, text, user_id=None):
     db.add(GroupEvent(group_id=group_id, kind=kind, text=text[:300], user_id=user_id))
+
+
+# A draft is a game between friends: solo picks live in Predictions instead.
+MIN_DRAFT_MEMBERS = 2
+NEED_MEMBERS = "Invite at least one friend before scheduling a draft. Solo picks are in Predictions."
+
+
+def require_enough_members(db, group_id):
+    if len(member_ids(db, group_id)) < MIN_DRAFT_MEMBERS:
+        raise HTTPException(status_code=409, detail=NEED_MEMBERS)
 
 
 def member_ids(db, group_id):
@@ -626,6 +637,7 @@ def group_state(db, group, viewer):
         "owner_id": group.owner_id,
         "created_at": iso(group.created_at),
         "max_members": MAX_GROUP_MEMBERS,
+        "min_draft_members": MIN_DRAFT_MEMBERS,
         "you": {"id": viewer.id, "username": viewer.username, "balance": viewer.balance,
                 "is_owner": group.owner_id == viewer.id},
         "members": [
@@ -834,6 +846,7 @@ def schedule_draft(group_id: str, body: ScheduleBody, user: User = Depends(verif
         raise HTTPException(status_code=403, detail="Only the group leader can schedule the draft.")
     if group.active_draft_id:
         raise HTTPException(status_code=409, detail="A draft is running. Schedule the next one after it ends.")
+    require_enough_members(db, group_id)
 
     game = game_data.find_game(body.espn_game_id)
     if game is None:
@@ -889,6 +902,7 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
         raise HTTPException(status_code=403, detail="Only the group leader can begin a draft.")
     if group.active_draft_id:
         raise HTTPException(status_code=409, detail="A draft is already running in this group.")
+    require_enough_members(db, group_id)
 
     schedule = db.get(GroupSchedule, group_id)
     game_id = body.espn_game_id or (schedule.espn_game_id if schedule else None)
@@ -1098,8 +1112,20 @@ def my_bets(limit: int = 50, user: User = Depends(verified_user), db: Session = 
             "game": f"{draft.away_abbr} @ {draft.home_abbr}" if draft else "",
             "game_start": iso(pick.game_start),
         })
+        item["source"] = "group"
         result.append(item)
-    return result
+
+    # Solo predictions appear in the same history, newest first.
+    from predictions import solo_payload   # local import: predictions imports this module
+    solo = db.scalars(
+        select(SoloBet).where(SoloBet.user_id == user.id).order_by(SoloBet.id.desc()).limit(limit)
+    ).all()
+    for bet in solo:
+        item = solo_payload(bet)
+        item["group_name"] = None
+        result.append(item)
+    result.sort(key=lambda b: b.get("created_at") or "", reverse=True)
+    return result[:limit]
 
 
 # =========================================================

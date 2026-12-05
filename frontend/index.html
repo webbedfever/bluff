@@ -17,6 +17,9 @@
   <link rel="stylesheet" href="css/styles.css" />
   <link rel="stylesheet" href="css/group.css" />
   <link rel="stylesheet" href="css/account.css" />
+  <link rel="stylesheet" href="css/daily.css" />
+  <link rel="stylesheet" href="css/predictions.css" />
+  <link rel="stylesheet" href="css/games.css" />
 </head>
 
 <body>
@@ -54,6 +57,10 @@
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
     <symbol id="i-snake" viewBox="0 0 24 24"><path d="M4 7h14l-3-3M20 17H6l3 3"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.6 5.6A9.8 9.8 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17.6 17.6 0 0 1-2.9 3.8M6.4 7.1C3.9 8.8 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.2-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="4" y="9.5" width="16" height="4" rx="1"/><path d="M5.5 13.5v6a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6M12 9.5v11M12 9.5c-1.8 0-4.5-.5-4.5-2.6S10.5 4.5 12 9.5c1.5-5 4.5-4.7 4.5-2.6S13.8 9.5 12 9.5z"/></symbol>
   </svg>
 
   <a class="skip-link" href="#main">Skip to content</a>
@@ -170,6 +177,9 @@
 
           <!-- Today in the NBA -->
           <div class="today">
+            <!-- Daily login credits (rendered by js/daily.js; claimed only on click) -->
+            <div class="daily" id="dailyClaim" aria-live="polite" hidden></div>
+
             <div class="today__head">
               <div>
                 <h1 class="today__title" id="todayTitle">Today in the NBA</h1>
@@ -231,9 +241,19 @@
 
                 <div class="slot__foot">
                   <span data-field="date"></span>
+                  <button class="bell" type="button" data-bell aria-pressed="false" hidden>
+                    <span class="bell__icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24"><path class="bell__body" d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
+                      <i class="bell__wave bell__wave--l"></i><i class="bell__wave bell__wave--r"></i>
+                    </span>
+                    <span class="bell__label">Receive Updates</span>
+                  </button>
                 </div>
               </article>
             </template>
+
+            <!-- Latest plays for the game card you click (js/home-games.js) -->
+            <section class="home-plays" id="homePlays" aria-live="polite" hidden></section>
           </div>
 
           <!-- Lower grid -->
@@ -345,6 +365,10 @@
             </div>
           </div>
         </section>
+        <section class="view sc" data-view="scores" aria-labelledby="scoresTitle" hidden>
+          <div id="scoresRoot"></div>
+        </section>
+
         <section class="view view--placeholder" data-view="stats" hidden>
           <h1 class="page-title">Stats</h1>
           <p class="page-lede">Player and team statistics, comparisons and charts.</p>
@@ -390,8 +414,8 @@
             <h1 class="page-title">Log in</h1>
             <p class="page-lede">Welcome back. Your groups and credits are waiting.</p>
             <form class="auth-form" id="loginForm" novalidate>
-              <label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required /></label>
-              <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required /></label>
+              <label class="field"><span>Email or username</span><input type="text" name="email" id="loginIdentifier" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" required /></label>
+              <label class="field"><span>Password</span><span class="pw-field"><input type="password" name="password" id="loginPassword" autocomplete="current-password" required /><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
               <p class="form-error" role="alert" hidden></p>
               <button class="btn btn--accent auth-submit" type="submit">Log in</button>
             </form>
@@ -404,12 +428,13 @@
             <h1 class="page-title">Create account</h1>
             <p class="page-lede">Start with 300 Credits, join a group and draft with friends.</p>
             <form class="auth-form" id="registerForm" novalidate>
-              <label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required /></label>
-              <label class="field"><span>Username</span><input type="text" name="username" autocomplete="username" minlength="3" maxlength="20" required />
-                <small>3–20 letters, numbers or underscores. You can change it up to 3 times.</small></label>
-              <label class="field"><span>Password</span><input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required />
+              <label class="field"><span>Email</span><input type="email" name="email" id="registerEmail" autocomplete="username" required />
+                <small>You'll log in with this email (or your username).</small></label>
+              <label class="field"><span>Username</span><input type="text" name="username" id="registerUsername" autocomplete="nickname" autocapitalize="none" spellcheck="false" maxlength="20" required aria-describedby="usernameHint" />
+                <small id="usernameHint" class="field-hint" aria-live="polite">3–20 characters: letters, numbers and underscores (_). No spaces. You can change it up to 3 times.</small></label>
+              <label class="field"><span>Password</span><span class="pw-field"><input type="password" name="password" id="registerPassword" autocomplete="new-password" minlength="8" maxlength="128" required /><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span>
                 <small>At least 8 characters.</small></label>
-              <label class="field"><span>Confirm password</span><input type="password" name="confirm" autocomplete="new-password" required /></label>
+              <label class="field"><span>Confirm password</span><span class="pw-field"><input type="password" name="confirm" id="registerConfirm" autocomplete="new-password" required /><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
               <p class="form-error" role="alert" hidden></p>
               <button class="btn btn--accent auth-submit" type="submit">Create account</button>
             </form>
@@ -421,10 +446,14 @@
           <div id="accountApp" class="acct"></div>
         </section>
 
-        <section class="view view--placeholder" data-view="predictions" hidden>
-          <h1 class="page-title">Predictions</h1>
-          <p class="page-lede">Pick game winners and player stat lines against your group, played for Credits.</p>
-          <div class="soon"><svg class="icon icon--lg"><use href="#i-predict"/></svg><p>Predictions is in development.</p></div>
+        <section class="view pr" data-view="predictions" aria-labelledby="predictionsTitle" hidden>
+          <div class="pr-hero">
+            <div>
+              <h1 class="page-title" id="predictionsTitle">Predictions</h1>
+              <p class="page-lede">Your own picks on game winners and player stat lines. No draft, no turns, no limit on how many.</p>
+            </div>
+          </div>
+          <div id="predictionsRoot" aria-live="polite"></div>
         </section>
 
         <section class="view view--placeholder" data-view="matchup" hidden>
@@ -454,5 +483,9 @@
   <script src="js/app.js"></script>
   <script src="js/auth.js"></script>
   <script src="js/group.js"></script>
+  <script src="js/daily.js"></script>
+  <script src="js/predictions.js"></script>
+  <script src="js/home-games.js"></script>
+  <script src="js/scores.js"></script>
 </body>
 </html>

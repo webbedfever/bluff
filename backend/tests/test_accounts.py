@@ -422,3 +422,50 @@ def test_verification_link_opens_the_page_you_signed_up_on(client, outbox):
                          headers={"Authorization": f"Bearer {token}"})
     assert resent.status_code == 202
     assert "http://127.0.0.1:5500/frontend/#verify:" in outbox[-1].text
+
+
+# ---------- Next phase: login identifier and username messages ----------
+
+def test_login_accepts_email_or_username(client):
+    register(client, password="hoops-2026!")
+    by_email = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"})
+    by_name = client.post("/api/auth/login", json={"email": "CARLOS", "password": "hoops-2026!"})
+    by_name_spaces = client.post("/api/auth/login", json={"email": "  carlos  ", "password": "hoops-2026!"})
+    assert by_email.status_code == by_name.status_code == by_name_spaces.status_code == 200
+    assert by_email.json()["user"]["id"] == by_name.json()["user"]["id"]
+    wrong = client.post("/api/auth/login", json={"email": "carlos", "password": "nope-nope"})
+    assert wrong.status_code == 401
+    unknown = client.post("/api/auth/login", json={"email": "ghost_user", "password": "hoops-2026!"})
+    assert unknown.status_code == 401 and unknown.json()["detail"] == wrong.json()["detail"]
+    bad_email = client.post("/api/auth/login", json={"email": "@@@", "password": "hoops-2026!"})
+    assert bad_email.status_code == 401
+
+
+def test_username_errors_say_exactly_what_is_wrong(client):
+    def detail(name):
+        r = client.post("/api/auth/register", json={"email": "z@hoopsmail.com", "username": name, "password": "longenough1"})
+        assert r.status_code == 422, name
+        return r.json()["detail"]
+
+    assert detail("Big Carlos").startswith("Spaces aren't allowed") and "Big_Carlos" in detail("Big Carlos")
+    assert detail("ab") == "Usernames need at least 3 characters."
+    assert "at most 20" in detail("a" * 25)
+    assert "Remove: ! @" in detail("hey!@you")
+    token, _ = register(client)
+    r = client.patch("/api/auth/username", json={"username": "new name"}, headers=auth(token))
+    assert r.status_code == 422 and r.json()["detail"].startswith("Spaces aren't allowed")
+
+
+def test_daily_reward_is_never_claimed_by_login_or_profile(client, outbox):
+    token, _ = register(client)
+    verify(client, outbox, "carlos@hoopsmail.com")
+    client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"})
+    me = client.get("/api/auth/me", headers=auth(token)).json()
+    assert me["daily_reward"]["available"] is True and me["daily_reward"]["last_claimed_at"] is None
+    first = client.post("/api/credits/daily", headers=auth(token))
+    assert first.status_code == 200
+    second = client.post("/api/credits/daily", headers=auth(token))
+    assert second.status_code == 409
+    me = client.get("/api/auth/me", headers=auth(token)).json()
+    assert me["daily_reward"]["available"] is False
+    assert me["daily_reward"]["available_at"] and me["daily_reward"]["last_claimed_at"]

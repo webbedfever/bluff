@@ -17,10 +17,15 @@ from db import SessionLocal, init_db
 import game_data
 import settlement
 from groups import advance_due_drafts, router as groups_router
+from predictions import router as predictions_router
+import game_updates
+import game_views
 from espn_provider import (
     fetch_espn_games,
     fetch_espn_standings,
     get_cached_espn_summary,
+    store_summary,
+    summary_is_final,
     get_espn_summary_last_updated,
     get_summary_cache_status,
     extract_espn_plays,
@@ -1838,7 +1843,15 @@ SETTLEMENT_SECONDS = 120
 
 
 def fetch_final_summary(game_id):
-    """A fresh ESPN summary for settling bets (one free ESPN request)."""
+    """
+    The final ESPN summary for settling bets. Reuses the cached one when the
+    games loop already has the final box score; otherwise one ESPN request,
+    which is then cached for the Scores tab too.
+    """
+
+    cached = get_cached_espn_summary(game_id)
+    if cached is not None and summary_is_final(cached):
+        return cached
 
     try:
         response = requests.get(
@@ -1848,10 +1861,32 @@ def fetch_final_summary(game_id):
             timeout=10
         )
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        if summary_is_final(data):
+            store_summary(game_id, data)
+        return data
     except (requests.exceptions.RequestException, ValueError) as error:
         print(f"Bluff: could not load the final box score for game {game_id}: {error}")
         return None
+
+
+GAME_UPDATES_SECONDS = 7
+
+
+async def game_updates_loop():
+    """
+    Every few seconds: look at the games already in memory for quarter ends,
+    overtime and finals on games people follow, then send those updates.
+    Runs apart from the scoreboard refresh so sending email never slows scores.
+    """
+
+    while True:
+        try:
+            await asyncio.to_thread(game_updates.process, list(games_cache), SessionLocal)
+        except Exception as error:
+            print(f"Unexpected game updates error: {error}")
+
+        await asyncio.sleep(GAME_UPDATES_SECONDS)
 
 
 async def draft_clock_loop():
@@ -1894,6 +1929,7 @@ async def lifespan(app: FastAPI):
     account_jobs_task = asyncio.create_task(account_jobs_loop())
     draft_clock_task = asyncio.create_task(draft_clock_loop())
     settlement_task = asyncio.create_task(settlement_loop())
+    game_updates_task = asyncio.create_task(game_updates_loop())
     games_task = asyncio.create_task(refresh_games_loop())
     standings_task = asyncio.create_task(refresh_standings_loop())
     players_task = asyncio.create_task(refresh_players_loop())
@@ -1914,6 +1950,7 @@ async def lifespan(app: FastAPI):
         account_jobs_task,
         draft_clock_task,
         settlement_task,
+        game_updates_task,
         games_task,
         standings_task,
         players_task,
@@ -2625,3 +2662,6 @@ def get_player_stats(player_id: str):
 # Registered last so /api/groups/eligible-players (above) keeps matching
 # before the groups router's /api/groups/{group_id}.
 app.include_router(groups_router)
+app.include_router(predictions_router)
+app.include_router(game_updates.router)
+app.include_router(game_views.router)

@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 import credits
 import game_data
 from espn_provider import extract_espn_player_stats, normalize_abbreviation
-from models import DraftPick, GroupEvent, utcnow
+from models import DraftPick, GroupEvent, Notification, SoloBet, utcnow
 
 # How long after tipoff before checking for a final score.
 SETTLE_AFTER = timedelta(minutes=100)
@@ -143,19 +143,22 @@ def grade(pick, summary_stats, scores):
 # Applying results
 # =========================================================
 
-def _apply(db, pick, status, actual):
-    """Settle one pick and pay it, exactly once. The caller commits."""
+# Draft picks and solo predictions settle the same way; only the table and
+# the ledger key differ ("settle:<id>" for picks, "settle-solo:<id>" for solo).
+BET_TABLES = (
+    (DraftPick, "settle"),
+    (SoloBet, "settle-solo"),
+)
 
-    if status == "won":
-        payout = total_return(pick.wager, pick.odds)
-    elif status in ("push", "void"):
-        payout = int(pick.wager)
-    else:
-        payout = 0
+
+def _apply(db, pick, status, actual, model=DraftPick, key_prefix="settle"):
+    """Settle one bet and pay it, exactly once. The caller commits."""
+
+    payout = _payout(pick.wager, pick.odds, status)
 
     result = db.execute(
-        update(DraftPick)
-        .where(DraftPick.id == pick.id, DraftPick.status == "pending")
+        update(model)
+        .where(model.id == pick.id, model.status == "pending")
         .values(status=status, payout=payout, actual_value=actual, settled_at=utcnow())
     )
     if result.rowcount != 1:
@@ -171,7 +174,8 @@ def _apply(db, pick, status, actual):
         try:
             credits.apply_credit(
                 db, pick.user_id, payout, kind, description,
-                f"settle:{pick.id}", reference=str(pick.id),
+                f"{key_prefix}:{pick.id}",
+                reference=str(pick.id) if model is DraftPick else f"solo:{pick.id}",
             )
         except credits.DuplicateTransaction:
             pass
@@ -195,32 +199,40 @@ def settle_game(db, espn_game_id, summary):
     if outcome is None:
         return 0
 
-    picks = db.scalars(
-        select(DraftPick).where(
-            DraftPick.espn_game_id == str(espn_game_id),
-            DraftPick.status == "pending",
-            DraftPick.kind.in_(("prop", "moneyline")),
-        )
-    ).all()
+    pending = []
+    for model, key_prefix in BET_TABLES:
+        rows = db.scalars(
+            select(model).where(
+                model.espn_game_id == str(espn_game_id),
+                model.status == "pending",
+                model.kind.in_(("prop", "moneyline")),
+            )
+        ).all()
+        pending.extend((row, model, key_prefix) for row in rows)
 
-    if not picks:
+    if not pending:
         return 0
 
     stats = player_stats(summary) if outcome == "final" else {}
     scores = final_scores(summary) if outcome == "final" else {}
     settled = 0
     groups = {}
+    solo = {}
 
-    for pick in picks:
+    for pick, model, key_prefix in pending:
         if outcome == "canceled":
             status, actual = "void", None
         else:
             status, actual = grade(pick, stats, scores)
 
-        if _apply(db, pick, status, actual):
+        if _apply(db, pick, status, actual, model, key_prefix):
             settled += 1
-            groups.setdefault(pick.group_id, 0)
-            groups[pick.group_id] += 1
+            if model is DraftPick:
+                groups[pick.group_id] = groups.get(pick.group_id, 0) + 1
+            else:
+                tally = solo.setdefault(pick.user_id, {"count": 0, "returned": 0, "game": f"{pick.away_abbr} @ {pick.home_abbr}"})
+                tally["count"] += 1
+                tally["returned"] += _payout(pick.wager, pick.odds, status)
 
     for group_id, count in groups.items():
         db.add(GroupEvent(
@@ -228,24 +240,50 @@ def settle_game(db, espn_game_id, summary):
             text=f"{count} bet{'s' if count != 1 else ''} settled from the final box score",
         ))
 
+    # One notice per person per game for their solo predictions.
+    for user_id, tally in solo.items():
+        key = f"solo-settled:{espn_game_id}:{user_id}"
+        if db.scalar(select(Notification.id).where(Notification.dedupe_key == key)):
+            continue
+        count = tally["count"]
+        db.add(Notification(
+            user_id=user_id, kind="predictions_settled",
+            title=f"Predictions settled: {tally['game']}",
+            body=f"{count} prediction{'s' if count != 1 else ''} settled. {tally['returned']:,} credits returned to your balance.",
+            dedupe_key=key,
+        ))
+
     db.commit()
     return settled
+
+
+def _payout(wager, odds, status):
+    if status == "won":
+        return total_return(wager, odds)
+    if status in ("push", "void"):
+        return int(wager)
+    return 0
 
 
 def due_games(db, now=None):
     """Games with pending bets whose tipoff was long enough ago to check."""
 
     now = now or utcnow()
-    rows = db.execute(
-        select(DraftPick.espn_game_id)
-        .where(
-            DraftPick.status == "pending",
-            DraftPick.kind.in_(("prop", "moneyline")),
-            DraftPick.game_start <= now - SETTLE_AFTER,
-        )
-        .distinct()
-    ).all()
-    return [row[0] for row in rows][:MAX_GAMES_PER_RUN]
+    game_ids = []
+    for model, _prefix in BET_TABLES:
+        rows = db.execute(
+            select(model.espn_game_id)
+            .where(
+                model.status == "pending",
+                model.kind.in_(("prop", "moneyline")),
+                model.game_start <= now - SETTLE_AFTER,
+            )
+            .distinct()
+        ).all()
+        for row in rows:
+            if row[0] not in game_ids:
+                game_ids.append(row[0])
+    return game_ids[:MAX_GAMES_PER_RUN]
 
 
 def settle_due(session_factory, notify=None):

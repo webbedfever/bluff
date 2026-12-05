@@ -1,4 +1,4 @@
-
+import re
 import requests
 import time
 from datetime import datetime, timedelta
@@ -128,6 +128,51 @@ def fetch_espn_summary(event_id):
                 return cached.get("data")
 
         return None
+
+
+FINAL_SUMMARIES_PER_CYCLE = 4
+FINAL_SUMMARY_RETRY_SECONDS = 60
+
+
+def summary_is_final(summary_data):
+    try:
+        status = summary_data["header"]["competitions"][0]["status"]["type"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return bool(status.get("completed")) and status.get("state") == "post"
+
+
+def needs_final_summary(event_id):
+    """True when a finished game has no final summary cached yet."""
+
+    with summary_cache_lock:
+        cached = summary_cache.get(str(event_id))
+    if not cached:
+        return True
+    if cached.get("data") is not None and summary_is_final(cached["data"]):
+        return False
+    return time.monotonic() - cached.get("last_attempt", 0) >= FINAL_SUMMARY_RETRY_SECONDS
+
+
+def prune_summary_cache(keep_ids):
+    """Forget summaries for games that dropped off the scoreboard window."""
+
+    with summary_cache_lock:
+        for event_id in [key for key in summary_cache if key not in keep_ids]:
+            summary_cache.pop(event_id, None)
+
+
+def store_summary(event_id, summary_data):
+    """Save a summary fetched elsewhere (e.g. for settlement) so it's reused."""
+
+    if not isinstance(summary_data, dict):
+        return
+    with summary_cache_lock:
+        summary_cache[str(event_id)] = {
+            "data": summary_data,
+            "last_attempt": time.monotonic(),
+            "last_updated": datetime.now(ZoneInfo("America/Chicago")).isoformat(),
+        }
 
 
 def get_cached_espn_summary(event_id):
@@ -296,8 +341,41 @@ def normalize_game(event):
         ),
 
         "home_team_score": convert_score(home.get("score")),
-        "visitor_team_score": convert_score(visitor.get("score"))
+        "visitor_team_score": convert_score(visitor.get("score")),
+
+        # Extra detail already in the scoreboard response (no extra requests):
+        # points per period, official team colors, and season records.
+        "home_linescores": _linescores(home),
+        "visitor_linescores": _linescores(visitor),
+        "home_color": _team_color(home, "color"),
+        "home_alt_color": _team_color(home, "alternateColor"),
+        "visitor_color": _team_color(visitor, "color"),
+        "visitor_alt_color": _team_color(visitor, "alternateColor"),
+        "home_record": _record(home),
+        "visitor_record": _record(visitor),
     }
+
+
+def _linescores(competitor):
+    values = []
+    for entry in competitor.get("linescores") or []:
+        try:
+            values.append(int(float(entry.get("value", entry.get("displayValue")))))
+        except (AttributeError, TypeError, ValueError):
+            values.append(0)
+    return values
+
+
+def _team_color(competitor, key):
+    value = str((competitor.get("team") or {}).get(key) or "").strip().lstrip("#")
+    return value.lower() if re.fullmatch(r"[0-9a-fA-F]{6}", value) else None
+
+
+def _record(competitor):
+    for record in competitor.get("records") or []:
+        if isinstance(record, dict) and record.get("type") in (None, "total") and record.get("summary"):
+            return record["summary"]
+    return None
 
 
 # =========================================================
@@ -686,6 +764,7 @@ def fetch_espn_games():
     events = fetch_scoreboard_events()
 
     live_events = []
+    final_events = []
 
     for event in events:
         competition = event.get("competitions", [{}])[0]
@@ -700,6 +779,14 @@ def fetch_espn_games():
 
         if state == "in":
             live_events.append(event)
+        elif state == "post" and event.get("id") and needs_final_summary(event["id"]):
+            final_events.append(event)
+
+    # Finished games get one more summary so the final box score and the
+    # full play-by-play stay available. Fetched once per game (retrying a
+    # failed attempt after a minute), never per viewer.
+    live_events.extend(final_events[:FINAL_SUMMARIES_PER_CYCLE])
+    prune_summary_cache({str(event.get("id")) for event in events})
 
     summaries = {}
 
