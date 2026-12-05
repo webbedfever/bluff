@@ -1,0 +1,693 @@
+/* =========================================================
+   Bluff — accounts
+   Login, sign-up, email verification, account page, credits
+   and the signed-in state of the top bar.
+   The server decides everything; this file only displays it.
+   Other scripts can use window.BluffAuth.api(...) for signed-in requests
+   and listen for the "bluff:auth" event.
+   ========================================================= */
+(function () {
+  "use strict";
+
+  const API_BASE =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+      ? "http://127.0.0.1:8000"
+      : "https://bluff-api.onrender.com";
+
+  const TOKEN_KEY = "bluff_session";
+  const KIND_LABELS = {
+    initial: "Welcome credits",
+    daily_reward: "Daily login reward",
+    admin_adjustment: "Credit adjustment",
+    wager: "Wager placed",
+    winnings: "Winnings",
+    refund: "Refund",
+    loss: "Loss"
+  };
+
+  let token = readToken();
+  let me = null;
+  let serverOffset = 0;
+  let lastRefresh = 0;
+  let history = { items: [], more: false, loading: false, loaded: false };
+  let notifications = { items: [], loaded: false };
+  let usernameEdit = { open: false, confirm: null, error: "" };
+  let admin = { user: null, error: "", busy: false };
+
+  /* ---------- Helpers ---------- */
+  function readToken() {
+    try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; }
+  }
+
+  function storeToken(value) {
+    token = value;
+    try {
+      if (value) localStorage.setItem(TOKEN_KEY, value);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch (e) { /* private mode: stays signed in for this tab only */ }
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  const fmtCredits = (n) => Number(n || 0).toLocaleString();
+  const now = () => Date.now() + serverOffset;
+  const $ = (sel, root = document) => root.querySelector(sel);
+
+  function fmtLeft(iso) {
+    const ms = Date.parse(iso) - now();
+    if (!Number.isFinite(ms) || ms <= 0) return "now";
+    const mins = Math.ceil(ms / 60000);
+    const d = Math.floor(mins / 1440);
+    const h = Math.floor((mins % 1440) / 60);
+    const m = mins % 60;
+    if (d) return `${d}d ${h}h`;
+    if (h) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function fmtDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  function errorMessage(data, status) {
+    const detail = data && data.detail;
+    if (typeof detail === "string") return detail;
+    if (detail && typeof detail.message === "string") return detail.message;
+    if (Array.isArray(detail) && detail.length) {
+      const first = detail[0];
+      const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : "";
+      if (field === "email") return "Enter a valid email address.";
+      if (field === "password") return "Passwords are 8–128 characters.";
+      if (field === "username") return "Usernames are 3–20 characters: letters, numbers and underscores.";
+      return first.msg || "Please check the form.";
+    }
+    if (status === 429) return "Too many attempts. Please wait a moment and try again.";
+    return "Something went wrong. Please try again.";
+  }
+
+  async function api(path, { method = "GET", body, signedIn = true } = {}) {
+    const headers = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (signedIn && token) headers.Authorization = `Bearer ${token}`;
+
+    let response;
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        cache: "no-store"
+      });
+    } catch (e) {
+      const error = new Error("Can't reach Bluff right now. Check your connection and try again.");
+      error.status = 0;
+      throw error;
+    }
+
+    let data = null;
+    if (response.status !== 204) {
+      try { data = await response.json(); } catch (e) { data = null; }
+    }
+
+    if (response.status === 401 && signedIn && token) {
+      storeToken(null);
+      setMe(null);
+    }
+
+    if (!response.ok) {
+      const error = new Error(errorMessage(data, response.status));
+      error.status = response.status;
+      error.data = data;
+      throw error;
+    }
+
+    return data;
+  }
+
+  function setMe(user) {
+    me = user;
+    if (user && user.server_time) serverOffset = Date.parse(user.server_time) - Date.now();
+    lastRefresh = Date.now();
+    renderChrome();
+    renderAccount();
+    window.dispatchEvent(new CustomEvent("bluff:auth", { detail: { user } }));
+  }
+
+  async function refresh() {
+    if (!token) { setMe(null); return null; }
+    try {
+      const user = await api("/api/auth/me");
+      setMe(user);
+      return user;
+    } catch (e) {
+      if (e.status !== 401) renderChrome();
+      return me;
+    }
+  }
+
+  /* ---------- Toast ---------- */
+  let toastEl = null;
+  let toastTimer = null;
+  function toast(msg) {
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.className = "g-toast";
+      toastEl.setAttribute("role", "status");
+      document.body.appendChild(toastEl);
+    }
+    toastEl.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>${esc(msg)}</span>`;
+    toastEl.classList.add("is-on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("is-on"), 3200);
+  }
+
+  /* ---------- Top bar, profile menu and verify banner ---------- */
+  function renderChrome() {
+    const chip = $("#creditChip");
+    const login = $("#topbarLogin");
+    const name = $("#menuName");
+    const sub = $("#menuSub");
+    const credits = $("#menuCredits");
+    const authButton = $("#menuAuthButton");
+    const avatarButton = $("#profileButton");
+
+    if (chip) chip.hidden = !me;
+    if (login) login.hidden = Boolean(me) || Boolean(token);
+    if ($("#creditChipValue")) $("#creditChipValue").textContent = me ? fmtCredits(me.balance) : "0";
+    if (name) name.textContent = me ? me.username : "Guest";
+    if (sub) sub.textContent = me ? (me.verified ? me.email : "Email not verified") : "Not signed in";
+    if (credits) credits.textContent = me ? fmtCredits(me.balance) : "—";
+    if (authButton) {
+      authButton.dataset.mode = me ? "logout" : "login";
+      authButton.lastChild.textContent = me ? "Sign out" : "Log in";
+    }
+    if (avatarButton) avatarButton.classList.toggle("has-unread", Boolean(me && me.unread_notifications));
+
+    const banner = $("#authBanner");
+    if (banner) {
+      const onAccount = (location.hash || "").slice(1) === "account";
+      const show = Boolean(me && !me.verified && !onAccount);
+      banner.hidden = !show;
+      if (show) {
+        banner.innerHTML = `
+          <svg class="icon" aria-hidden="true"><use href="#i-signal"/></svg>
+          <p><b>Verify your email to unlock Groups and drafts.</b> We sent a link to ${esc(me.email)}. Unverified accounts are deleted in ${esc(fmtLeft(me.deletes_at))}.</p>
+          <button class="btn btn--ghost" type="button" data-auth-action="resend">Resend email</button>`;
+      }
+    }
+  }
+
+  /* ---------- Login and sign-up forms ---------- */
+  function formError(form, message) {
+    const el = form.querySelector(".form-error");
+    if (!el) return;
+    el.textContent = message || "";
+    el.hidden = !message;
+  }
+
+  function setBusy(form, busy) {
+    form.querySelectorAll("input, button").forEach((el) => { el.disabled = busy; });
+  }
+
+  async function onLogin(form) {
+    const data = new FormData(form);
+    formError(form, "");
+    setBusy(form, true);
+    try {
+      const result = await api("/api/auth/login", {
+        method: "POST",
+        signedIn: false,
+        body: { email: String(data.get("email") || "").trim(), password: String(data.get("password") || "") }
+      });
+      storeToken(result.token);
+      resetPrivateState();
+      setMe(result.user);
+      form.reset();
+      afterSignIn();
+    } catch (e) {
+      formError(form, e.message);
+    } finally {
+      setBusy(form, false);
+    }
+  }
+
+  async function onRegister(form) {
+    const data = new FormData(form);
+    const password = String(data.get("password") || "");
+    formError(form, "");
+
+    if (password !== String(data.get("confirm") || "")) {
+      formError(form, "Passwords don't match.");
+      return;
+    }
+
+    setBusy(form, true);
+    try {
+      const result = await api("/api/auth/register", {
+        method: "POST",
+        signedIn: false,
+        body: {
+          email: String(data.get("email") || "").trim(),
+          username: String(data.get("username") || "").trim(),
+          password
+        }
+      });
+      storeToken(result.token);
+      resetPrivateState();
+      setMe(result.user);
+      form.reset();
+      location.hash = "#account";
+      toast("Account created. Check your email to verify it.");
+    } catch (e) {
+      formError(form, e.message);
+    } finally {
+      setBusy(form, false);
+    }
+  }
+
+  function afterSignIn() {
+    const target = sessionStorage.getItem("bluff_after_login");
+    sessionStorage.removeItem("bluff_after_login");
+    location.hash = target || "#home";
+    maybeClaimDaily();
+  }
+
+  async function logout() {
+    try { await api("/api/auth/logout", { method: "POST" }); } catch (e) { /* already signed out */ }
+    storeToken(null);
+    resetPrivateState();
+    setMe(null);
+    location.hash = "#home";
+    toast("Signed out.");
+  }
+
+  function resetPrivateState() {
+    history = { items: [], more: false, loading: false, loaded: false };
+    notifications = { items: [], loaded: false };
+    usernameEdit = { open: false, confirm: null, error: "" };
+    admin = { user: null, error: "", busy: false };
+  }
+
+  /* ---------- Email verification link (#verify:<token>) ---------- */
+  function verifyTokenFromHash() {
+    const hash = location.hash || "";
+    return hash.startsWith("#verify:") ? hash.slice("#verify:".length) : null;
+  }
+
+  async function handleVerifyLink(verifyToken) {
+    location.replace("#account");
+    try {
+      await api("/api/auth/verify", { method: "POST", signedIn: false, body: { token: verifyToken } });
+      toast("Email verified. Groups and drafts are unlocked.");
+      notifications.loaded = false;
+      await refresh();
+      maybeClaimDaily();
+    } catch (e) {
+      toast(me && me.verified ? "Your email is already verified." : e.message);
+    }
+  }
+
+  /* ---------- Daily reward (claimed automatically on sign-in) ---------- */
+  let claiming = false;
+  async function maybeClaimDaily() {
+    if (claiming || !me || !me.verified || !me.daily_reward.available) return;
+    claiming = true;
+    try {
+      const result = await api("/api/credits/daily", { method: "POST" });
+      history.loaded = false;
+      setMe(result.user);
+      toast(`+${result.transaction.amount} daily login credits`);
+    } catch (e) {
+      if (e.status === 409) refresh();
+    } finally {
+      claiming = false;
+    }
+  }
+
+  /* ---------- Account page ---------- */
+  async function loadHistory(more = false) {
+    if (!me || history.loading) return;
+    history.loading = true;
+    const before = more && history.items.length ? `&before=${history.items[history.items.length - 1].id}` : "";
+    try {
+      const data = await api(`/api/credits/transactions?limit=20${before}`);
+      history.items = more ? history.items.concat(data.transactions) : data.transactions;
+      history.more = data.transactions.length === 20;
+      history.loaded = true;
+    } catch (e) {
+      history.loaded = true;
+    } finally {
+      history.loading = false;
+      renderAccount();
+    }
+  }
+
+  async function loadNotifications() {
+    if (!me) return;
+    try {
+      notifications.items = await api("/api/notifications");
+      notifications.loaded = true;
+      renderAccount();
+      if (notifications.items.some((n) => !n.read)) {
+        await api("/api/notifications/read", { method: "POST", body: {} });
+        me.unread_notifications = 0;
+        renderChrome();
+      }
+    } catch (e) {
+      notifications.loaded = true;
+      renderAccount();
+    }
+  }
+
+  function accountRoot() {
+    return document.getElementById("accountApp");
+  }
+
+  function onAccountPage() {
+    return (location.hash || "").slice(1) === "account";
+  }
+
+  function guestAccountHTML() {
+    return `
+      <h1 class="page-title">Account</h1>
+      <p class="page-lede">Log in to see your credits, groups and notifications.</p>
+      <div class="btn-row"><a class="btn btn--accent" href="#login">Log in</a><a class="btn btn--ghost" href="#register">Create an account</a></div>`;
+  }
+
+  function verifyPanelHTML() {
+    if (me.verified) return "";
+    return `
+      <section class="acct-verify">
+        <div>
+          <span class="acct-eyebrow">Action needed</span>
+          <h2>Verify your email</h2>
+          <p>We sent a verification link to <b>${esc(me.email)}</b>. Verifying unlocks Groups, drafts and daily rewards.
+          Unverified accounts are deleted 72 hours after sign-up — yours in <b>${esc(fmtLeft(me.deletes_at))}</b>.</p>
+        </div>
+        <button class="btn btn--accent" type="button" data-auth-action="resend">Resend email</button>
+      </section>`;
+  }
+
+  function creditsPanelHTML() {
+    const daily = me.daily_reward;
+    let reward;
+    if (!me.verified) reward = `<span class="g-muted">Verify your email to collect the daily ${daily.amount}.</span>`;
+    else if (daily.available) reward = `<button class="btn btn--accent" type="button" data-auth-action="claim">Claim ${daily.amount}</button>`;
+    else reward = `<span class="g-muted">Next daily reward in <b class="acct-strong">${esc(fmtLeft(daily.available_at))}</b></span>`;
+
+    const rows = history.items.map((t) => `
+      <li>
+        <span><b>${esc(t.description || KIND_LABELS[t.kind] || t.kind)}</b><small>${esc(fmtDate(t.created_at))}</small></span>
+        <span class="acct-amount ${t.amount > 0 ? "is-plus" : "is-minus"}">${t.amount > 0 ? "+" : "−"}${fmtCredits(Math.abs(t.amount))}</span>
+        <span class="acct-after">${fmtCredits(t.balance_after)}</span>
+      </li>`).join("");
+
+    return `
+      <section class="g-panel acct-panel">
+        <div class="g-panel__head"><h2 class="g-panel__title">Credits</h2></div>
+        <div class="acct-balance"><svg class="icon" aria-hidden="true"><use href="#i-coin"/></svg><b>${fmtCredits(me.balance)}</b><span>CR</span></div>
+        <div class="acct-reward"><span>Daily login reward · ${daily.amount} CR every 20 hours</span>${reward}</div>
+        <h3 class="acct-subhead">History</h3>
+        ${!history.loaded ? `<p class="g-muted g-small">Loading…</p>` : rows ? `<ul class="acct-history">${rows}</ul>` : `<p class="g-muted g-small">No credit activity yet.</p>`}
+        ${history.more ? `<button class="g-linkbtn acct-more" type="button" data-auth-action="more-history">Show more</button>` : ""}
+      </section>`;
+  }
+
+  function profilePanelHTML() {
+    const left = me.username_changes_left;
+    let username;
+
+    if (usernameEdit.confirm) {
+      username = `
+        <div class="acct-confirm" role="alertdialog" aria-label="Confirm username change">
+          <p>Change your username to <b>${esc(usernameEdit.confirm)}</b>? This uses 1 of your ${left} remaining change${left === 1 ? "" : "s"}${left - 1 === 0 ? " — you won't be able to change it again" : `, leaving ${left - 1}`}.</p>
+          <div class="btn-row"><button class="btn btn--accent" type="button" data-auth-action="confirm-username">Confirm change</button><button class="btn btn--ghost" type="button" data-auth-action="cancel-username">Cancel</button></div>
+        </div>`;
+    } else if (usernameEdit.open) {
+      username = `
+        <form class="acct-inline" data-auth-form="username" novalidate>
+          <input class="acct-input" name="username" value="${esc(me.username)}" maxlength="20" autocomplete="username" aria-label="New username">
+          <button class="btn btn--accent" type="submit">Continue</button>
+          <button class="btn btn--ghost" type="button" data-auth-action="cancel-username">Cancel</button>
+        </form>
+        ${usernameEdit.error ? `<p class="form-error" role="alert">${esc(usernameEdit.error)}</p>` : ""}
+        <p class="acct-hint">3–20 letters, numbers or underscores. You have ${left} username change${left === 1 ? "" : "s"} left, and each change is permanent.</p>`;
+    } else {
+      username = `
+        <div class="acct-row"><b class="acct-big">${esc(me.username)}</b>
+          ${left > 0 ? `<button class="btn btn--ghost" type="button" data-auth-action="edit-username">Change</button>` : ""}</div>
+        <p class="acct-hint">${left > 0 ? `${left} of 3 username changes left.` : "You've used all 3 username changes."}</p>`;
+    }
+
+    return `
+      <section class="g-panel acct-panel">
+        <div class="g-panel__head"><h2 class="g-panel__title">Profile</h2></div>
+        <div class="acct-field"><span class="acct-label">Username</span>${username}</div>
+        <div class="acct-field"><span class="acct-label">Email</span>
+          <div class="acct-row"><span>${esc(me.email)}</span><span class="acct-badge ${me.verified ? "is-ok" : ""}">${me.verified ? "Verified" : "Not verified"}</span></div></div>
+        <div class="acct-field"><span class="acct-label">User ID</span>
+          <div class="acct-row"><code class="acct-id">${esc(me.id)}</code><button class="btn btn--ghost" type="button" data-auth-action="copy-id">Copy</button></div></div>
+        <div class="acct-field"><span class="acct-label">Member since</span><span>${esc(fmtDate(me.created_at))}</span></div>
+        <button class="btn btn--danger acct-logout" type="button" data-auth-action="logout">Sign out</button>
+      </section>`;
+  }
+
+  function notificationsPanelHTML() {
+    const items = notifications.items.map((n) => `
+      <li class="${n.read ? "" : "is-unread"}"><b>${esc(n.title)}</b>${n.body ? `<p>${esc(n.body)}</p>` : ""}<time>${esc(fmtDate(n.created_at))}</time></li>`).join("");
+    return `
+      <section class="g-panel acct-panel">
+        <div class="g-panel__head"><h2 class="g-panel__title">Notifications</h2></div>
+        ${!notifications.loaded ? `<p class="g-muted g-small">Loading…</p>` : items ? `<ul class="acct-notes">${items}</ul>` : `<p class="g-muted g-small">No notifications.</p>`}
+      </section>`;
+  }
+
+  function adminPanelHTML() {
+    if (!me.is_admin) return "";
+    const target = admin.user;
+    return `
+      <section class="g-panel acct-panel acct-admin">
+        <div class="g-panel__head"><h2 class="g-panel__title">Admin · Credits</h2></div>
+        <form class="acct-inline" data-auth-form="admin-lookup" novalidate>
+          <input class="acct-input" name="userId" placeholder="User ID" autocomplete="off" aria-label="User ID" value="${esc(target ? target.id : "")}">
+          <button class="btn btn--ghost" type="submit" ${admin.busy ? "disabled" : ""}>Look up</button>
+        </form>
+        ${admin.error ? `<p class="form-error" role="alert">${esc(admin.error)}</p>` : ""}
+        ${target ? `
+          <div class="acct-admin__user">
+            <b>${esc(target.username)}</b><span class="g-muted g-small">${esc(target.email)} · ${target.verified ? "verified" : "not verified"}</span>
+            <span class="acct-admin__bal">${fmtCredits(target.balance)} CR</span>
+          </div>
+          <form class="acct-inline" data-auth-form="admin-adjust" novalidate>
+            <input class="acct-input acct-input--num" name="amount" type="number" min="1" step="1" placeholder="Amount" aria-label="Amount">
+            <input class="acct-input" name="reason" maxlength="150" placeholder="Reason (optional)" aria-label="Reason">
+            <button class="btn btn--accent" type="submit" data-sign="1" ${admin.busy ? "disabled" : ""}>Grant</button>
+            <button class="btn btn--ghost" type="submit" data-sign="-1" ${admin.busy ? "disabled" : ""}>Deduct</button>
+          </form>` : ""}
+        <p class="acct-hint">Only accounts listed in ADMIN_EMAILS on the server can use this.</p>
+      </section>`;
+  }
+
+  function renderAccount() {
+    const root = accountRoot();
+    if (!root) return;
+
+    if (!me) {
+      root.innerHTML = token ? `<p class="g-muted">Loading your account…</p>` : guestAccountHTML();
+      return;
+    }
+
+    if (onAccountPage()) {
+      if (!history.loaded && !history.loading) loadHistory();
+      if (!notifications.loaded) { notifications.loaded = true; loadNotifications(); }
+    }
+
+    const focusName = document.activeElement && root.contains(document.activeElement) ? document.activeElement.name : null;
+
+    root.innerHTML = `
+      <h1 class="page-title">${esc(me.username)}</h1>
+      <p class="page-lede">Your account, credits and notifications.</p>
+      ${verifyPanelHTML()}
+      <div class="acct-grid">
+        <div class="acct-col">${creditsPanelHTML()}${adminPanelHTML()}</div>
+        <div class="acct-col">${profilePanelHTML()}${notificationsPanelHTML()}</div>
+      </div>`;
+
+    if (focusName) {
+      const el = root.querySelector(`[name="${focusName}"]`);
+      if (el) el.focus({ preventScroll: true });
+    } else if (usernameEdit.open && !usernameEdit.confirm) {
+      const input = root.querySelector('[name="username"]');
+      if (input) { input.focus(); input.select(); }
+    }
+  }
+
+  /* ---------- Account page actions ---------- */
+  async function resend() {
+    try {
+      await api("/api/auth/resend-verification", { method: "POST" });
+      toast(`Verification email sent to ${me.email}.`);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function submitUsername(form) {
+    const value = String(new FormData(form).get("username") || "").trim();
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(value)) {
+      usernameEdit.error = "Usernames are 3–20 characters: letters, numbers and underscores.";
+      renderAccount();
+      return;
+    }
+    if (value === me.username) {
+      usernameEdit = { open: false, confirm: null, error: "" };
+      renderAccount();
+      return;
+    }
+    usernameEdit.error = "";
+    usernameEdit.confirm = value;
+    renderAccount();
+  }
+
+  async function confirmUsername() {
+    const value = usernameEdit.confirm;
+    try {
+      const user = await api("/api/auth/username", { method: "PATCH", body: { username: value } });
+      usernameEdit = { open: false, confirm: null, error: "" };
+      setMe(user);
+      toast(`Username changed to ${user.username}. ${user.username_changes_left} change${user.username_changes_left === 1 ? "" : "s"} left.`);
+    } catch (e) {
+      usernameEdit = { open: true, confirm: null, error: e.message };
+      renderAccount();
+    }
+  }
+
+  async function adminLookup(form) {
+    const id = String(new FormData(form).get("userId") || "").trim();
+    if (!id) return;
+    admin = { user: null, error: "", busy: true };
+    renderAccount();
+    try {
+      admin.user = await api(`/api/admin/users/${encodeURIComponent(id)}`);
+    } catch (e) {
+      admin.error = e.message;
+    }
+    admin.busy = false;
+    renderAccount();
+  }
+
+  async function adminAdjust(form, sign) {
+    const data = new FormData(form);
+    const amount = Math.floor(Number(data.get("amount")));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      admin.error = "Enter a whole number of credits.";
+      renderAccount();
+      return;
+    }
+    admin.busy = true;
+    admin.error = "";
+    renderAccount();
+    try {
+      admin.user = await api(`/api/admin/users/${encodeURIComponent(admin.user.id)}/credits`, {
+        method: "POST",
+        body: { amount: sign * amount, reason: String(data.get("reason") || "").trim() }
+      });
+      toast(`${sign > 0 ? "Granted" : "Deducted"} ${fmtCredits(amount)} CR ${sign > 0 ? "to" : "from"} ${admin.user.username}.`);
+      if (admin.user.id === me.id) { history.loaded = false; refresh(); }
+    } catch (e) {
+      admin.error = e.message;
+    }
+    admin.busy = false;
+    renderAccount();
+  }
+
+  /* ---------- Events ---------- */
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (form.id === "loginForm") { e.preventDefault(); onLogin(form); }
+    else if (form.id === "registerForm") { e.preventDefault(); onRegister(form); }
+    else if (form.dataset.authForm === "username") { e.preventDefault(); submitUsername(form); }
+    else if (form.dataset.authForm === "admin-lookup") { e.preventDefault(); adminLookup(form); }
+    else if (form.dataset.authForm === "admin-adjust") {
+      e.preventDefault();
+      const sign = e.submitter && e.submitter.dataset.sign === "-1" ? -1 : 1;
+      adminAdjust(form, sign);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const authButton = e.target.closest("#menuAuthButton");
+    if (authButton) {
+      if (authButton.dataset.mode === "logout") logout();
+      else location.hash = "#login";
+      return;
+    }
+
+    const el = e.target.closest("[data-auth-action]");
+    if (!el) return;
+    const action = el.dataset.authAction;
+
+    if (action === "resend") resend();
+    else if (action === "claim") maybeClaimDaily();
+    else if (action === "more-history") loadHistory(true);
+    else if (action === "edit-username") { usernameEdit = { open: true, confirm: null, error: "" }; renderAccount(); }
+    else if (action === "cancel-username") { usernameEdit = { open: false, confirm: null, error: "" }; renderAccount(); }
+    else if (action === "confirm-username") confirmUsername();
+    else if (action === "logout") logout();
+    else if (action === "copy-id") {
+      const done = () => toast("User ID copied.");
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(me.id).then(done, () => toast(me.id));
+      else toast(me.id);
+    }
+  });
+
+  window.addEventListener("hashchange", () => {
+    const verifyToken = verifyTokenFromHash();
+    if (verifyToken) { handleVerifyLink(verifyToken); return; }
+    const route = (location.hash || "").slice(1);
+    if ((route === "login" || route === "register") && me) { location.replace("#account"); return; }
+    if (route === "account") {
+      history.loaded = false;
+      notifications.loaded = false;
+      if (me) refresh();
+    }
+    renderChrome();
+    renderAccount();
+  });
+
+  // Keep the balance and countdowns current when the tab regains focus.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && token && Date.now() - lastRefresh > 30000) refresh().then(maybeClaimDaily);
+  });
+  setInterval(() => { if (me) { renderChrome(); if (onAccountPage() && !usernameEdit.open && !admin.busy) renderAccount(); } }, 60000);
+
+  /* ---------- Public API for other scripts (group.js, later stages) ---------- */
+  window.BluffAuth = {
+    API_BASE,
+    api,
+    refresh,
+    get user() { return me; },
+    get signedIn() { return Boolean(me); },
+    get verified() { return Boolean(me && me.verified); },
+    get token() { return token; },
+    requireLogin(returnHash) {
+      sessionStorage.setItem("bluff_after_login", returnHash || location.hash || "#home");
+      location.hash = "#login";
+    }
+  };
+
+  /* ---------- Start ---------- */
+  renderChrome();
+  renderAccount();
+  const startToken = verifyTokenFromHash();
+  if (startToken) {
+    refresh().then(() => handleVerifyLink(startToken));
+  } else {
+    refresh().then(maybeClaimDaily);
+  }
+})();

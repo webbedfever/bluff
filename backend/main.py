@@ -11,6 +11,9 @@ from fastapi import FastAPI, HTTPException
 from dotenv import load_dotenv
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
+from accounts import router as accounts_router
+from account_jobs import account_jobs_loop
+from db import init_db
 from espn_provider import (
     fetch_espn_games,
     fetch_espn_standings,
@@ -1803,6 +1806,8 @@ async def refresh_pregame_depth_charts_loop():
 # =========================================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_db()
+    account_jobs_task = asyncio.create_task(account_jobs_loop())
     games_task = asyncio.create_task(refresh_games_loop())
     standings_task = asyncio.create_task(refresh_standings_loop())
     players_task = asyncio.create_task(refresh_players_loop())
@@ -1820,6 +1825,7 @@ async def lifespan(app: FastAPI):
     yield
 
     for task in (
+        account_jobs_task,
         games_task,
         standings_task,
         players_task,
@@ -1838,6 +1844,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+app.include_router(accounts_router)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -1848,6 +1856,8 @@ app.add_middleware(
         "https://bluffsportsapp.com",
         "https://www.bluffsportsapp.com",
     ],
+    # Any local port, e.g. when VS Code Live Server moves to 5501.
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -1860,6 +1870,12 @@ app.add_middleware(
 @app.get("/")
 def home():
     return {"message": "Welcome to Bluff"}
+
+
+@app.get("/api/health")
+def health():
+    """Lightweight endpoint for an uptime ping (keeps the free server awake)."""
+    return {"ok": True}
 
 
 @app.get("/about")

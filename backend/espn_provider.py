@@ -1,7 +1,7 @@
 
 import requests
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from threading import RLock
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -545,6 +545,132 @@ def get_live_timeout(event, summary_data=None):
 
 
 # =========================================================
+# Scoreboard Days
+# =========================================================
+
+# Yesterday, today and tomorrow are refreshed on every games cycle.
+SCOREBOARD_LIVE_DAYS = (-1, 0, 1)
+
+# The rest of the coming week (for the Groups "Upcoming games" list)
+# changes rarely, so it is refreshed every 10 minutes.
+SCOREBOARD_AHEAD_DAYS = range(2, 8)
+SCOREBOARD_AHEAD_REFRESH_SECONDS = 600
+
+# {"YYYYMMDD": {"events": [...], "fetched_at": monotonic seconds}}
+scoreboard_day_cache = {}
+scoreboard_day_cache_lock = RLock()
+
+
+def fetch_scoreboard_day(day_key):
+    """Fetch one day of ESPN's scoreboard (dates=YYYYMMDD)."""
+
+    response = requests.get(
+        ESPN_SCOREBOARD_URL,
+        headers=ESPN_HEADERS,
+        params={"dates": day_key, "limit": 100},
+        timeout=REQUEST_TIMEOUT
+    )
+
+    response.raise_for_status()
+
+    events = response.json().get("events", [])
+
+    if not isinstance(events, list):
+        raise ValueError("Invalid ESPN scoreboard response.")
+
+    return events
+
+
+def fetch_scoreboard_events():
+    """
+    Return ESPN scoreboard events from yesterday through the next week.
+
+    One request per day replaces the old month request (dates=YYYYMM),
+    which ESPN caps at 100 games: from about the 19th of each month
+    today's games fell off the list, and on the 1st "Yesterday" was empty.
+    A day that fails to refresh keeps its last good data. Today's
+    request failing with nothing cached raises, so the caller keeps
+    the previous games list.
+    """
+
+    today = datetime.now(ZoneInfo("America/Chicago")).date()
+    now = time.monotonic()
+
+    def day_key(offset):
+        return (today + timedelta(days=offset)).strftime("%Y%m%d")
+
+    wanted = {day_key(offset): offset for offset in SCOREBOARD_LIVE_DAYS}
+
+    with scoreboard_day_cache_lock:
+        for offset in SCOREBOARD_AHEAD_DAYS:
+            key = day_key(offset)
+            cached = scoreboard_day_cache.get(key)
+
+            if (
+                not cached
+                or now - cached["fetched_at"] >= SCOREBOARD_AHEAD_REFRESH_SECONDS
+            ):
+                wanted[key] = offset
+
+    today_key = day_key(0)
+    today_error = None
+
+    with ThreadPoolExecutor(max_workers=SUMMARY_MAX_WORKERS) as executor:
+        futures = {
+            executor.submit(fetch_scoreboard_day, key): key
+            for key in wanted
+        }
+
+        for future in as_completed(futures):
+            key = futures[future]
+
+            try:
+                events = future.result()
+
+            except (requests.RequestException, ValueError, TypeError) as error:
+                print(f"ESPN scoreboard request failed for {key}: {error}")
+
+                if key == today_key:
+                    today_error = error
+
+                continue
+
+            with scoreboard_day_cache_lock:
+                scoreboard_day_cache[key] = {
+                    "events": events,
+                    "fetched_at": time.monotonic()
+                }
+
+    keep_keys = [
+        day_key(offset)
+        for offset in (*SCOREBOARD_LIVE_DAYS, *SCOREBOARD_AHEAD_DAYS)
+    ]
+
+    with scoreboard_day_cache_lock:
+        # Forget days that have left the window.
+        for key in list(scoreboard_day_cache):
+            if key not in keep_keys:
+                del scoreboard_day_cache[key]
+
+        if today_error is not None and today_key not in scoreboard_day_cache:
+            raise today_error
+
+        combined = {}
+
+        for key in keep_keys:
+            for event in scoreboard_day_cache.get(key, {}).get("events", []):
+                event_id = event.get("id") if isinstance(event, dict) else None
+
+                if event_id and event_id not in combined:
+                    combined[event_id] = event
+
+    return sorted(
+        combined.values(),
+        key=lambda event: str(event.get("date") or "")
+    )
+
+
+# =========================================================
 # Fetch NBA Games
 # =========================================================
 
@@ -557,26 +683,7 @@ def fetch_espn_games():
     Each summary is cached and reused for all game-level features.
     """
 
-    today = datetime.now(
-        ZoneInfo("America/Chicago")
-    ).date()
-
-    params = {
-        "dates": today.strftime("%Y%m")
-    }
-
-    response = requests.get(
-        ESPN_SCOREBOARD_URL,
-        headers=ESPN_HEADERS,
-        params=params,
-        timeout=REQUEST_TIMEOUT
-    )
-
-    response.raise_for_status()
-
-    scoreboard_data = response.json()
-
-    events = scoreboard_data.get("events", [])
+    events = fetch_scoreboard_events()
 
     live_events = []
 
