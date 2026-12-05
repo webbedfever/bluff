@@ -365,3 +365,31 @@ def test_main_app_mounts_account_routes():
     import main
     paths = set(main.app.openapi()["paths"])
     assert {"/api/auth/register", "/api/auth/login", "/api/credits/daily", "/api/admin/users/{user_id}/credits", "/api/health"} <= paths
+
+def test_verification_link_opens_the_page_you_signed_up_on(client, outbox):
+    response = client.post("/api/auth/register", json={
+        "email": "local@hoopsmail.com", "username": "LocalDev", "password": "hoops-2026!",
+        "app_url": "http://127.0.0.1:5500/frontend/",
+    })
+    assert response.status_code == 201
+    assert "http://127.0.0.1:5500/frontend/#verify:" in outbox[-1].text
+
+    client.post("/api/auth/register", json={
+        "email": "page@hoopsmail.com", "username": "PageDev", "password": "hoops-2026!",
+        "app_url": "http://localhost:5501/frontend/index.html",
+    })
+    assert "http://localhost:5501/frontend/index.html#verify:" in outbox[-1].text
+
+    # Untrusted sites are ignored: the link uses FRONTEND_URL instead.
+    client.post("/api/auth/register", json={
+        "email": "evil@hoopsmail.com", "username": "Sneaky", "password": "hoops-2026!",
+        "app_url": "https://evil.example.com/",
+    })
+    assert "https://bluff-e0dp.onrender.com/#verify:" in outbox[-1].text
+    assert "evil.example.com" not in outbox[-1].text
+
+    token = response.json()["token"]
+    resent = client.post("/api/auth/resend-verification", json={"app_url": "http://127.0.0.1:5500/frontend/"},
+                         headers={"Authorization": f"Bearer {token}"})
+    assert resent.status_code == 202
+    assert "http://127.0.0.1:5500/frontend/#verify:" in outbox[-1].text

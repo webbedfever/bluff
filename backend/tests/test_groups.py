@@ -1,0 +1,619 @@
+"""
+Groups, drafts, bets and settlement. All game data is fake (game_data is
+pointed at fixed lists), so these tests never call PropLine or ESPN.
+"""
+
+import re
+from collections import Counter
+from datetime import timedelta
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+
+import db as db_module
+import game_data
+import groups as groups_module
+import settlement
+from accounts import router as accounts_router
+from groups import router as groups_router
+from models import Draft, DraftPick, User, utcnow
+from rate_limit import limiter
+from tests.conftest import auth, register, verify
+
+GAME_ID = "401999001"
+
+
+def iso_z(dt):
+    return dt.strftime("%Y-%m-%dT%H:%MZ")
+
+
+def outcome(side, line, odds, oid):
+    return {"sportsbook": "DraftKings", "sportsbook_key": "draftkings", "market": "",
+            "side": side, "line": line, "odds": odds, "book_outcome_id": oid}
+
+
+def player(pid, name, athlete, team, props):
+    return {"player_id": pid, "player_name": name, "espn_athlete_id": athlete, "team_abbr": team,
+            "position": "F", "role": "starter", "props": props}
+
+
+class FakeData:
+    def __init__(self):
+        self.start = utcnow() + timedelta(hours=2)
+        self.reset_lines()
+        self.summary = None
+
+    def reset_lines(self):
+        self.players = [
+            player("wemby", "Victor Wembanyama", "5104157", "SAS", {
+                "player_rebounds": [outcome("Over", 10.5, -115, "r1o"), outcome("Under", 10.5, -105, "r1u")],
+                "player_points": [outcome("Over", 24.5, 110, "p1o"), outcome("Under", 24.5, -130, "p1u")],
+            }),
+            player("fox", "De'Aaron Fox", "4066259", "SAS", {
+                "player_assists": [outcome("Over", 6.5, 120, "a2o"), outcome("Under", 6.5, -150, "a2u")],
+            }),
+            player("sabonis", "Domantas Sabonis", "3155942", "SAC", {
+                "player_rebounds": [outcome("Over", 12.0, -110, "r3o"), outcome("Under", 12.0, -110, "r3u")],
+            }),
+        ]
+        self.moneyline = [
+            {"team_abbr": "SAS", "team": "San Antonio Spurs", "odds": -1000, "sportsbook_key": "draftkings"},
+            {"team_abbr": "SAC", "team": "Sacramento Kings", "odds": 650, "sportsbook_key": "draftkings"},
+        ]
+
+    def games(self):
+        return [{
+            "id": GAME_ID, "date": self.start.date().isoformat(), "scheduled_start": iso_z(self.start),
+            "status_state": "scheduled", "postponed": False,
+            "home_team": "San Antonio Spurs", "home_abbreviation": "SAS",
+            "visitor_team": "Sacramento Kings", "visitor_abbreviation": "SAC",
+        }]
+
+    def props(self):
+        return [{"espn_game_id": GAME_ID, "event_id": "evt", "players": self.players, "moneyline": self.moneyline}]
+
+
+@pytest.fixture()
+def fake():
+    data = FakeData()
+    game_data.configure(games=data.games, props=data.props, summary=lambda _gid: data.summary)
+    yield data
+    game_data.configure(games=lambda: [], props=lambda: [], summary=lambda _gid: None)
+
+
+@pytest.fixture()
+def app(db_url, outbox, monkeypatch, fake):
+    monkeypatch.setenv("ADMIN_EMAILS", "admin@hoopsmail.com")
+    monkeypatch.setenv("FRONTEND_URL", "https://bluff-e0dp.onrender.com")
+    db_module.init_db(db_url)
+    limiter.reset()
+    test_app = FastAPI()
+    test_app.include_router(accounts_router)
+    test_app.include_router(groups_router)
+    yield test_app
+    db_module.get_engine().dispose()
+
+
+@pytest.fixture()
+def client(app):
+    return TestClient(app)
+
+
+def user(client, outbox, name):
+    token, _ = register(client, email=f"{name.lower()}@hoopsmail.com", username=name)
+    verify(client, outbox, f"{name.lower()}@hoopsmail.com")
+    return auth(token)
+
+
+@pytest.fixture()
+def trio(client, outbox):
+    """Three verified players in one group, each on their own session."""
+    a = user(client, outbox, "Carlos")
+    b = user(TestClient(client.app), outbox, "Caleb")
+    c = user(TestClient(client.app), outbox, "Duffy")
+    created = client.post("/api/groups", json={"name": "NBA Friends"}, headers=a)
+    assert created.status_code == 201, created.text
+    group = created.json()
+    for headers in (b, c):
+        joined = client.post("/api/groups/join", json={"code": group["code"]}, headers=headers)
+        assert joined.status_code == 200, joined.text
+    return {"group": group, "a": a, "b": b, "c": c, "all": {"Carlos": a, "Caleb": b, "Duffy": c}}
+
+
+def start(client, trio, rounds=2):
+    response = client.post(f"/api/groups/{trio['group']['id']}/drafts",
+                           json={"espn_game_id": GAME_ID, "rounds": rounds}, headers=trio["a"])
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def state(client, trio, who="a"):
+    response = client.get(f"/api/groups/{trio['group']['id']}", headers=trio[who])
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def current_headers(client, trio):
+    s = state(client, trio)
+    name = next(m["username"] for m in s["members"] if m["user_id"] == s["draft"]["current_user_id"])
+    return trio["all"][name], name
+
+
+def pick(client, trio, headers, **body):
+    body.setdefault("wager", 100)
+    return client.post(f"/api/groups/{trio['group']['id']}/drafts/current/picks", json=body, headers=headers)
+
+
+def balance(client, headers):
+    return client.get("/api/auth/me", headers=headers).json()["balance"]
+
+
+# =========================================================
+# Groups and codes
+# =========================================================
+
+def test_group_codes_are_unique_hex_and_join_works(client, outbox):
+    a = user(client, outbox, "Carlos")
+    codes = set()
+    for i in range(8):
+        response = client.post("/api/groups", json={"name": f"Group {i}"}, headers=a)
+        assert response.status_code == 201
+        code = response.json()["code"]
+        assert re.fullmatch(r"[0-9A-F]{4}-[0-9A-F]{4}", code)
+        codes.add(code)
+    assert len(codes) == 8
+
+    b = user(TestClient(client.app), outbox, "Caleb")
+    code = next(iter(codes))
+    # Lowercase and missing dash are accepted.
+    joined = client.post("/api/groups/join", json={"code": code.lower().replace("-", "")}, headers=b)
+    assert joined.status_code == 200 and joined.json()["already_member"] is False
+    again = client.post("/api/groups/join", json={"code": code}, headers=b)
+    assert again.json()["already_member"] is True
+    assert client.post("/api/groups/join", json={"code": "0000-0000"}, headers=b).status_code == 404
+
+    listed = client.get("/api/groups", headers=b).json()
+    assert [g["code"] for g in listed] == [code]
+    assert {m["username"] for m in listed[0]["members"]} == {"Carlos", "Caleb"}
+
+
+def test_unverified_users_cannot_use_groups(client, outbox):
+    token, _ = register(client, email="new@hoopsmail.com", username="Newbie")
+    response = client.post("/api/groups", json={"name": "Nope"}, headers=auth(token))
+    assert response.status_code == 403
+    assert client.get("/api/groups", headers=auth(token)).status_code == 403
+
+
+def test_groups_hold_five_members_and_non_members_see_nothing(client, outbox):
+    owner = user(client, outbox, "Owner")
+    code = client.post("/api/groups", json={"name": "Full House"}, headers=owner).json()["code"]
+    for name in ["Two", "Three", "Four", "Five"]:
+        assert client.post("/api/groups/join", json={"code": code}, headers=user(client, outbox, name)).status_code == 200
+    sixth = user(client, outbox, "Sixth")
+    full = client.post("/api/groups/join", json={"code": code}, headers=sixth)
+    assert full.status_code == 409 and "full" in full.json()["detail"]
+
+    group_id = client.get("/api/groups", headers=owner).json()[0]["id"]
+    assert client.get(f"/api/groups/{group_id}", headers=sixth).status_code == 404
+
+
+def test_leaving_passes_leadership_on(client, trio):
+    gid = trio["group"]["id"]
+    assert client.post(f"/api/groups/{gid}/leave", headers=trio["a"]).status_code == 204
+    s = state(client, trio, "b")
+    assert len(s["members"]) == 2
+    assert s["you"]["is_owner"] is True
+    assert client.get(f"/api/groups/{gid}", headers=trio["a"]).status_code == 404
+
+
+# =========================================================
+# Starting a draft
+# =========================================================
+
+def test_only_the_leader_can_begin_a_draft(client, trio):
+    gid = trio["group"]["id"]
+    response = client.post(f"/api/groups/{gid}/drafts", json={"espn_game_id": GAME_ID, "rounds": 2}, headers=trio["b"])
+    assert response.status_code == 403
+    assert state(client, trio)["draft"] is None
+
+
+def test_draft_needs_a_game_in_the_pick_window(client, trio, fake):
+    gid = trio["group"]["id"]
+    fake.start = utcnow() + timedelta(hours=6)
+    response = client.post(f"/api/groups/{gid}/drafts", json={"espn_game_id": GAME_ID, "rounds": 2}, headers=trio["a"])
+    assert response.status_code == 409
+    for rounds in (0, 6):
+        bad = client.post(f"/api/groups/{gid}/drafts", json={"espn_game_id": GAME_ID, "rounds": rounds}, headers=trio["a"])
+        assert bad.status_code == 422
+
+
+def test_draft_order_is_random_persisted_and_shared(client, trio):
+    s = start(client, trio)
+    order = [o["user_id"] for o in s["draft"]["order"]]
+    assert sorted(order) == sorted(m["user_id"] for m in s["members"])
+    # Everyone sees the same order and the same deadline, every time.
+    for who in ("a", "b", "c"):
+        again = state(client, trio, who)["draft"]
+        assert [o["user_id"] for o in again["order"]] == order
+        assert again["deadline"] == s["draft"]["deadline"]
+    # A second draft can't start while one is running.
+    second = client.post(f"/api/groups/{trio['group']['id']}/drafts",
+                         json={"espn_game_id": GAME_ID, "rounds": 1}, headers=trio["a"])
+    assert second.status_code == 409
+
+
+def test_draft_order_gives_everyone_a_fair_chance(client, trio):
+    gid = trio["group"]["id"]
+    first = Counter()
+    for _ in range(45):
+        s = start(client, trio, rounds=1)
+        first[s["draft"]["order"][0]["username"]] += 1
+        assert client.post(f"/api/groups/{gid}/drafts/current/end", headers=trio["a"]).status_code == 200
+    # Each of the three members picked first a reasonable share of the time.
+    assert set(first) == {"Carlos", "Caleb", "Duffy"}
+    assert min(first.values()) >= 5
+
+
+# =========================================================
+# Turns, the clock and duplicate picks
+# =========================================================
+
+def test_only_the_current_picker_can_pick_and_each_turn_is_used_once(client, trio):
+    start(client, trio)
+    headers, name = current_headers(client, trio)
+    others = [h for n, h in trio["all"].items() if n != name]
+
+    assert pick(client, trio, others[0], kind="prop", player_id="wemby", market="player_rebounds", side="over").status_code == 409
+    first = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_rebounds", side="over")
+    assert first.status_code == 201, first.text
+    # The same person can't use the next turn too (unless it's theirs), and turn 1 is gone.
+    again = pick(client, trio, headers, kind="prop", player_id="fox", market="player_assists", side="over")
+    assert again.status_code == 409
+    s = state(client, trio)
+    assert s["draft"]["current_pick"] == 2
+    assert len([p for p in s["draft"]["picks"] if p["n"] == 1]) == 1
+
+
+def test_expired_turn_is_skipped_without_penalty(client, trio, db_url):
+    start(client, trio)
+    headers, name = current_headers(client, trio)
+    before = balance(client, headers)
+
+    with db_module.SessionLocal() as db:
+        db.execute(update(Draft).values(turn_deadline=utcnow() - timedelta(seconds=1)))
+        db.commit()
+    touched = groups_module.advance_due_drafts(db_module.SessionLocal)
+    assert touched == [trio["group"]["id"]]
+
+    s = state(client, trio)
+    assert s["draft"]["current_pick"] == 2
+    assert s["draft"]["picks"][0]["kind"] == "skip" and s["draft"]["picks"][0]["skip_reason"] == "expired"
+    assert balance(client, headers) == before
+    deadline_left = (groups_module.parse_start(s["draft"]["deadline"]) - utcnow()).total_seconds()
+    assert 55 <= deadline_left <= 60
+
+
+def test_passing_a_turn(client, trio):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    response = client.post(f"/api/groups/{trio['group']['id']}/drafts/current/skip", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["draft"]["picks"][0]["skip_reason"] == "passed"
+
+
+def test_full_snake_draft_completes(client, trio):
+    s = start(client, trio, rounds=2)
+    order = [o["username"] for o in s["draft"]["order"]]
+    assert s["draft"]["total_picks"] == 6
+    seen = []
+    for _ in range(6):
+        headers, name = current_headers(client, trio)
+        seen.append(name)
+        assert client.post(f"/api/groups/{trio['group']['id']}/drafts/current/skip", headers=headers).status_code == 200
+    assert seen == order + order[::-1]
+    final = state(client, trio)["draft"]
+    assert final["status"] == "completed" and final["ended_reason"] == "finished"
+
+
+def test_draft_closes_at_tipoff(client, trio):
+    start(client, trio)
+    with db_module.SessionLocal() as db:
+        db.execute(update(Draft).values(game_start=utcnow() - timedelta(minutes=5)))
+        db.commit()
+    groups_module.advance_due_drafts(db_module.SessionLocal)
+    draft = state(client, trio)["draft"]
+    assert draft["status"] == "completed" and draft["ended_reason"] == "game_started"
+
+
+def test_picker_who_leaves_is_skipped(client, trio):
+    start(client, trio)
+    headers, name = current_headers(client, trio)
+    assert client.post(f"/api/groups/{trio['group']['id']}/leave", headers=headers).status_code == 204
+    other = next(h for n, h in trio["all"].items() if n != name)
+    s = client.get(f"/api/groups/{trio['group']['id']}", headers=other).json()
+    assert s["draft"]["picks"][0]["skip_reason"] == "left"
+    assert s["draft"]["current_user_id"] != s["draft"]["picks"][0]["user_id"] or s["draft"]["current_pick"] > 1
+
+
+# =========================================================
+# Bets: exclusivity, wagers, odds
+# =========================================================
+
+def take_turns_until(client, trio, wanted_name):
+    for _ in range(10):
+        headers, name = current_headers(client, trio)
+        if name == wanted_name:
+            return headers
+        client.post(f"/api/groups/{trio['group']['id']}/drafts/current/skip", headers=headers)
+    raise AssertionError("never reached")
+
+
+def test_exact_outcome_is_exclusive_but_opposite_side_is_open(client, trio):
+    start(client, trio, rounds=2)
+    first_headers, first_name = current_headers(client, trio)
+    taken = pick(client, trio, first_headers, kind="prop", player_id="wemby", market="player_rebounds", side="over")
+    assert taken.status_code == 201
+
+    second_headers, _ = current_headers(client, trio)
+    blocked = pick(client, trio, second_headers, kind="prop", player_id="wemby", market="player_rebounds", side="over")
+    assert blocked.status_code == 409 and first_name in blocked.json()["detail"]
+    opposite = pick(client, trio, second_headers, kind="prop", player_id="wemby", market="player_rebounds", side="under")
+    assert opposite.status_code == 201, opposite.text
+
+    claimed = {c["outcome_key"] for c in state(client, trio)["draft"]["claimed"]}
+    assert claimed == {"prop:wemby:player_rebounds:over", "prop:wemby:player_rebounds:under"}
+
+
+def test_moneyline_is_exclusive_per_team(client, trio):
+    start(client, trio, rounds=2)
+    h1, _ = current_headers(client, trio)
+    assert pick(client, trio, h1, kind="moneyline", team_abbr="SAS").status_code == 201
+    h2, _ = current_headers(client, trio)
+    assert pick(client, trio, h2, kind="moneyline", team_abbr="SAS").status_code == 409
+    assert pick(client, trio, h2, kind="moneyline", team_abbr="LAL").status_code == 422
+    kings = pick(client, trio, h2, kind="moneyline", team_abbr="SAC")
+    assert kings.status_code == 201
+    mine = [p for p in kings.json()["draft"]["picks"] if p["kind"] == "moneyline"]
+    assert {p["odds"] for p in mine} == {-1000, 650}
+
+
+def test_wager_limits_and_balance(client, trio):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    for wager in (49, 10_001, 0, -50):
+        response = pick(client, trio, headers, kind="moneyline", team_abbr="SAS", wager=wager)
+        assert response.status_code == 422, wager
+    too_much = pick(client, trio, headers, kind="moneyline", team_abbr="SAS", wager=301)
+    assert too_much.status_code == 400
+    assert balance(client, headers) == 300
+    ok = pick(client, trio, headers, kind="moneyline", team_abbr="SAS", wager=300)
+    assert ok.status_code == 201
+    assert balance(client, headers) == 0
+
+
+def test_client_cannot_set_odds_or_extra_fields(client, trio, fake):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    sneaky = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_points", side="over", odds=5000)
+    assert sneaky.status_code == 422
+    moved = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_points", side="over",
+                 expected_line=24.5, expected_odds=150)
+    assert moved.status_code == 409 and moved.json()["detail"]["odds"] == 110
+    fine = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_points", side="over",
+                expected_line=24.5, expected_odds=110)
+    assert fine.status_code == 201
+    saved = fine.json()["draft"]["picks"][0]
+    assert saved["odds"] == 110 and saved["line"] == "24.5"
+
+
+def test_markets_without_lines_are_not_offered(client, trio, fake):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    # No player has steals or blocks lines in this game.
+    response = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_steals", side="over")
+    assert response.status_code == 409
+    unknown = pick(client, trio, headers, kind="prop", player_id="wemby", market="player_turnovers", side="over")
+    assert unknown.status_code == 422
+
+
+def test_cannot_start_draft_without_any_lines(client, trio, fake):
+    fake.players = []
+    fake.moneyline = []
+    response = client.post(f"/api/groups/{trio['group']['id']}/drafts",
+                           json={"espn_game_id": GAME_ID, "rounds": 1}, headers=trio["a"])
+    assert response.status_code == 409
+
+
+# =========================================================
+# Settlement
+# =========================================================
+
+@pytest.mark.parametrize("wager, odds, expected", [
+    (100, 110, 210), (100, -110, 190), (100, -1000, 110), (100, 650, 750),
+    (50, -115, 93), (75, 120, 165), (10_000, -105, 19_523), (50, 100, 100), (333, -333, 433),
+])
+def test_american_odds_payouts(wager, odds, expected):
+    assert settlement.total_return(wager, odds) == expected
+
+
+def test_invalid_odds_are_rejected():
+    with pytest.raises(ValueError):
+        settlement.profit_for(100, 50)
+
+
+def final_summary(home_score, away_score, stats):
+    athletes = [{"athlete": {"id": aid, "displayName": aid}, "stats": values} for aid, values in stats.items()]
+    return {
+        "header": {"competitions": [{
+            "status": {"type": {"name": "STATUS_FINAL", "state": "post", "completed": True}},
+            "competitors": [
+                {"homeAway": "home", "score": str(home_score), "team": {"abbreviation": "SA"}},
+                {"homeAway": "away", "score": str(away_score), "team": {"abbreviation": "SAC"}},
+            ],
+        }]},
+        "boxscore": {"players": [{
+            "team": {"id": "24", "abbreviation": "SA", "displayName": "Spurs"},
+            "statistics": [{"names": ["MIN", "PTS", "REB", "AST", "STL", "BLK"], "athletes": athletes}],
+        }]},
+    }
+
+
+def test_settlement_pays_winners_once(client, trio, fake):
+    start(client, trio, rounds=2)
+    bets = {}
+    plan = [
+        dict(kind="prop", player_id="wemby", market="player_rebounds", side="over", wager=100),   # 12 reb: win -115
+        dict(kind="prop", player_id="wemby", market="player_points", side="over", wager=100),     # 20 pts: loss
+        dict(kind="prop", player_id="sabonis", market="player_rebounds", side="over", wager=100), # 12.0 line, 12: push
+        dict(kind="prop", player_id="fox", market="player_assists", side="over", wager=100),      # DNP: void
+        dict(kind="moneyline", team_abbr="SAS", wager=100),                                       # SAS wins -1000
+        dict(kind="moneyline", team_abbr="SAC", wager=50),                                        # loss
+    ]
+    for body in plan:
+        headers, name = current_headers(client, trio)
+        response = pick(client, trio, headers, **body)
+        assert response.status_code == 201, response.text
+        bets.setdefault(name, []).append(body)
+
+    balances = {name: balance(client, h) for name, h in trio["all"].items()}
+    fake.summary = final_summary(118, 104, {
+        "5104157": ["34", "20", "12", "3", "1", "4"],   # Wembanyama
+        "3155942": ["36", "18", "12", "9", "1", "0"],   # Sabonis (box score team doesn't matter)
+        "4066259": [],                                  # Fox: did not play
+    })
+
+    with db_module.SessionLocal() as db:
+        db.execute(update(DraftPick).values(game_start=utcnow() - timedelta(hours=3)))
+        db.commit()
+    assert settlement.settle_due(db_module.SessionLocal) == 6
+    assert settlement.settle_due(db_module.SessionLocal) == 0   # nothing left; no double pay
+
+    results = {}
+    with db_module.SessionLocal() as db:
+        for p in db.scalars(select(DraftPick).where(DraftPick.kind != "skip")):
+            results[(p.kind, p.player_id or p.team_abbr, p.market)] = (p.status, p.payout)
+    assert results[("prop", "wemby", "player_rebounds")] == ("won", 186)
+    assert results[("prop", "wemby", "player_points")] == ("lost", 0)
+    assert results[("prop", "sabonis", "player_rebounds")] == ("push", 100)
+    assert results[("prop", "fox", "player_assists")] == ("void", 100)
+    assert results[("moneyline", "SAS", "moneyline")] == ("won", 110)
+    assert results[("moneyline", "SAC", "moneyline")] == ("lost", 0)
+
+    total_paid = sum(payout for _, payout in results.values())
+    after = {name: balance(client, h) for name, h in trio["all"].items()}
+    assert sum(after.values()) - sum(balances.values()) == total_paid
+
+    # Settlement is safe to run again directly on the same game.
+    with db_module.SessionLocal() as db:
+        assert settlement.settle_game(db, GAME_ID, fake.summary) == 0
+    assert {name: balance(client, h) for name, h in trio["all"].items()} == after
+
+    # Leaderboard reflects results; transaction history shows wagers, wins and refunds.
+    s = state(client, trio)
+    assert sum(m["wins"] for m in s["members"]) == 2
+    assert sum(m["losses"] for m in s["members"]) == 2
+    kinds = Counter()
+    for headers in trio["all"].values():
+        for tx in client.get("/api/credits/transactions", headers=headers).json()["transactions"]:
+            kinds[tx["kind"]] += 1
+    assert kinds["wager"] == 6 and kinds["winnings"] == 2 and kinds["refund"] == 2 and kinds["initial"] == 3
+    history = client.get("/api/bets", headers=trio["a"]).json()
+    assert all(item["status"] in ("won", "lost", "push", "void") for item in history)
+
+
+def test_postponed_game_refunds_everyone(client, trio, fake):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    pick(client, trio, headers, kind="moneyline", team_abbr="SAS", wager=200)
+    assert balance(client, headers) == 100
+    with db_module.SessionLocal() as db:
+        db.execute(update(DraftPick).values(game_start=utcnow() - timedelta(hours=3)))
+        db.commit()
+    fake.summary = {"header": {"competitions": [{"status": {"type": {"name": "STATUS_POSTPONED", "state": "post", "completed": False}}}]}}
+    assert settlement.settle_due(db_module.SessionLocal) == 1
+    assert balance(client, headers) == 300
+
+
+def test_unfinished_game_is_not_settled(client, trio, fake):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    pick(client, trio, headers, kind="moneyline", team_abbr="SAS")
+    with db_module.SessionLocal() as db:
+        db.execute(update(DraftPick).values(game_start=utcnow() - timedelta(hours=3)))
+        db.commit()
+    fake.summary = {"header": {"competitions": [{"status": {"type": {"name": "STATUS_IN_PROGRESS", "state": "in", "completed": False}}}]}}
+    assert settlement.settle_due(db_module.SessionLocal) == 0
+
+
+# =========================================================
+# Persistence and live updates
+# =========================================================
+
+def test_state_survives_a_server_restart(client, trio, db_url):
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    pick(client, trio, headers, kind="moneyline", team_abbr="SAS", wager=150)
+    before = state(client, trio)
+
+    db_module.get_engine().dispose()
+    db_module.init_db(db_url)          # a fresh process connecting to the same database
+    after = state(client, trio)
+    assert after["draft"]["order"] == before["draft"]["order"]
+    assert after["draft"]["picks"] == before["draft"]["picks"]
+    assert after["draft"]["deadline"] == before["draft"]["deadline"]
+    assert balance(client, headers) == 150
+
+
+def test_websocket_announces_changes(client, trio):
+    gid = trio["group"]["id"]
+    token_b = trio["b"]["Authorization"].split()[1]
+    with client.websocket_connect(f"/api/ws/groups/{gid}?token={token_b}") as socket:
+        assert socket.receive_json()["type"] in ("hello", "changed")
+        start(client, trio)
+        seen = set()
+        for _ in range(4):
+            message = socket.receive_json()
+            seen.add(message.get("reason"))
+            if "draft_started" in seen:
+                break
+        assert "draft_started" in seen
+        s = state(client, trio, "a")
+        assert next(m for m in s["members"] if m["username"] == "Caleb")["online"] is True
+
+
+def test_websocket_rejects_strangers(client, trio, outbox):
+    stranger = user(client, outbox, "Stranger")
+    token = stranger["Authorization"].split()[1]
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/api/ws/groups/{trio['group']['id']}?token={token}") as socket:
+            socket.receive_json()
+
+
+def test_simultaneous_submissions_make_one_pick_and_one_charge(client, trio):
+    """Double-click or two tabs: only one pick lands for the turn, charged once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    start(client, trio)
+    headers, _ = current_headers(client, trio)
+    bodies = [
+        dict(kind="moneyline", team_abbr="SAS", wager=100),
+        dict(kind="prop", player_id="wemby", market="player_points", side="over", wager=100),
+        dict(kind="prop", player_id="fox", market="player_assists", side="under", wager=100),
+        dict(kind="moneyline", team_abbr="SAC", wager=100),
+    ]
+
+    def submit(body):
+        return TestClient(client.app).post(
+            f"/api/groups/{trio['group']['id']}/drafts/current/picks", json=body, headers=headers
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(pool.map(submit, bodies))
+
+    assert codes.count(201) == 1, codes
+    assert all(code in (201, 409) for code in codes), codes
+    assert balance(client, headers) == 200
+    picks = state(client, trio)["draft"]["picks"]
+    assert len([p for p in picks if p["n"] == 1]) == 1

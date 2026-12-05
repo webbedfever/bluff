@@ -54,6 +54,12 @@ class RegisterBody(StrictModel):
     email: EmailStr
     username: str = Field(min_length=3, max_length=20)
     password: str = Field(min_length=8, max_length=128)
+    # The page the person signed up on, so the email link opens the same site.
+    app_url: str | None = Field(default=None, max_length=300)
+
+
+class ResendBody(StrictModel):
+    app_url: str | None = Field(default=None, max_length=300)
 
 
 class LoginBody(StrictModel):
@@ -251,7 +257,7 @@ def register(body: RegisterBody, request: Request, background: BackgroundTasks, 
 
     background.add_task(
         email_service.send_email,
-        email_service.verification_email(email, username, raw_verify, hours_left),
+        email_service.verification_email(email, username, raw_verify, hours_left, body.app_url),
     )
 
     return {"token": session_token, "user": user_payload(db, user)}
@@ -329,7 +335,7 @@ def verify_email(body: VerifyBody, request: Request, db: Session = Depends(get_d
 
 
 @router.post("/auth/resend-verification", status_code=202)
-def resend_verification(request: Request, background: BackgroundTasks,
+def resend_verification(request: Request, background: BackgroundTasks, body: ResendBody | None = None,
                         user: User = Depends(current_user), db: Session = Depends(get_db)):
     if user.email_verified_at is not None:
         raise HTTPException(status_code=400, detail="Your email is already verified.")
@@ -340,7 +346,8 @@ def resend_verification(request: Request, background: BackgroundTasks,
     db.commit()
     background.add_task(
         email_service.send_email,
-        email_service.verification_email(user.email, user.username, raw_token, hours_left),
+        email_service.verification_email(user.email, user.username, raw_token, hours_left,
+                                         body.app_url if body else None),
     )
     return {"sent": True}
 

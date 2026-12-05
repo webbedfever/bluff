@@ -13,7 +13,10 @@ from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from accounts import router as accounts_router
 from account_jobs import account_jobs_loop
-from db import init_db
+from db import SessionLocal, init_db
+import game_data
+import settlement
+from groups import advance_due_drafts, router as groups_router
 from espn_provider import (
     fetch_espn_games,
     fetch_espn_standings,
@@ -144,13 +147,8 @@ def fetch_player_props(force_refresh=False):
         f"{propline_base_url}/sports/basketball_nba/odds",
         headers=propline_headers,
         params={
-            "markets": (
-                "player_points,"
-                "player_rebounds,"
-                "player_assists,"
-                "player_steals,"
-                "player_blocks"
-            ),
+            # Player props plus the game moneyline (h2h), in one request.
+            "markets": ",".join(PLAYER_PROP_MARKETS + (MONEYLINE_MARKET,)),
             "bookmakers": "draftkings",
             "includeBookIds": "true"
         },
@@ -991,13 +989,9 @@ NBA_TEAM_ALIASES = {
 # A PropLine event and an ESPN game must start within this many minutes.
 EVENT_MATCH_TOLERANCE_MINUTES = 180
 
-PLAYER_PROP_MARKETS = (
-    "player_points",
-    "player_rebounds",
-    "player_assists",
-    "player_steals",
-    "player_blocks"
-)
+# The draftable markets live in game_data.PROP_MARKETS (one place to change).
+PLAYER_PROP_MARKETS = tuple(game_data.PROP_MARKETS)
+MONEYLINE_MARKET = "h2h"
 
 
 def normalize_team_key(value):
@@ -1226,11 +1220,12 @@ def build_player_props(include_diagnostics=False):
         result = results_by_game.get(espn_game_id)
 
         if result is None:
-            eligible_players, _ = get_game_eligible_players(game, now)
-
-            if not eligible_players:
-                diagnostic["skipped"] = "outside_pick_window_or_no_rotation"
+            if not game_in_pick_window(game, now):
+                diagnostic["skipped"] = "outside_pick_window"
                 continue
+
+            # A game with no eligible players yet still keeps its moneyline.
+            eligible_players, _ = get_game_eligible_players(game, now)
 
             game_players = {}
 
@@ -1260,6 +1255,7 @@ def build_player_props(include_diagnostics=False):
                 "away_team": event.get("away_team"),
                 "commence_time": event.get("commence_time"),
                 "players": game_players,
+                "moneyline": {},
                 "seen_outcomes": set()
             }
             results_by_game[espn_game_id] = result
@@ -1278,10 +1274,14 @@ def build_player_props(include_diagnostics=False):
                 continue
 
             for market in bookmaker.get("markets", []) or []:
-                if market.get("line_type") != "main":
+                market_key = market.get("key")
+
+                if market_key == MONEYLINE_MARKET:
+                    add_moneyline(result, game, bookmaker, market)
                     continue
 
-                market_key = market.get("key")
+                if market.get("line_type") != "main":
+                    continue
 
                 if market_key not in PLAYER_PROP_MARKETS:
                     continue
@@ -1339,13 +1339,40 @@ def build_player_props(include_diagnostics=False):
             "home_team": result["home_team"],
             "away_team": result["away_team"],
             "commence_time": result["commence_time"],
-            "players": list(result["players"].values())
+            "players": list(result["players"].values()),
+            # [{team_abbr, team, odds, ...}] for the game winner; empty if not offered.
+            "moneyline": list(result["moneyline"].values())
         })
 
     if include_diagnostics:
         return results, diagnostics
 
     return results
+
+
+def add_moneyline(result, game, bookmaker, market):
+    """Store DraftKings' game-winner odds for the two teams in this ESPN game."""
+
+    teams = {game.get("home_abbreviation"), game.get("visitor_abbreviation")}
+
+    for outcome in market.get("outcomes", []) or []:
+        team_abbr = resolve_team_abbr(outcome.get("name"))
+        price = outcome.get("price")
+
+        if team_abbr not in teams or isinstance(price, bool) or not isinstance(price, (int, float)):
+            continue
+
+        result["moneyline"][team_abbr] = {
+            "team_abbr": team_abbr,
+            "team": (
+                game.get("home_team") if team_abbr == game.get("home_abbreviation")
+                else game.get("visitor_team")
+            ),
+            "odds": int(price),
+            "sportsbook": bookmaker.get("title"),
+            "sportsbook_key": bookmaker.get("key"),
+            "book_outcome_id": outcome.get("book_outcome_id")
+        }
 
 
 def find_matching_lineup(game):
@@ -1802,12 +1829,70 @@ async def refresh_pregame_depth_charts_loop():
 
 
 # =========================================================
+# Groups: draft clock and bet settlement
+# =========================================================
+
+DRAFT_CLOCK_SECONDS = 1
+SETTLEMENT_SECONDS = 120
+
+
+def fetch_final_summary(game_id):
+    """A fresh ESPN summary for settling bets (one free ESPN request)."""
+
+    try:
+        response = requests.get(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary",
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+            params={"event": game_id},
+            timeout=10
+        )
+        response.raise_for_status()
+        return response.json()
+    except (requests.exceptions.RequestException, ValueError) as error:
+        print(f"Bluff: could not load the final box score for game {game_id}: {error}")
+        return None
+
+
+async def draft_clock_loop():
+    """Every second: expire turns whose 60 seconds ran out and close drafts at tipoff."""
+
+    while True:
+        try:
+            await asyncio.to_thread(advance_due_drafts, SessionLocal)
+        except Exception as error:
+            print(f"Unexpected draft clock error: {error}")
+
+        await asyncio.sleep(DRAFT_CLOCK_SECONDS)
+
+
+async def settlement_loop():
+    """Every two minutes: settle bets on games that have gone final."""
+
+    from realtime import hub
+
+    while True:
+        try:
+            await asyncio.to_thread(settlement.settle_due, SessionLocal, hub.notify)
+        except Exception as error:
+            print(f"Unexpected settlement error: {error}")
+
+        await asyncio.sleep(SETTLEMENT_SECONDS)
+
+
+# =========================================================
 # FastAPI Lifespan
 # =========================================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    game_data.configure(
+        games=lambda: list(games_cache),
+        props=build_player_props,
+        summary=fetch_final_summary
+    )
     account_jobs_task = asyncio.create_task(account_jobs_loop())
+    draft_clock_task = asyncio.create_task(draft_clock_loop())
+    settlement_task = asyncio.create_task(settlement_loop())
     games_task = asyncio.create_task(refresh_games_loop())
     standings_task = asyncio.create_task(refresh_standings_loop())
     players_task = asyncio.create_task(refresh_players_loop())
@@ -1826,6 +1911,8 @@ async def lifespan(app: FastAPI):
 
     for task in (
         account_jobs_task,
+        draft_clock_task,
+        settlement_task,
         games_task,
         standings_task,
         players_task,
@@ -2465,3 +2552,8 @@ def get_player_stats(player_id: str):
             status_code=502,
             detail="Failed to retrieve player stats from PropLine."
         )
+
+
+# Registered last so /api/groups/eligible-players (above) keeps matching
+# before the groups router's /api/groups/{group_id}.
+app.include_router(groups_router)

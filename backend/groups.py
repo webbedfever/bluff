@@ -1,0 +1,993 @@
+"""
+Groups, live drafts and bets.
+
+Everything that decides the outcome lives here, on the server:
+membership, the leader's permissions, the random draft order, whose
+turn it is, the 60-second pick clock, which outcomes are still open,
+wager limits and balances. The browser only displays this state.
+"""
+
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+import credits
+import game_data
+from accounts import iso, notify, verified_user
+from db import SessionLocal, get_db
+from models import (
+    MAX_GROUP_MEMBERS,
+    AuthSession,
+    Draft,
+    DraftPick,
+    Group,
+    GroupEvent,
+    GroupMember,
+    User,
+    utcnow,
+)
+from rate_limit import enforce
+from realtime import hub
+from security import hash_token
+
+PICK_SECONDS = 60
+MAX_ROUNDS = 5
+MAX_GROUPS_PER_USER = 10
+PICK_WINDOW_OPENS = timedelta(hours=4)
+PICK_WINDOW_CLOSES = timedelta(minutes=3)
+CODE_ALPHABET = "0123456789ABCDEF"
+
+router = APIRouter(prefix="/api")
+_random = secrets.SystemRandom()
+
+
+# =========================================================
+# Request bodies
+# =========================================================
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CreateGroupBody(StrictModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+class JoinGroupBody(StrictModel):
+    code: str = Field(min_length=8, max_length=12)
+
+
+class StartDraftBody(StrictModel):
+    espn_game_id: str = Field(min_length=1, max_length=20)
+    rounds: int = Field(ge=1, le=MAX_ROUNDS)
+
+
+class PickBody(StrictModel):
+    kind: str = Field(pattern="^(prop|moneyline)$")
+    wager: int
+    player_id: str | None = Field(default=None, max_length=64)
+    market: str | None = Field(default=None, max_length=30)
+    side: str | None = Field(default=None, max_length=10)
+    team_abbr: str | None = Field(default=None, max_length=5)
+    # What the player saw. If the line or odds moved, the pick is refused
+    # so nobody bets at a price they didn't agree to.
+    expected_line: float | None = None
+    expected_odds: int | None = None
+
+
+# =========================================================
+# Helpers
+# =========================================================
+
+def new_group_code():
+    """XXXX-XXXX with uppercase hexadecimal characters, from a secure source."""
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+    return f"{raw[:4]}-{raw[4:]}"
+
+
+def normalize_code(code):
+    cleaned = "".join(ch for ch in code.upper() if ch in CODE_ALPHABET)
+    if len(cleaned) != 8:
+        return None
+    return f"{cleaned[:4]}-{cleaned[4:]}"
+
+
+def parse_start(value):
+    """ESPN's "2026-12-05T00:30Z" to a naive UTC datetime."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def window_close(draft_or_start):
+    start = draft_or_start.game_start if isinstance(draft_or_start, Draft) else draft_or_start
+    return start + PICK_WINDOW_CLOSES
+
+
+def event(db, group_id, kind, text, user_id=None):
+    db.add(GroupEvent(group_id=group_id, kind=kind, text=text[:300], user_id=user_id))
+
+
+def member_ids(db, group_id):
+    return db.scalars(
+        select(GroupMember.user_id).where(GroupMember.group_id == group_id).order_by(GroupMember.joined_at, GroupMember.id)
+    ).all()
+
+
+def require_member(db, group_id, user):
+    group = db.get(Group, group_id)
+    if group is None or not db.scalar(
+        select(GroupMember.id).where(GroupMember.group_id == group_id, GroupMember.user_id == user.id)
+    ):
+        raise HTTPException(status_code=404, detail="Group not found, or you're not a member.")
+    return group
+
+
+def usernames(db, ids):
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return dict(db.execute(select(User.id, User.username).where(User.id.in_(ids))).all())
+
+
+def draft_order(draft):
+    return json.loads(draft.order_json)
+
+
+def total_picks(draft):
+    return draft.rounds * len(draft_order(draft))
+
+
+def picker_for(draft, pick_number):
+    """Snake order: forward in odd rounds, reversed in even rounds."""
+    order = draft_order(draft)
+    size = len(order)
+    index = (pick_number - 1) % size
+    round_number = (pick_number - 1) // size + 1
+    return order[index] if round_number % 2 == 1 else order[size - 1 - index]
+
+
+def outcome_key(kind, player_id=None, market=None, side=None, team_abbr=None):
+    if kind == "moneyline":
+        return f"ml:{team_abbr}"
+    return f"prop:{player_id}:{market}:{side}"
+
+
+# =========================================================
+# Draft engine
+# =========================================================
+
+class TurnTaken(Exception):
+    pass
+
+
+def finish_draft(db, draft, reason):
+    now = utcnow()
+    result = db.execute(
+        update(Draft)
+        .where(Draft.id == draft.id, Draft.status == "active")
+        .values(status="completed", ended_reason=reason, ended_at=now, turn_deadline=None)
+    )
+    if result.rowcount != 1:
+        return False
+    db.execute(
+        update(Group)
+        .where(Group.id == draft.group_id, Group.active_draft_id == draft.id)
+        .values(active_draft_id=None)
+    )
+    text = {
+        "finished": "The draft is complete. Bets settle after the final buzzer.",
+        "game_started": "Tipoff: the draft closed with the picks made so far.",
+        "ended_by_leader": "The leader ended the draft.",
+        "everyone_left": "The draft ended because everyone left the group.",
+    }.get(reason, "The draft ended.")
+    event(db, draft.group_id, "draft_ended", text)
+    return True
+
+
+def take_turn(db, draft, pick_number, row):
+    """
+    Record the action for one turn and move the clock to the next turn.
+    The unique (draft, pick_number) constraint plus the conditional UPDATE
+    guarantee one action per turn, even with simultaneous requests.
+    """
+
+    db.add(row)
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        raise TurnTaken() from error
+
+    now = utcnow()
+    result = db.execute(
+        update(Draft)
+        .where(Draft.id == draft.id, Draft.status == "active", Draft.current_pick == pick_number)
+        .values(current_pick=pick_number + 1, turn_deadline=now + timedelta(seconds=PICK_SECONDS))
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise TurnTaken()
+
+    db.refresh(draft)
+    if draft.current_pick > total_picks(draft):
+        finish_draft(db, draft, "finished")
+
+
+def skip_row(draft, pick_number, user_id, reason):
+    return DraftPick(
+        draft_id=draft.id, group_id=draft.group_id, user_id=user_id,
+        pick_number=pick_number, kind="skip", espn_game_id=draft.espn_game_id,
+        status="skipped", skip_reason=reason, wager=0, game_start=draft.game_start,
+    )
+
+
+def advance(db, draft, now=None):
+    """
+    Bring a draft up to date: expire turns whose 60 seconds ran out, skip
+    members who left, and close the draft at tipoff. Commits if anything
+    changed. Returns True when the draft changed.
+    """
+
+    changed = False
+    for _ in range(60):  # never loops forever
+        db.refresh(draft)
+        if draft.status != "active":
+            break
+        now = utcnow()
+
+        if draft.current_pick > total_picks(draft):
+            changed |= finish_draft(db, draft, "finished")
+            break
+        if now > window_close(draft):
+            changed |= finish_draft(db, draft, "game_started")
+            break
+
+        number = draft.current_pick
+        picker = picker_for(draft, number)
+        still_member = db.scalar(
+            select(GroupMember.id).where(GroupMember.group_id == draft.group_id, GroupMember.user_id == picker)
+        )
+
+        if not still_member:
+            reason = "left"
+        elif draft.turn_deadline is not None and draft.turn_deadline <= now:
+            reason = "expired"
+        else:
+            break
+
+        try:
+            take_turn(db, draft, number, skip_row(draft, number, picker, reason))
+            if reason == "expired":
+                name = usernames(db, [picker]).get(picker, "A member")
+                event(db, draft.group_id, "pick_expired", f"{name}'s time ran out on pick {number}. Turn skipped.", picker)
+            db.commit()
+            changed = True
+        except TurnTaken:
+            db.rollback()
+            changed = True   # someone else moved the draft forward; re-read it
+    if not changed:
+        db.rollback()
+    return changed
+
+
+def advance_due_drafts(session_factory=SessionLocal):
+    """Called every second by main.py: resolves expired turns and tipoffs."""
+
+    now = utcnow()
+    touched = []
+    with session_factory() as db:
+        drafts = db.scalars(
+            select(Draft).where(
+                Draft.status == "active",
+                (Draft.turn_deadline <= now) | (Draft.game_start <= now - PICK_WINDOW_CLOSES),
+            )
+        ).all()
+        for draft in drafts:
+            try:
+                if advance(db, draft):
+                    touched.append(draft.group_id)
+            except Exception as error:  # noqa: BLE001  try again next second
+                db.rollback()
+                print(f"Bluff: draft clock error for draft {draft.id}: {error}")
+    for group_id in touched:
+        hub.notify(group_id, "turn")
+    return touched
+
+
+# =========================================================
+# Live odds lookups (server-side; the browser's copy is never trusted)
+# =========================================================
+
+def _props_entry(espn_game_id):
+    try:
+        return game_data.props_for_game(espn_game_id)
+    except Exception as error:  # noqa: BLE001  PropLine or network trouble
+        print(f"Bluff: could not load lines for game {espn_game_id}: {error}")
+        raise HTTPException(status_code=503, detail="Couldn't load DraftKings lines right now. Try again in a moment.")
+
+
+def _valid_odds(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if float(value) != int(value):
+        return None
+    value = int(value)
+    return value if abs(value) >= 100 else None
+
+
+def market_outcome(player, market, side):
+    """The DraftKings outcome for one side, matching what the Groups screen shows."""
+
+    outcomes = [
+        o for o in (player.get("props") or {}).get(market) or []
+        if isinstance(o, dict) and o.get("sportsbook_key") == "draftkings"
+        and isinstance(o.get("line"), (int, float)) and not isinstance(o.get("line"), bool)
+    ]
+    overs = [o for o in outcomes if str(o.get("side", "")).lower() == "over"]
+    unders = [o for o in outcomes if str(o.get("side", "")).lower() == "under"]
+    over = overs[0] if overs else None
+    if side == "over":
+        return over
+    if over:
+        same = [o for o in unders if o.get("line") == over.get("line")]
+        if same:
+            return same[0]
+    return unders[0] if unders else None
+
+
+def line_text(value):
+    text = f"{float(value):.2f}".rstrip("0").rstrip(".")
+    return text
+
+
+def has_any_line(entry):
+    if not entry:
+        return False
+    if any(_valid_odds(m.get("odds")) for m in entry.get("moneyline") or []):
+        return True
+    for player in entry.get("players") or []:
+        for market in game_data.PROP_MARKETS:
+            for side in ("over", "under"):
+                outcome = market_outcome(player, market, side)
+                if outcome and _valid_odds(outcome.get("odds")):
+                    return True
+    return False
+
+
+def resolve_pick(draft, body):
+    """Validate the requested outcome against current DraftKings data."""
+
+    entry = _props_entry(draft.espn_game_id)
+    if not entry:
+        raise HTTPException(status_code=409, detail="DraftKings lines for this game aren't available right now.")
+
+    if body.kind == "moneyline":
+        team = str(body.team_abbr or "").upper()
+        if team not in (draft.home_abbr, draft.away_abbr):
+            raise HTTPException(status_code=422, detail="Pick one of the two teams in this game.")
+        option = next((m for m in entry.get("moneyline") or [] if m.get("team_abbr") == team), None)
+        odds = _valid_odds(option.get("odds")) if option else None
+        if odds is None:
+            raise HTTPException(status_code=409, detail="There's no DraftKings moneyline for that team right now.")
+        if body.expected_odds is not None and body.expected_odds != odds:
+            raise HTTPException(status_code=409, detail={
+                "message": f"The odds moved to {odds:+d}. Review and confirm again.",
+                "code": "odds_changed", "odds": odds,
+            })
+        name = draft.home_name if team == draft.home_abbr else draft.away_name
+        return {
+            "kind": "moneyline", "team_abbr": team, "player_name": name,
+            "odds": odds, "line": None, "market": "moneyline", "side": None,
+            "player_id": None, "espn_athlete_id": None,
+            "outcome_key": outcome_key("moneyline", team_abbr=team),
+        }
+
+    market = body.market
+    side = str(body.side or "").lower()
+    if market not in game_data.PROP_MARKETS:
+        raise HTTPException(status_code=422, detail="That stat isn't available to draft.")
+    if side not in ("over", "under"):
+        raise HTTPException(status_code=422, detail="Choose Over or Under.")
+
+    player = next(
+        (p for p in entry.get("players") or [] if str(p.get("player_id")) == str(body.player_id)), None
+    )
+    if player is None:
+        raise HTTPException(status_code=409, detail="That player isn't eligible for this game right now.")
+
+    outcome = market_outcome(player, market, side)
+    odds = _valid_odds(outcome.get("odds")) if outcome else None
+    if odds is None:
+        raise HTTPException(status_code=409, detail="There's no DraftKings line for that pick right now.")
+
+    line = float(outcome["line"])
+    moved = (
+        (body.expected_line is not None and abs(body.expected_line - line) > 1e-9)
+        or (body.expected_odds is not None and body.expected_odds != odds)
+    )
+    if moved:
+        raise HTTPException(status_code=409, detail={
+            "message": f"The line moved to {side.title()} {line_text(line)} at {odds:+d}. Review and confirm again.",
+            "code": "odds_changed", "line": line, "odds": odds,
+        })
+
+    return {
+        "kind": "prop", "player_id": str(player["player_id"]), "player_name": player.get("player_name"),
+        "espn_athlete_id": str(player.get("espn_athlete_id") or "") or None,
+        "team_abbr": player.get("team_abbr"), "market": market, "side": side,
+        "line": line_text(line), "odds": odds,
+        "outcome_key": outcome_key("prop", player_id=player["player_id"], market=market, side=side),
+    }
+
+
+# =========================================================
+# State sent to the browser
+# =========================================================
+
+def pick_payload(pick, names):
+    return {
+        "n": pick.pick_number,
+        "user_id": pick.user_id,
+        "username": names.get(pick.user_id, "Former member"),
+        "kind": pick.kind,
+        "player_id": pick.player_id,
+        "player_name": pick.player_name,
+        "espn_athlete_id": pick.espn_athlete_id,
+        "team_abbr": pick.team_abbr,
+        "market": pick.market,
+        "side": pick.side,
+        "line": pick.line,
+        "odds": pick.odds,
+        "wager": pick.wager,
+        "status": pick.status,
+        "skip_reason": pick.skip_reason,
+        "payout": pick.payout,
+        "actual": pick.actual_value,
+        "outcome_key": pick.outcome_key,
+        "created_at": iso(pick.created_at),
+    }
+
+
+def leaderboard(db, group_id, ids):
+    rows = db.execute(
+        select(DraftPick.user_id, DraftPick.status, func.count(), func.sum(DraftPick.wager), func.sum(DraftPick.payout))
+        .where(DraftPick.group_id == group_id, DraftPick.kind.in_(("prop", "moneyline")))
+        .group_by(DraftPick.user_id, DraftPick.status)
+    ).all()
+    stats = {uid: {"wins": 0, "losses": 0, "pushes": 0, "net": 0, "pending": 0, "at_risk": 0} for uid in ids}
+    for user_id, status, count, wager_sum, payout_sum in rows:
+        if user_id not in stats:
+            continue
+        entry = stats[user_id]
+        wager_sum = int(wager_sum or 0)
+        payout_sum = int(payout_sum or 0)
+        if status == "pending":
+            entry["pending"] += count
+            entry["at_risk"] += wager_sum
+            continue
+        if status == "won":
+            entry["wins"] += count
+        elif status == "lost":
+            entry["losses"] += count
+        else:
+            entry["pushes"] += count
+        entry["net"] += payout_sum - wager_sum
+    return stats
+
+
+def draft_payload(db, draft, viewer_id):
+    order = draft_order(draft)
+    picks = db.scalars(select(DraftPick).where(DraftPick.draft_id == draft.id).order_by(DraftPick.pick_number)).all()
+    claimed = db.execute(
+        select(DraftPick.outcome_key, DraftPick.user_id).where(
+            DraftPick.group_id == draft.group_id,
+            DraftPick.espn_game_id == draft.espn_game_id,
+            DraftPick.outcome_key.is_not(None),
+        )
+    ).all()
+    names = usernames(db, set(order) | {p.user_id for p in picks} | {c[1] for c in claimed})
+    total = total_picks(draft)
+    active = draft.status == "active"
+    current_user = picker_for(draft, draft.current_pick) if active and draft.current_pick <= total else None
+    return {
+        "id": draft.id,
+        "status": draft.status,
+        "ended_reason": draft.ended_reason,
+        "game": {
+            "espn_game_id": draft.espn_game_id,
+            "home_abbr": draft.home_abbr, "away_abbr": draft.away_abbr,
+            "home_name": draft.home_name, "away_name": draft.away_name,
+            "start": iso(draft.game_start),
+            "picks_close": iso(window_close(draft)),
+        },
+        "rounds": draft.rounds,
+        "order": [{"user_id": uid, "username": names.get(uid, "Former member")} for uid in order],
+        "total_picks": total,
+        "current_pick": draft.current_pick if active else None,
+        "current_user_id": current_user,
+        "your_turn": bool(current_user and current_user == viewer_id),
+        "deadline": iso(draft.turn_deadline) if active else None,
+        "pick_seconds": PICK_SECONDS,
+        "picks": [pick_payload(p, names) for p in picks],
+        "claimed": [{"outcome_key": key, "user_id": uid, "username": names.get(uid, "Former member")} for key, uid in claimed],
+        "started_at": iso(draft.created_at),
+    }
+
+
+def group_state(db, group, viewer):
+    members = db.execute(
+        select(GroupMember.user_id, GroupMember.joined_at, User.username)
+        .join(User, User.id == GroupMember.user_id)
+        .where(GroupMember.group_id == group.id)
+        .order_by(GroupMember.joined_at, GroupMember.id)
+    ).all()
+    ids = [m[0] for m in members]
+    online = hub.online_users(group.id) | {viewer.id}
+    board = leaderboard(db, group.id, ids)
+
+    draft = None
+    if group.active_draft_id:
+        draft = db.get(Draft, group.active_draft_id)
+    if draft is None:
+        draft = db.scalar(select(Draft).where(Draft.group_id == group.id).order_by(Draft.id.desc()).limit(1))
+
+    events = db.scalars(
+        select(GroupEvent).where(GroupEvent.group_id == group.id).order_by(GroupEvent.id.desc()).limit(30)
+    ).all()
+
+    return {
+        "id": group.id,
+        "name": group.name,
+        "code": group.code,
+        "owner_id": group.owner_id,
+        "created_at": iso(group.created_at),
+        "max_members": MAX_GROUP_MEMBERS,
+        "you": {"id": viewer.id, "username": viewer.username, "balance": viewer.balance,
+                "is_owner": group.owner_id == viewer.id},
+        "members": [
+            {
+                "user_id": uid, "username": username, "joined_at": iso(joined),
+                "role": "Owner" if uid == group.owner_id else "Member",
+                "online": uid in online, **board.get(uid, {}),
+            }
+            for uid, joined, username in members
+        ],
+        "draft": draft_payload(db, draft, viewer.id) if draft else None,
+        "activity": [
+            {"id": e.id, "kind": e.kind, "text": e.text, "user_id": e.user_id, "at": iso(e.created_at)}
+            for e in events
+        ],
+        "limits": {"min_bet": credits.MIN_BET, "max_bet": credits.MAX_BET,
+                   "pick_seconds": PICK_SECONDS, "max_rounds": MAX_ROUNDS},
+        "markets": list(game_data.PROP_MARKETS),
+        "server_time": iso(utcnow()),
+        "version": hub.version(group.id),
+    }
+
+
+def load_state(db, group_id, user):
+    group = require_member(db, group_id, user)
+    if group.active_draft_id:
+        draft = db.get(Draft, group.active_draft_id)
+        if draft and advance(db, draft):
+            hub.notify(group_id, "turn")
+        db.refresh(group)
+    db.refresh(user)
+    hub.touch(group_id, user.id)
+    return group_state(db, group, user)
+
+
+# =========================================================
+# Group routes
+# =========================================================
+
+@router.get("/groups")
+def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    groups = db.scalars(
+        select(Group).join(GroupMember, GroupMember.group_id == Group.id)
+        .where(GroupMember.user_id == user.id).order_by(GroupMember.joined_at.desc())
+    ).all()
+    result = []
+    for group in groups:
+        rows = db.execute(
+            select(User.id, User.username).join(GroupMember, GroupMember.user_id == User.id)
+            .where(GroupMember.group_id == group.id).order_by(GroupMember.joined_at, GroupMember.id)
+        ).all()
+        draft = db.get(Draft, group.active_draft_id) if group.active_draft_id else None
+        live = None
+        if draft and draft.status == "active" and draft.current_pick <= total_picks(draft):
+            picker = picker_for(draft, draft.current_pick)
+            live = {
+                "game": f"{draft.away_abbr} @ {draft.home_abbr}",
+                "current_username": dict(rows).get(picker, "A member"),
+                "your_turn": picker == user.id,
+            }
+        result.append({
+            "id": group.id, "name": group.name, "code": group.code,
+            "is_owner": group.owner_id == user.id,
+            "members": [{"user_id": uid, "username": name} for uid, name in rows],
+            "member_count": len(rows), "max_members": MAX_GROUP_MEMBERS,
+            "draft": live,
+        })
+    return result
+
+
+@router.post("/groups", status_code=201)
+def create_group(body: CreateGroupBody, request: Request, user: User = Depends(verified_user),
+                 db: Session = Depends(get_db)):
+    enforce(request, "group-create", limit=10, window_seconds=3600, extra=user.id)
+    name = " ".join(body.name.split())
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Group names are 2–40 characters.")
+
+    count = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.user_id == user.id))
+    if count >= MAX_GROUPS_PER_USER:
+        raise HTTPException(status_code=409, detail=f"You can be in up to {MAX_GROUPS_PER_USER} groups.")
+
+    for _ in range(12):
+        group = Group(name=name, code=new_group_code(), owner_id=user.id)
+        db.add(group)
+        try:
+            db.flush()
+            break
+        except IntegrityError:   # code already used (about 1 in 4 billion)
+            db.rollback()
+    else:
+        raise HTTPException(status_code=503, detail="Couldn't create a group code. Try again.")
+
+    db.add(GroupMember(group_id=group.id, user_id=user.id))
+    event(db, group.id, "created", f"{user.username} created the group", user.id)
+    db.commit()
+    return {"id": group.id, "name": group.name, "code": group.code}
+
+
+@router.post("/groups/join")
+def join_group(body: JoinGroupBody, request: Request, user: User = Depends(verified_user),
+               db: Session = Depends(get_db)):
+    enforce(request, "group-join", limit=20, window_seconds=600)
+    code = normalize_code(body.code)
+    group = db.scalar(select(Group).where(Group.code == code)) if code else None
+    if group is None:
+        raise HTTPException(status_code=404, detail="No group has that code. Check it and try again.")
+
+    if db.scalar(select(GroupMember.id).where(GroupMember.group_id == group.id, GroupMember.user_id == user.id)):
+        return {"id": group.id, "name": group.name, "code": group.code, "already_member": True}
+
+    count = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.user_id == user.id))
+    if count >= MAX_GROUPS_PER_USER:
+        raise HTTPException(status_code=409, detail=f"You can be in up to {MAX_GROUPS_PER_USER} groups.")
+
+    size = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group.id))
+    if size >= MAX_GROUP_MEMBERS:
+        raise HTTPException(status_code=409, detail=f"This group is full ({MAX_GROUP_MEMBERS} members).")
+
+    db.add(GroupMember(group_id=group.id, user_id=user.id))
+    if group.owner_id is None:
+        group.owner_id = user.id
+    event(db, group.id, "joined", f"{user.username} joined the group", user.id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return {"id": group.id, "name": group.name, "code": group.code, "already_member": True}
+
+    # Two people joining at once could both pass the size check: undo the extra one.
+    size = db.scalar(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group.id))
+    if size > MAX_GROUP_MEMBERS:
+        db.execute(delete(GroupMember).where(GroupMember.group_id == group.id, GroupMember.user_id == user.id))
+        db.commit()
+        raise HTTPException(status_code=409, detail=f"This group is full ({MAX_GROUP_MEMBERS} members).")
+
+    hub.notify(group.id, "members")
+    return {"id": group.id, "name": group.name, "code": group.code, "already_member": False}
+
+
+@router.get("/groups/{group_id}")
+def get_group(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    return load_state(db, group_id, user)
+
+
+@router.post("/groups/{group_id}/leave", status_code=204)
+def leave_group(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    db.execute(delete(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == user.id))
+    remaining = member_ids(db, group_id)
+
+    if group.owner_id == user.id:
+        group.owner_id = remaining[0] if remaining else None
+        if remaining:
+            new_owner = usernames(db, [remaining[0]]).get(remaining[0], "A member")
+            event(db, group_id, "owner", f"{new_owner} is now the group leader", remaining[0])
+
+    event(db, group_id, "left", f"{user.username} left the group", user.id)
+    db.commit()
+
+    if group.active_draft_id:
+        draft = db.get(Draft, group.active_draft_id)
+        if draft:
+            if not remaining:
+                finish_draft(db, draft, "everyone_left")
+                db.commit()
+            else:
+                advance(db, draft)
+
+    hub.drop_user(group_id, user.id)
+    hub.notify(group_id, "members")
+    return Response(status_code=204)
+
+
+# =========================================================
+# Draft routes
+# =========================================================
+
+@router.post("/groups/{group_id}/drafts", status_code=201)
+def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verified_user),
+                db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    if group.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the group leader can begin a draft.")
+    if group.active_draft_id:
+        raise HTTPException(status_code=409, detail="A draft is already running in this group.")
+
+    game = game_data.find_game(body.espn_game_id)
+    if game is None:
+        raise HTTPException(status_code=404, detail="That game isn't on the current schedule.")
+    start = parse_start(game.get("scheduled_start"))
+    now = utcnow()
+    if (
+        start is None or game.get("postponed")
+        or str(game.get("status_state")) == "final"
+        or not (start - PICK_WINDOW_OPENS <= now <= start + PICK_WINDOW_CLOSES)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Drafts can start from 4 hours before tipoff until tipoff, while DraftKings lines are up.",
+        )
+
+    if not has_any_line(_props_entry(body.espn_game_id)):
+        raise HTTPException(status_code=409, detail="DraftKings lines for this game aren't posted yet. Try again soon.")
+
+    order = list(member_ids(db, group_id))
+    _random.shuffle(order)   # every order equally likely, decided on the server
+
+    draft = Draft(
+        group_id=group_id, espn_game_id=str(game["id"]),
+        home_abbr=game.get("home_abbreviation") or "", away_abbr=game.get("visitor_abbreviation") or "",
+        home_name=game.get("home_team") or "", away_name=game.get("visitor_team") or "",
+        game_start=start, rounds=body.rounds, order_json=json.dumps(order),
+        current_pick=1, turn_deadline=now + timedelta(seconds=PICK_SECONDS),
+        status="active", started_by=user.id,
+    )
+    db.add(draft)
+    db.flush()
+
+    claimed = db.execute(
+        update(Group).where(Group.id == group_id, Group.active_draft_id.is_(None)).values(active_draft_id=draft.id)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A draft is already running in this group.")
+
+    names = usernames(db, order)
+    event(
+        db, group_id, "draft_started",
+        f"{user.username} began a {body.rounds}-round draft for {draft.away_abbr} @ {draft.home_abbr}. "
+        f"Order: {' → '.join(names.get(uid, '?') for uid in order)}",
+        user.id,
+    )
+    for uid in order:
+        if uid != user.id:
+            notify(db, uid, "draft_started", f"Draft started in {group.name}",
+                   f"{draft.away_abbr} @ {draft.home_abbr} · {body.rounds} round{'s' if body.rounds != 1 else ''}. "
+                   f"Each pick has {PICK_SECONDS} seconds.")
+    db.commit()
+    hub.notify(group_id, "draft_started")
+    return load_state(db, group_id, user)
+
+
+def _current_draft(db, group, user):
+    if not group.active_draft_id:
+        raise HTTPException(status_code=409, detail="There's no draft running right now.")
+    draft = db.get(Draft, group.active_draft_id)
+    if draft is None:
+        raise HTTPException(status_code=409, detail="There's no draft running right now.")
+    if advance(db, draft):
+        hub.notify(group.id, "turn")
+    db.refresh(draft)
+    if draft.status != "active":
+        raise HTTPException(status_code=409, detail="The draft has ended.")
+    return draft
+
+
+def _require_turn(draft, user):
+    number = draft.current_pick
+    if picker_for(draft, number) != user.id:
+        raise HTTPException(status_code=409, detail="It's not your turn.")
+    return number
+
+
+@router.post("/groups/{group_id}/drafts/current/picks", status_code=201)
+def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    draft = _current_draft(db, group, user)
+    number = _require_turn(draft, user)
+
+    if not credits.MIN_BET <= body.wager <= credits.MAX_BET:
+        raise HTTPException(status_code=422, detail=f"Wagers are {credits.MIN_BET:,}–{credits.MAX_BET:,} credits.")
+    db.refresh(user)
+    if body.wager > user.balance:
+        raise HTTPException(status_code=400, detail=f"You only have {user.balance:,} credits.")
+
+    chosen = resolve_pick(draft, body)
+
+    taken = db.scalar(select(DraftPick.user_id).where(
+        DraftPick.group_id == group_id, DraftPick.espn_game_id == draft.espn_game_id,
+        DraftPick.outcome_key == chosen["outcome_key"],
+    ))
+    if taken:
+        name = usernames(db, [taken]).get(taken, "Another member")
+        raise HTTPException(status_code=409, detail=f"{name} already has that pick. Choose another outcome.")
+
+    row = DraftPick(
+        draft_id=draft.id, group_id=group_id, user_id=user.id, pick_number=number,
+        kind=chosen["kind"], espn_game_id=draft.espn_game_id, outcome_key=chosen["outcome_key"],
+        player_id=chosen["player_id"], player_name=chosen["player_name"],
+        espn_athlete_id=chosen["espn_athlete_id"], team_abbr=chosen["team_abbr"],
+        market=chosen["market"], side=chosen["side"], line=chosen["line"], odds=chosen["odds"],
+        wager=body.wager, status="pending", game_start=draft.game_start,
+    )
+
+    db.add(row)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        holder = db.scalar(select(DraftPick.user_id).where(
+            DraftPick.group_id == group_id, DraftPick.espn_game_id == draft.espn_game_id,
+            DraftPick.outcome_key == chosen["outcome_key"],
+        ))
+        if holder:
+            name = usernames(db, [holder]).get(holder, "Another member")
+            raise HTTPException(status_code=409, detail=f"{name} just took that pick. Choose another outcome.")
+        raise HTTPException(status_code=409, detail="This turn was already used.")
+
+    label = (
+        f"{chosen['team_abbr']} to win" if chosen["kind"] == "moneyline"
+        else f"{chosen['player_name']} {chosen['side'].title()} {chosen['line']} {game_data.MARKET_LABELS[chosen['market']]}"
+    )
+    try:
+        credits.apply_credit(db, user.id, -body.wager, "wager", f"Wager: {label}", f"wager:{row.id}", reference=str(row.id))
+    except credits.InsufficientCredits:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="You don't have enough credits for that wager.")
+
+    now = utcnow()
+    moved = db.execute(
+        update(Draft)
+        .where(Draft.id == draft.id, Draft.status == "active", Draft.current_pick == number)
+        .values(current_pick=number + 1, turn_deadline=now + timedelta(seconds=PICK_SECONDS))
+    )
+    if moved.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Your turn ended before the pick went through.")
+
+    event(db, group_id, "pick", f"{user.username} drafted {label} ({chosen['odds']:+d}) for {body.wager:,} credits", user.id)
+    db.refresh(draft)
+    if draft.current_pick > total_picks(draft):
+        finish_draft(db, draft, "finished")
+    db.commit()
+    hub.notify(group_id, "pick")
+    return load_state(db, group_id, user)
+
+
+@router.post("/groups/{group_id}/drafts/current/skip")
+def skip_turn(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    draft = _current_draft(db, group, user)
+    number = _require_turn(draft, user)
+    try:
+        take_turn(db, draft, number, skip_row(draft, number, user.id, "passed"))
+    except TurnTaken:
+        raise HTTPException(status_code=409, detail="Your turn already ended.")
+    event(db, group_id, "pick_skipped", f"{user.username} passed on pick {number}", user.id)
+    db.commit()
+    hub.notify(group_id, "turn")
+    return load_state(db, group_id, user)
+
+
+@router.post("/groups/{group_id}/drafts/current/end")
+def end_draft(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    if group.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the group leader can end the draft.")
+    draft = _current_draft(db, group, user)
+    finish_draft(db, draft, "ended_by_leader")
+    db.commit()
+    hub.notify(group_id, "draft_ended")
+    return load_state(db, group_id, user)
+
+
+# =========================================================
+# Bet history
+# =========================================================
+
+@router.get("/bets")
+def my_bets(limit: int = 50, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    limit = max(1, min(limit, 200))
+    rows = db.execute(
+        select(DraftPick, Group.name)
+        .join(Group, Group.id == DraftPick.group_id)
+        .where(DraftPick.user_id == user.id, DraftPick.kind.in_(("prop", "moneyline")))
+        .order_by(DraftPick.id.desc()).limit(limit)
+    ).all()
+    drafts = {d.id: d for d in db.scalars(select(Draft).where(Draft.id.in_({p.draft_id for p, _ in rows}))).all()} if rows else {}
+    result = []
+    for pick, group_name in rows:
+        draft = drafts.get(pick.draft_id)
+        item = pick_payload(pick, {user.id: user.username})
+        item.update({
+            "group_name": group_name,
+            "game": f"{draft.away_abbr} @ {draft.home_abbr}" if draft else "",
+            "game_start": iso(pick.game_start),
+        })
+        result.append(item)
+    return result
+
+
+# =========================================================
+# Live updates
+# =========================================================
+
+def _socket_user(token, group_id):
+    if not token:
+        return None
+    with SessionLocal() as db:
+        session = db.get(AuthSession, hash_token(token))
+        if session is None or session.expires_at <= utcnow():
+            return None
+        user = db.get(User, session.user_id)
+        if user is None or user.email_verified_at is None:
+            return None
+        member = db.scalar(select(GroupMember.id).where(
+            and_(GroupMember.group_id == group_id, GroupMember.user_id == user.id)
+        ))
+        return user.id if member else None
+
+
+@router.websocket("/ws/groups/{group_id}")
+async def group_socket(websocket: WebSocket, group_id: str):
+    user_id = _socket_user(websocket.query_params.get("token"), group_id)
+    if not user_id:
+        await websocket.close(code=4401)
+        return
+
+    await websocket.accept()
+    hub.attach(group_id, user_id, websocket)
+    hub.notify(group_id, "presence")
+    try:
+        await websocket.send_text(json.dumps({"type": "hello", "version": hub.version(group_id)}))
+        while True:
+            message = await websocket.receive_text()
+            hub.touch(group_id, user_id)
+            if message == "ping":
+                await websocket.send_text('{"type":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        hub.detach(group_id, websocket)
+        hub.notify(group_id, "presence")
