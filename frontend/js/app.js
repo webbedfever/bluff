@@ -218,6 +218,9 @@
   });
 
   /* ---------- Filter chips ---------- */
+  // Today in the NBA: All games / Live / Upcoming / Final.
+  let gameFilter = "all";
+
   document.querySelectorAll(".chips").forEach((group) => {
     group.addEventListener("click", (event) => {
       const chip = event.target.closest(".chip");
@@ -230,8 +233,28 @@
         item.classList.toggle("is-active", active);
         item.setAttribute("aria-pressed", String(active));
       });
+
+      if (chip.dataset.filter) {
+        gameFilter = chip.dataset.filter;
+        renderGames(selectedDateOffset);
+      }
     });
   });
+
+  // Uses each game's status from the backend (ESPN): scheduled → in_progress → final.
+  function matchesGameFilter(game) {
+    if (gameFilter === "live") return game.status_state === "in_progress";
+    if (gameFilter === "upcoming") return game.status_state === "scheduled" && !game.postponed;
+    if (gameFilter === "final") return game.status_state === "final";
+    return true;
+  }
+
+  const EMPTY_MESSAGES = {
+    all: ["No games scheduled", "Live scores, tip-off times, and final results will appear here once games are scheduled."],
+    live: ["No live games right now", "Games show up here as soon as they tip off."],
+    upcoming: ["No upcoming games", "Every game on this day has already tipped off."],
+    final: ["No final scores yet", "Finished games and results show up here."]
+  };
 
   /* ---------- Team logos ---------- */
   const TEAM_LOGOS = {
@@ -636,16 +659,38 @@ async function loadPlayerStats(player) {
       String(selectedDate.getDate()).padStart(2, "0")
     ].join("-");
 
-    const filteredGames = gamesData.filter((game) => {
+    const dayGames = gamesData.filter((game) => {
       return game.date === dateString;
     });
+
+    const filteredGames = dayGames.filter(matchesGameFilter);
 
     if (rail.dataset.date !== dateString) {
       rail.innerHTML = "";
       rail.dataset.date = dateString;
     }
 
+    // Remove cards that no longer match the selected filter (or day).
+    const visibleIds = new Set(filteredGames.map((game) => String(game.id)));
+    rail.querySelectorAll("[data-game-id]").forEach((card) => {
+      if (!visibleIds.has(card.dataset.gameId)) card.remove();
+    });
+
     emptyState.hidden = filteredGames.length > 0;
+
+    // With no cards the row collapses; this lets the message sit in normal flow
+    // instead of floating over the filter chips.
+    const board = rail.closest(".board");
+    if (board) board.classList.toggle("is-empty", filteredGames.length === 0);
+
+    if (!emptyState.hidden) {
+      // An empty filter on a day that has games gets a filter-specific message.
+      const [title, copy] = EMPTY_MESSAGES[dayGames.length ? gameFilter : "all"] || EMPTY_MESSAGES.all;
+      const titleEl = emptyState.querySelector(".board__empty-title");
+      const copyEl = emptyState.querySelector(".board__empty-copy");
+      if (titleEl) titleEl.textContent = title;
+      if (copyEl) copyEl.textContent = copy;
+    }
 
     filteredGames.forEach((game) => {
       let node = rail.querySelector(
@@ -817,6 +862,16 @@ async function loadPlayerStats(player) {
         rail.appendChild(node);
       }
     });
+
+    // Keep cards in schedule order when a filter brings some back.
+    const current = [...rail.querySelectorAll("[data-game-id]")].map((card) => card.dataset.gameId);
+    const wanted = filteredGames.map((game) => String(game.id));
+    if (current.join(",") !== wanted.join(",")) {
+      wanted.forEach((id) => {
+        const card = rail.querySelector(`[data-game-id="${id}"]`);
+        if (card) rail.appendChild(card);
+      });
+    }
   }
 
   /* ---------- Initial Data Loading ---------- */

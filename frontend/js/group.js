@@ -9,7 +9,7 @@
    which outcomes are taken, wagers, balances and results. This file shows
    that state and sends the player's choices; it never decides them.
 
-   Live data: /api/games (schedule), /api/player-props (DraftKings lines),
+   Live data: /api/games (schedule), /api/player-props (betting lines),
    /api/groups/... (group state), and a WebSocket that says "reload".
    ========================================================= */
 (function () {
@@ -99,7 +99,10 @@
       menuOpen: false,
       teamByGame: {},
       statByPlayer: {},
-      setup: { gameId: "", rounds: 2 },
+      setup: { rounds: 2 },
+      chosenGame: null,       // game card the leader selected in the Draft tab
+      windows: {},            // last pick-window state seen per game (to unlock lines live)
+      openedAt: {},           // when this page saw each game's window open
       offset: 0,
       lastLoad: 0,
       loading: null,
@@ -175,8 +178,15 @@
     return avatarFor(id, nameOf(id), size);
   }
 
-  function medal(place, large = false) {
-    const tone = ["gold", "silver", "bronze"][place - 1];
+  // The server decides who gets a medal (gold 1st; silver 2nd with 3+ members;
+  // bronze 3rd with 4+). This only draws it.
+  function rankBadge(m, large = false) {
+    if (m && m.medal) return medal(m.place, large, m.medal);
+    return `<span class="g-place${large ? " g-place--lg" : ""}" aria-label="${ordinal(m.place)} place">${m.place}</span>`;
+  }
+
+  function medal(place, large = false, toneOverride = null) {
+    const tone = toneOverride || ["gold", "silver", "bronze"][place - 1];
     return `<svg class="g-medal g-medal--${tone}${large ? " g-medal--lg" : ""}" viewBox="0 0 32 40" role="img" aria-label="${cap(tone)} medal, ${ordinal(place)} place">
       <path class="rib" d="M5 0h8l6 15h-8z"/><path class="rib" d="M27 0h-8l-6 15h8z"/>
       <circle class="disc" cx="16" cy="27" r="12"/><circle class="ring" cx="16" cy="27" r="8.6"/>
@@ -388,6 +398,31 @@
     return playerPropsRequest;
   }
 
+  /* Each team's expected players before lines open (no odds, never selectable). */
+  const previewByGameId = new Map();
+  const PREVIEW_REFRESH_MS = 10 * 60 * 1000;
+
+  function previewFor(gameId) {
+    const key = String(gameId);
+    const entry = previewByGameId.get(key);
+    if (!entry || (!entry.loading && Date.now() - entry.at > PREVIEW_REFRESH_MS)) fetchPreview(key);
+    return entry && entry.data ? entry.data : null;
+  }
+
+  async function fetchPreview(gameId) {
+    const current = previewByGameId.get(gameId) || {};
+    if (current.loading) return;
+    previewByGameId.set(gameId, { ...current, loading: true, at: current.at || 0 });
+    try {
+      const response = await fetch(`${API_BASE}/api/games/${encodeURIComponent(gameId)}/eligible-players`, { cache: "no-store" });
+      const result = response.ok ? await response.json() : null;
+      previewByGameId.set(gameId, { data: result, at: Date.now(), loading: false });
+    } catch (error) {
+      previewByGameId.set(gameId, { data: current.data || null, at: Date.now(), loading: false });
+    }
+    if (mounted) render();
+  }
+
   function propsGame(gameId) {
     return propsByGameId.get(String(gameId)) || null;
   }
@@ -406,7 +441,7 @@
     return gamePlayers(gameId).find((p) => playerKey(p) === key) || null;
   }
 
-  // The DraftKings Over and Under for one market, or null when the market has no line.
+  // The sportsbook's Over and Under for one market, or null when the market has no line.
   function marketOutcomes(player, market) {
     const list = player && player.props && Array.isArray(player.props[market]) ? player.props[market] : [];
     const dk = list.filter((o) => o && o.sportsbook_key === "draftkings" && isNum(o.line));
@@ -449,6 +484,21 @@
   const isOwner = () => Boolean(state && state.data && state.data.you.is_owner);
   const isDraftGame = (gameId) => draftActive() && String(draft().game.espn_game_id) === String(gameId);
   const limits = () => (state && state.data ? state.data.limits : { min_bet: 50, max_bet: 10000, pick_seconds: 60, max_rounds: 5 });
+  const schedule = () => (state && state.data ? state.data.schedule : null);
+  const isScheduled = (gameId) => Boolean(schedule() && String(schedule().espn_game_id) === String(gameId));
+  const nickname = (name, fallback) => {
+    const n = String(name || "").trim();
+    if (n.endsWith("Trail Blazers")) return "Trail Blazers";
+    return n ? n.split(" ").pop() : fallback;
+  };
+
+  // Window for the scheduled game, from the server's times and the synced clock.
+  function scheduleWindow(s) {
+    const now = serverNow();
+    if (now < Date.parse(s.picks_open)) return "upcoming";
+    if (now <= Date.parse(s.picks_close)) return "open";
+    return "closed";
+  }
 
   function secondsLeft() {
     const d = draft();
@@ -574,6 +624,19 @@
     }
     if (d && prev && prev.id === d.id && prev.status === "active" && d.status !== "active") {
       toast(d.ended_reason === "game_started" ? "Tipoff: the draft is closed." : "The draft is complete.");
+    }
+
+    // A running draft replaces any game card the leader had selected.
+    if (next.draft && next.draft.status === "active") state.chosenGame = null;
+
+    // Members online when the leader schedules a game see it right away
+    // (everyone also gets an in-app notification from the server).
+    const sNew = next.schedule;
+    const sOld = before && before.schedule;
+    if (before && sNew && (!sOld || sOld.espn_game_id !== sNew.espn_game_id) && sNew.scheduled_by !== next.you.id) {
+      const text = `Your group has scheduled a draft for ${nickname(sNew.home_name, sNew.home_abbr)} vs. ${nickname(sNew.away_name, sNew.away_abbr)}.`;
+      toast(text);
+      announce(text);
     }
 
     // A selection made for a turn that has passed is cleared.
@@ -974,19 +1037,59 @@
      9. VIEWS — groups list (#groups)
      ======================================================= */
   async function loadList() {
-    if (!auth() || !auth().signedIn || !auth().verified) { renderList(); return; }
+    if (!auth() || !auth().signedIn || !auth().verified) { renderList(); renderHomeGroup(); return; }
     if (listState.loading) return;
     listState.loading = true;
     try {
       listState.items = await auth().api("/api/groups");
       listState.loaded = true;
+      listState.loadedAt = Date.now();
       listState.error = "";
     } catch (error) {
       listState.error = error.message;
     } finally {
       listState.loading = false;
       renderList();
+      renderHomeGroup();
     }
+  }
+
+  /* Home page "Your group": the most recently active group, with medals. */
+  function renderHomeGroup() {
+    const root = document.getElementById("homeGroup");
+    if (!root) return;
+    const a = auth();
+    const empty = (copy) => `
+      <p class="empty__copy">${copy}</p>
+      <div class="btn-row">
+        <a class="btn btn--primary" href="#groups"><svg class="icon"><use href="#i-plus"/></svg>Create a group</a>
+        <a class="btn btn--ghost" href="#groups"><svg class="icon"><use href="#i-link"/></svg>Join with code</a>
+      </div>`;
+
+    if (!a || !a.signedIn || !a.verified || (listState.loaded && !listState.items.length)) {
+      root.innerHTML = empty("Start a private group of up to five. Draft game winners and player stat lines, bet your Credits, and climb your group's board.");
+      return;
+    }
+    if (!listState.loaded) {
+      root.innerHTML = `<p class="empty__copy">${listState.error ? esc(listState.error) : "Loading your group..."}</p>`;
+      return;
+    }
+
+    const g = listState.items[0];
+    const rows = g.standings.map((m) => `
+      <li><span class="g-rank">${rankBadge(m)}</span>${avatarFor(m.user_id, m.username)}
+        <span class="g-name">${esc(m.username)}<small>${m.wins}–${m.losses}${m.pending ? ` · ${m.pending} pending` : ""}</small></span>
+        <b class="g-mono ${m.net >= 0 ? "gain" : "loss"}">${m.net >= 0 ? "+" : "−"}${Math.abs(m.net).toLocaleString()}</b></li>`).join("");
+    const live = g.draft
+      ? `<span class="g-pill${g.draft.your_turn ? "" : " g-pill--calm"}"><i></i>${g.draft.your_turn ? "Your turn" : `Draft live · ${esc(g.draft.current_username)} is up`}</span>`
+      : "";
+    root.innerHTML = `
+      <a class="home-group__name" href="#groups/${encodeURIComponent(g.id)}">
+        <b>${esc(g.name)}</b><span>${g.member_count} member${g.member_count === 1 ? "" : "s"}</span>${icon("chevron")}
+      </a>
+      ${live}
+      <ol class="g-lbmini home-group__board" aria-label="${esc(g.name)} standings">${rows}</ol>
+      ${listState.items.length > 1 ? `<a class="text-link" href="#groups">All your groups (${listState.items.length})</a>` : `<a class="text-link" href="#groups/${encodeURIComponent(g.id)}">Open group</a>`}`;
   }
 
   function renderList() {
@@ -1075,7 +1178,7 @@
      ======================================================= */
   function statusInfo() {
     if (draftActive()) return draft().your_turn ? { active: true, label: "Your turn" } : { active: true, label: "Draft active" };
-    return { active: false, label: draft() ? "Draft complete" : "No draft yet" };
+    return { active: false, label: schedule() ? "Draft scheduled" : draft() ? "Draft complete" : "No draft yet" };
   }
 
   function headerHTML() {
@@ -1104,9 +1207,6 @@
           <div class="g-head__meta">
             <span class="g-stack">${g.members.map((m) => avatarFor(m.user_id, m.username, "g-av--sm")).join("")}</span>
             <span><b>${g.members.length}</b> member${g.members.length === 1 ? "" : "s"}</span>
-            <span>Created <b>${esc(fmtMonth(g.created_at))}</b></span>
-            <span>Leader <b>${esc(g.owner_id ? nameOf(g.owner_id) : "—")}</b></span>
-            <span>Code <b class="g-mono">${esc(g.code)}</b></span>
           </div>
         </div>
         <div class="g-head__right">
@@ -1150,46 +1250,56 @@
     return draft().your_turn ? "You're up" : "On the clock";
   }
 
-  /* ---------- Begin Draft (leader) ---------- */
-  function draftableGames() {
-    return allGames
-      .filter((g) => isUpcomingGame(g) || pickWindowState(g) === "open")
-      .sort((a, b) => Date.parse(a.scheduledStart) - Date.parse(b.scheduledStart))
-      .slice(0, 12)
-      .map((g) => {
-        const win = pickWindowState(g);
-        let reason = "";
-        if (win === "upcoming") reason = `opens ${formatMoment(pickWindow(g).opens)}`;
-        else if (win === "closed") reason = "picks closed";
-        else if (!playerPropsLoaded) reason = "loading lines";
-        else if (!gameHasAnyLine(g.id)) reason = "lines not posted yet";
-        return { game: g, ok: !reason, reason };
-      });
-  }
-
-  function setupHTML() {
-    const g = data();
-    if (!isOwner()) {
-      return `<p class="g-muted" style="margin-top:var(--s-3)">Waiting for <b style="color:var(--text)">${esc(g.owner_id ? nameOf(g.owner_id) : "the leader")}</b> to choose a game and begin the draft.</p>`;
-    }
-    const games = draftableGames();
-    const ready = games.filter((x) => x.ok);
-    if (!ready.some((x) => x.game.id === state.setup.gameId)) state.setup.gameId = ready.length ? ready[0].game.id : "";
-    const options = games.length
-      ? games.map((x) => `<option value="${esc(x.game.id)}" ${x.ok ? "" : "disabled"} ${x.game.id === state.setup.gameId ? "selected" : ""}>${esc(x.game.away)} @ ${esc(x.game.home)} · ${esc(formatGameTime(x.game))}${x.ok ? "" : ` (${esc(x.reason)})`}</option>`).join("")
-      : `<option value="">No upcoming games</option>`;
+  /* ---------- Scheduled game + Begin Draft (leader) ---------- */
+  function beginFormHTML() {
     const lim = limits();
     const rounds = Array.from({ length: lim.max_rounds }, (_, i) => i + 1)
       .map((r) => `<button class="segmented__btn" type="button" role="radio" aria-checked="${state.setup.rounds === r}" aria-selected="${state.setup.rounds === r}" data-action="rounds" data-rounds="${r}" data-key="rounds-${r}">${r}</button>`).join("");
-    const picks = state.setup.rounds * g.members.length;
-    const opens = nextWindowOpening();
+    const picks = state.setup.rounds * data().members.length;
     return `
       <form class="g-setup" data-form="begin">
-        <label class="field"><span>Game</span><select name="game" data-key="setup-game" ${games.length ? "" : "disabled"}>${options}</select></label>
         <div class="field"><span>Rounds</span><div class="segmented" role="radiogroup" aria-label="Rounds">${rounds}</div></div>
-        <button class="btn btn--accent" type="submit" data-key="begin" ${state.setup.gameId && !state.busy ? "" : "disabled"}>${icon("play")}Begin Draft</button>
+        <button class="btn btn--accent" type="submit" data-key="begin" ${state.busy ? "disabled" : ""}>${icon("play")}Begin Draft</button>
       </form>
-      <p class="g-muted g-small">${picks} picks · ${lim.pick_seconds}s each · order randomized by the server${ready.length ? "" : opens ? ` · Next pick window opens ${esc(formatMoment(opens))}` : ""}. Drafts open 4 hours before tipoff, once DraftKings lines are posted.</p>`;
+      <p class="g-muted g-small">${picks} picks · ${lim.pick_seconds}s each · order drawn at random by the server</p>`;
+  }
+
+  function scheduledGameHTML(s) {
+    const team = (abbr, name) => `<span class="g-sched__team"><img src="${logo(abbr)}" alt="">${esc(abbr)}<small>${esc(nickname(name, abbr))}</small></span>`;
+    const game = findGame(s.espn_game_id);
+    const when = game ? formatGameTime(game) : formatMoment(Date.parse(s.start));
+    return `<div class="g-sched">${team(s.away_abbr, s.away_name)}<span class="g-sched__at">@</span>${team(s.home_abbr, s.home_name)}<span class="g-sched__when">${esc(when)}</span></div>`;
+  }
+
+  // What the group sees when no draft is running: the scheduled game and what happens next.
+  function scheduleStatusHTML(inDraftTab) {
+    const g = data();
+    const s = schedule();
+    const leader = esc(g.owner_id ? nameOf(g.owner_id) : "the leader");
+    const lead = (html) => `<p class="g-muted g-sched__lead">${html}</p>`;
+
+    if (!s) {
+      if (!isOwner()) return lead(`Waiting for <b>${leader}</b> to schedule the next draft.`);
+      return inDraftTab
+        ? lead("Select a game below, then choose <b>Schedule Draft</b>. Everyone in the group is notified.")
+        : `${lead("Pick the game for the next draft. Everyone in the group is notified.")}
+           <div class="btn-row"><button class="btn btn--accent" type="button" data-action="tab" data-tab="draft">${icon("cal")}Choose a game</button></div>`;
+    }
+
+    const win = scheduleWindow(s);
+    const lines = win === "open" && gameHasAnyLine(s.espn_game_id);
+    const change = isOwner() && !inDraftTab ? ` <button class="g-linkbtn" type="button" data-action="tab" data-tab="draft">Change game</button>` : "";
+    let next;
+    if (win === "upcoming") {
+      next = lead(`Picks open <b>${esc(formatMoment(Date.parse(s.picks_open)))}</b>, four hours before tipoff.${isOwner() ? " You can begin the draft then." : ""}${change}`);
+    } else if (win === "open" && lines) {
+      next = isOwner() ? `${lead(`Lines are open. Choose the rounds and begin.${change}`)}${beginFormHTML()}` : lead(`Lines are open. Waiting for <b>${leader}</b> to begin the draft.`);
+    } else if (win === "open") {
+      next = lead(`${playerPropsLoaded ? "Lines for this game aren't posted yet." : "Checking for lines..."} ${isOwner() ? "Begin Draft unlocks as soon as they are." : ""}${change}`);
+    } else {
+      next = lead(isOwner() ? `This game has started. Choose another game for the next draft.${change}` : `This game has started. Waiting for <b>${leader}</b> to choose another game.`);
+    }
+    return `${scheduledGameHTML(s)}${next}`;
   }
 
   /* ---------- Overview ---------- */
@@ -1205,10 +1315,10 @@
       const last = d ? `<p class="g-muted" style="margin-top:var(--s-2)">Last draft: ${esc(d.game.away_abbr)} @ ${esc(d.game.home_abbr)} · ${d.picks.filter((p) => p.kind !== "skip").length} bets · ${d.ended_reason === "game_started" ? "closed at tipoff" : "complete"}. Bets settle after the final buzzer.</p>` : "";
       return `
         <section class="g-status is-waiting">
-          <div class="g-status__row"><span class="g-pill g-pill--idle"><i></i>${d ? "Draft complete" : "No draft yet"}</span><span class="g-eyebrow">Snake draft · ${limits().pick_seconds}s per pick</span></div>
-          <h2 class="g-status__big">${isOwner() ? "Begin a draft" : "Next draft"}</h2>
+          <div class="g-status__row"><span class="g-pill g-pill--idle"><i></i>${schedule() ? "Draft scheduled" : d ? "Draft complete" : "No draft yet"}</span><span class="g-eyebrow">Snake draft · ${limits().pick_seconds}s per pick</span></div>
+          <h2 class="g-status__big">Next draft</h2>
+          ${scheduleStatusHTML(state.view === "tab" && state.tab === "draft")}
           ${last}
-          ${setupHTML()}
         </section>`;
     }
 
@@ -1235,6 +1345,7 @@
 
   function gameTag(game) {
     if (isDraftGame(game.id)) return { cls: "g-tag--open", text: "Drafting now" };
+    if (isScheduled(game.id)) return { cls: "g-tag--open", text: "Draft scheduled" };
     const windowState = pickWindowState(game);
     if (windowState === "upcoming") return { cls: "", text: `Lines open ${formatMoment(pickWindow(game).opens)}` };
     if (windowState === "closed") return { cls: "g-tag--closed", text: isLiveGame(game) ? "Live · picks closed" : "Picks closed" };
@@ -1243,48 +1354,83 @@
     return { cls: "", text: "Lines pending" };
   }
 
-  function gameCardHTML(gm) {
+  function gameCardHTML(gm, selectable = false) {
     const team = (abbr, name) => `<div class="g-game__team"><img src="${logo(abbr)}" alt="">${esc(abbr)}<span>${esc(String(name).replace(/^(Los Angeles|LA) /, ""))}</span></div>`;
     const live = isLiveGame(gm);
     const score = live ? `<span class="g-game__score">${gm.awayScore} – ${gm.homeScore}</span>` : "";
     const tag = gameTag(gm);
+    const lines = `href="${groupHash(`game/${encodeURIComponent(gm.id)}`)}"`;
+
+    // Leader, Draft tab, no draft running: the card selects the game for the next draft.
+    if (selectable && pickWindowState(gm) !== "closed") {
+      const chosen = state.chosenGame === gm.id;
+      const scheduled = isScheduled(gm.id);
+      const cta = chosen ? `<div class="g-game__cta">
+          ${scheduled
+            ? `<span class="g-game__done">${icon("check")}Scheduled for the next draft</span>`
+            : `<button class="btn btn--accent" type="button" data-action="schedule" data-game="${esc(gm.id)}" data-key="schedule" ${state.busy ? "disabled" : ""}>${icon("cal")}${schedule() ? "Schedule this game instead" : "Schedule Draft"}</button>`}
+          <a class="g-linkbtn" ${lines}>View lines</a>
+        </div>` : "";
+      return `<div class="g-game is-selectable${chosen ? " is-chosen" : ""}${scheduled ? " is-drafting" : ""}" role="button" tabindex="0" aria-pressed="${chosen}" data-action="choose-game" data-game="${esc(gm.id)}" data-key="game-${esc(gm.id)}" aria-label="${esc(gm.awayName)} at ${esc(gm.homeName)}, ${esc(formatGameTime(gm))}. ${scheduled ? "Scheduled for the next draft." : "Select to schedule the draft."}">
+        <div class="g-game__teams">${team(gm.away, gm.awayName)}${team(gm.home, gm.homeName)}</div>
+        <div class="g-game__side"><span class="g-game__time">${esc(formatGameTime(gm))}</span>${score}<span class="g-tag ${tag.cls}">${esc(tag.text)}</span></div>
+        ${cta}
+      </div>`;
+    }
+
     return `<a class="g-game${isDraftGame(gm.id) ? " is-drafting" : ""}" href="${groupHash(`game/${encodeURIComponent(gm.id)}`)}" aria-label="${esc(gm.awayName)} at ${esc(gm.homeName)}, ${esc(formatGameTime(gm))}. ${esc(tag.text)}. Open lines.">
       <div class="g-game__teams">${team(gm.away, gm.awayName)}${team(gm.home, gm.homeName)}</div>
       <div class="g-game__side"><span class="g-game__time">${esc(formatGameTime(gm))}</span>${score}<span class="g-tag ${tag.cls}">${esc(tag.text)}</span></div>
     </a>`;
   }
 
-  function gamesGridHTML(games) {
+  function gamesGridHTML(games, selectable = false) {
     const list = games || getDisplayGames();
-    if (list.length) return `<div class="g-games">${list.map(gameCardHTML).join("")}</div>`;
+    if (list.length) return `<div class="g-games">${list.map((gm) => gameCardHTML(gm, selectable)).join("")}</div>`;
     if (gamesLoading && !gamesLoaded) return `<div class="g-empty">Loading NBA schedule...</div>`;
     if (gamesError && !gamesLoaded) return `<div class="g-empty">Unable to load the NBA schedule. We'll try again shortly.</div>`;
     return `<div class="g-empty">No upcoming games are currently available.</div>`;
   }
 
   function ranked() {
-    return data().members.slice().sort((a, b) => b.net - a.net || b.wins - a.wins || a.username.localeCompare(b.username));
+    return data().members.slice().sort((a, b) => a.place - b.place);
   }
 
   function overviewHTML() {
     const displayGames = getDisplayGames();
     const scheduleDate = displayGames.length ? formatScheduleDate(displayGames[0]) : gamesLoaded ? "Schedule updated" : "Loading schedule";
-    const board = ranked().map((m, i) => `<li><span class="g-rank">${i < 3 ? medal(i + 1) : i + 1}</span>${avatarFor(m.user_id, m.username)}<span class="g-name">${esc(m.username)}<small>${m.wins}–${m.losses}${m.pending ? ` · ${m.pending} pending` : ""}</small></span><b class="g-mono">${fmtNet(m.net)}</b></li>`).join("");
+    const board = ranked().map((m) => `<li><span class="g-rank">${rankBadge(m)}</span>${avatarFor(m.user_id, m.username)}<span class="g-name">${esc(m.username)}<small>${m.wins}–${m.losses}${m.pending ? ` · ${m.pending} pending` : ""}</small></span><b class="g-mono">${fmtNet(m.net)}</b></li>`).join("");
     return `
       <div class="g-ov">
         <div class="g-col">
           ${statusHTML()}
           <section>
             <header class="block__head"><h2 class="block__title">Upcoming NBA games</h2><span class="g-muted g-small">${esc(scheduleDate)}</span></header>
-            <p class="g-muted g-small g-games__hint">Pick a game to see each team's eight eligible players, their DraftKings lines and the moneyline.</p>
+            <p class="g-muted g-small g-games__hint">Pick a game to see each team's eight eligible players, their lines and the moneyline.</p>
             ${gamesGridHTML()}
           </section>
         </div>
         <div class="g-col">
           <section class="g-panel"><div class="g-panel__head"><h2 class="g-panel__title">Leaderboard</h2><button class="g-linkbtn" type="button" data-action="tab" data-tab="leaderboard">Full board</button></div><ol class="g-lbmini">${board}</ol></section>
           <section class="g-panel"><div class="g-panel__head"><h2 class="g-panel__title">Recent activity</h2></div>${feedHTML(10)}</section>
+          ${groupInfoHTML()}
         </div>
       </div>`;
+  }
+
+  function groupInfoHTML() {
+    const g = data();
+    const leader = g.owner_id ? nameOf(g.owner_id) : "—";
+    return `<section class="g-panel" aria-labelledby="g-info-title">
+      <div class="g-panel__head"><h2 class="g-panel__title" id="g-info-title">Group info</h2></div>
+      <dl class="g-info">
+        <div class="g-info__item"><dt>Group name</dt><dd>${esc(g.name)}</dd></div>
+        <div class="g-info__item"><dt>Created</dt><dd>${esc(fmtMonth(g.created_at))}</dd></div>
+        <div class="g-info__item"><dt>Leader</dt><dd>${g.owner_id ? avatar(g.owner_id, "g-av--sm") : ""}${esc(leader)}</dd></div>
+        <div class="g-info__item g-info__item--code"><dt>Code</dt><dd><b class="g-mono">${esc(g.code)}</b>
+          <button class="g-copybtn" type="button" data-action="copy-code" data-key="info-copy" aria-label="Copy group code ${esc(g.code)}" title="Copy code">${icon("copy")}</button></dd></div>
+      </dl>
+    </section>`;
   }
 
   function feedHTML(limit) {
@@ -1299,14 +1445,7 @@
   /* ---------- Draft ---------- */
   function draftClockHTML() {
     const d = draft();
-    if (!draftActive()) {
-      return `
-        <section class="g-clock is-done">
-          <div class="g-clock__meta"><span class="g-eyebrow">Snake draft${d ? ` · ${esc(d.game.away_abbr)} @ ${esc(d.game.home_abbr)}` : ""}</span><div class="g-rp">${d ? `${d.picks.length} of ${d.total_picks} picks` : "No draft yet"}</div><p>${d ? "Bets settle after the final buzzer." : "The leader picks a game and begins the draft."}</p></div>
-          <div class="g-clock__who"><span class="g-otc"><i></i>${d ? "Draft complete" : "Not started"}</span><div class="g-clock__name"><b>${d ? "Picks locked" : "Waiting"}</b></div></div>
-          <div class="g-clock__right">${isOwner() ? `<button class="btn btn--accent" type="button" data-action="tab" data-tab="overview">${icon("play")}Begin a draft</button>` : ""}</div>
-        </section>`;
-    }
+    if (!draftActive()) return statusHTML();
     const n = d.current_pick;
     const who = d.current_user_id;
     const next = upcomingPickers(3);
@@ -1396,7 +1535,7 @@
         : `<b>${esc(sel.player_name)} · <em>${sel.side.toUpperCase()} ${esc(sel.line)} ${marketInfo(sel.market).label}</em> · ${fmtOdds(sel.odds)}</b>`;
       const pic = sel.kind === "moneyline" ? `<img class="g-slip__logo" src="${logo(sel.team_abbr)}" alt="">` : headshot(sel, true);
       return `<div class="g-slip g-slip--bet" role="region" aria-label="Pick slip">${pic}
-        <div class="g-slip__txt">${label}<p>${sel.kind === "moneyline" ? "Moneyline" : esc(sel.team_abbr || "")} · Pick ${d.current_pick} · DraftKings odds</p>${wagerHTML(sel)}</div>
+        <div class="g-slip__txt">${label}<p>${sel.kind === "moneyline" ? "Moneyline" : esc(sel.team_abbr || "")} · Pick ${d.current_pick} · Listed odds</p>${wagerHTML(sel)}</div>
         <div class="g-slip__btns"><button class="btn btn--ghost" type="button" data-action="cancel" data-key="cancel">Cancel</button><button class="btn btn--accent" type="button" data-action="confirm" data-key="confirm" ${canPick() && !wagerProblem(currentWager()) ? "" : "disabled"}>${icon("check")}${state.busy ? "Placing..." : "Confirm pick"}</button></div></div>`;
     }
     if (context === "game" && state.gameId !== d.game.espn_game_id) return `<div class="g-slip g-slip--hint">You're up, but this draft is for ${gameRef}. Open it to make your pick.</div>`;
@@ -1437,9 +1576,12 @@
       ${boardHTML()}
       <div class="g-draft">
         <div>
-          <div class="g-sectionhead"><div><h2 class="block__title">Make a pick</h2><p class="g-muted g-small">DraftKings lines · Wager ${fmtCredits(lim.min_bet)}–${fmtCredits(lim.max_bet)} credits per pick · Each outcome can be claimed by one member</p></div></div>
-          ${slipHTML("draft")}
-          ${d ? gamesGridHTML(games) : gamesGridHTML()}
+          ${draftActive()
+            ? `<div class="g-sectionhead"><div><h2 class="block__title">Make a pick</h2><p class="g-muted g-small">Wager ${fmtCredits(lim.min_bet)}–${fmtCredits(lim.max_bet)} credits per pick · Each outcome can be claimed by one member</p></div></div>
+               ${slipHTML("draft")}
+               ${gamesGridHTML(games)}`
+            : `<div class="g-sectionhead"><div><h2 class="block__title">${isOwner() ? "Choose a game for the next draft" : "Upcoming NBA games"}</h2><p class="g-muted g-small">${isOwner() ? "Select a game to schedule it. Picks open four hours before tipoff." : "The leader chooses the game for the next draft."}</p></div></div>
+               ${gamesGridHTML(getDisplayGames(8), isOwner())}`}
         </div>
         <aside class="g-col g-col--tight">
           <section class="g-panel"><div class="g-panel__head g-panel__head--stack"><h2 class="g-panel__title">Draft order</h2><span class="g-snake">${icon("snake")}Snake · reverses each round</span></div><ol class="g-order">${order}</ol></section>
@@ -1494,16 +1636,34 @@
         ${claim ? `<span class="g-ml__taken">${avatarFor(claim.user_id, claim.username, "g-av--sm")}${esc(claim.username)}</span>` : `<b class="g-ml__odds">${fmtOdds(o.odds)}</b>`}
       </button>`;
     }).join("");
-    return `<section class="g-mlwrap" aria-label="Game winner"><div class="g-sectionhead"><div><h2 class="block__title">Game winner</h2><p class="g-muted g-small">DraftKings moneyline · one member per team</p></div></div><div class="g-mls">${buttons}</div></section>`;
+    return `<section class="g-mlwrap" aria-label="Game winner"><div class="g-sectionhead"><div><h2 class="block__title">Game winner</h2><p class="g-muted g-small">Moneyline · one member per team</p></div></div><div class="g-mls">${buttons}</div></section>`;
   }
 
   function teamSwitchHTML(teams, selected, gameId) {
     const buttons = teams.map((t) => {
-      const count = gamePlayers(gameId).filter((p) => p.team_abbr === t.abbr).length;
+      const preview = !propsGame(gameId) && previewFor(gameId);
+      const pool = propsGame(gameId) ? gamePlayers(gameId) : preview && preview.players ? preview.players : [];
+      const count = pool.filter((p) => p.team_abbr === t.abbr).length;
       return `<button class="g-teambtn" type="button" data-action="team" data-team="${esc(t.abbr)}" data-key="team-${esc(t.abbr)}" aria-pressed="${t.abbr === selected}">
-        <img src="${logo(t.abbr)}" alt=""><span class="g-teambtn__name">${esc(t.name)}</span><small>${count ? `${count} players` : esc(t.abbr)}</small></button>`;
+        <img src="${logo(t.abbr)}" alt=""><span class="g-teambtn__name">${esc(t.name)}</span><small>${count ? `${count} player${count === 1 ? "" : "s"}` : esc(t.abbr)}</small></button>`;
     }).join("");
     return `<div class="g-teamswitch" role="group" aria-label="Choose a team">${buttons}</div>`;
+  }
+
+  // Before lines open: the player is shown, every betting control is disabled.
+  function lockedCardHTML(player, opensText) {
+    const allowed = state && state.data && Array.isArray(state.data.markets) ? state.data.markets : MARKETS.map((m) => m.key);
+    const markets = MARKETS.filter((m) => allowed.includes(m.key));
+    const sub = [player.team_abbr, player.position, player.role ? cap(String(player.role)) : ""].filter(Boolean).map(esc).join(" · ");
+    const stats = markets.map((m) => `<button class="g-stat is-na" type="button" disabled aria-label="${m.label}, not available until lines open">${m.short}</button>`).join("");
+    const side = (s) => `<button class="g-side g-side--${s} is-locked" type="button" disabled aria-label="${s === "over" ? "Over" : "Under"}, not available until lines open"><span><i aria-hidden="true">${s === "over" ? "▲" : "▼"}</i>${s.toUpperCase()}</span><b>—</b></button>`;
+    return `<article class="g-pcard is-locked" data-player-id="${esc(playerKey(player))}" aria-label="${esc(player.player_name)}, lines not open yet">
+      <div class="g-pcard__head">${headshot(player)}
+        <div class="g-pcard__who"><span class="g-pcard__name">${esc(player.player_name || "Unknown player")}</span><span class="g-pcard__sub">${sub}</span></div>
+        <div class="g-pcard__line"><span>Lines</span><em>${esc(opensText)}</em></div></div>
+      ${markets.length ? `<div class="g-stats" role="group" aria-label="Stats (not available yet)" style="--n:${markets.length}">${stats}</div>` : ""}
+      <div class="g-sides" role="group" aria-label="Over or Under (not available yet)">${side("over")}${side("under")}</div>
+    </article>`;
   }
 
   function playerCardHTML(gameId, player) {
@@ -1536,7 +1696,7 @@
       return `<button class="g-side g-side--${s}${claim ? " is-claimed" : ""}" type="button" data-action="side" data-player="${esc(key)}" data-side="${s}" data-key="side-${esc(key)}-${s}" aria-pressed="${selSide === s}" aria-label="${esc(aria)}" ${disabled ? "disabled" : ""}><span><i aria-hidden="true">${s === "over" ? "▲" : "▼"}</i>${label.toUpperCase()}${linesDiffer && o ? ` ${esc(o.line)}` : ""}</span>${right}</button>`;
     };
 
-    const note = !anyLines ? "No DraftKings lines are available for this player right now." : !pair ? `No DraftKings ${info.label.toLowerCase()} line right now.` : "";
+    const note = !anyLines ? "No lines are available for this player right now." : !pair ? `No ${info.label.toLowerCase()} line right now.` : "";
     return `<article class="g-pcard${selSide ? " is-selected" : ""}${anyLines ? "" : " is-off"}" data-player-id="${esc(key)}">
       <div class="g-pcard__head">${headshot(player)}
         <div class="g-pcard__who"><span class="g-pcard__name">${esc(player.player_name || "Unknown player")}</span><span class="g-pcard__sub">${sub}</span></div>
@@ -1550,17 +1710,36 @@
   function playersHTML(gm, abbr, teamName) {
     const game = propsGame(gm.id);
     if (!game) {
-      if (!playerPropsLoaded) return playerPropsError ? `<div class="g-empty">Unable to load player lines right now. We'll try again shortly.</div>` : `<div class="g-empty">Loading DraftKings lines...</div>`;
+      if (!playerPropsLoaded) return playerPropsError ? `<div class="g-empty">Unable to load player lines right now. We'll try again shortly.</div>` : `<div class="g-empty">Loading lines...</div>`;
       const windowState = pickWindowState(gm);
-      if (windowState === "upcoming") return `<div class="g-empty">Lines for this game open ${esc(formatMoment(pickWindow(gm).opens))}, ${CONFIG.pickWindowOpensMinutes / 60} hours before tipoff. Each team's eight eligible players appear then.</div>`;
       if (windowState === "closed") return `<div class="g-empty">Picks for this game are closed.</div>`;
-      return `<div class="g-empty">DraftKings lines for this game aren't posted yet. Bluff checks for new lines every ${PLAYER_PROPS_REFRESH_SECONDS / 60} minutes.</div>`;
+
+      // Lines aren't open (or aren't posted yet): show the expected players, locked.
+      const opens = pickWindow(gm).opens;
+      const preview = previewFor(gm.id);
+      const players = preview && Array.isArray(preview.players) ? preview.players.filter((p) => p.team_abbr === abbr) : [];
+      let message;
+      if (windowState === "upcoming") {
+        const after = preview && preview.preview_available === false
+          ? " Each team's eligible players appear on game day."
+          : players.length ? " Until then, here are each team's expected eligible players." : "";
+        message = `Lines for this game open at <b>${esc(formatMoment(opens))}</b>, four hours before tipoff.${after}`;
+      } else {
+        message = `Lines for this game aren't posted yet. Betting unlocks here as soon as they are; no need to refresh.`;
+      }
+      const opensText = windowState === "upcoming" ? `Open ${formatMoment(opens)}` : "Not posted";
+      const grid = players.length
+        ? `<div class="g-pgrid">${players.map((p) => lockedCardHTML(p, opensText)).join("")}</div>`
+        : preview && preview.preview_available !== false && !preview.players.length
+          ? `<div class="g-empty">${esc(teamName)}'s expected players aren't available yet.</div>`
+          : "";
+      return `<div class="g-lock" role="status">${icon("clock")}<p>${message}</p></div>${grid}`;
     }
     const players = game.players.filter((p) => p.team_abbr === abbr);
     if (!players.length) return `<div class="g-empty">No eligible ${esc(teamName)} players right now.</div>`;
     const withLines = players.filter((p) => hasLines(p, gm.id)).length;
     return `
-      <p class="g-muted g-small g-pgrid__meta">${players.length} eligible players · ${withLines} with DraftKings lines${pickWindowState(gm) === "closed" ? " · Picks closed" : ""}</p>
+      <p class="g-muted g-small g-pgrid__meta">${players.length} eligible player${players.length === 1 ? "" : "s"} · ${withLines} with lines${pickWindowState(gm) === "closed" ? " · Picks closed" : ""}</p>
       <div class="g-pgrid">${players.map((p) => playerCardHTML(gm.id, p)).join("")}</div>`;
   }
 
@@ -1592,13 +1771,13 @@
     const pod = (place) => {
       const m = list[place - 1];
       if (!m) return `<div class="g-pod g-pod--${place} is-empty"></div>`;
-      return `<div class="g-pod g-pod--${place}">${medal(place, true)}${avatarFor(m.user_id, m.username, "g-av--xl")}
+      return `<div class="g-pod g-pod--${place}">${rankBadge(m, true)}${avatarFor(m.user_id, m.username, "g-av--xl")}
         <p class="g-pod__name">${esc(m.username)}</p><p class="g-pod__net">${fmtNet(m.net)} <small>CR</small></p>
         <p class="g-pod__rec">${m.wins}–${m.losses} · ${winPct(m).toFixed(1)}%</p></div>`;
     };
     const rows = list.map((m, i) => `
       <tr class="${i === 0 ? "is-first" : ""}">
-        <td class="rk">${i < 3 ? medal(i + 1) : `<span>${i + 1}</span>`}</td>
+        <td class="rk">${rankBadge(m)}</td>
         <td><span class="g-who">${avatarFor(m.user_id, m.username)}${esc(m.username)}${m.user_id === youId() ? "<small>You</small>" : ""}</span></td>
         <td class="r net">${fmtNet(m.net)}</td><td class="r">${m.wins}</td><td class="r">${m.losses}</td>
         <td class="r"><span class="g-winbar"><i style="--w:${winPct(m).toFixed(0)}%"></i>${winPct(m).toFixed(1)}%</span></td>
@@ -1612,7 +1791,7 @@
       <div class="g-lbwrap"><table class="g-lb"><caption class="visually-hidden">Group leaderboard</caption>
         <thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col" class="r">Net Credits</th><th scope="col" class="r">W</th><th scope="col" class="r">L</th><th scope="col" class="r">Win %</th><th scope="col" class="r">Pending</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <p class="g-note">Winning bets pay at the drafted DraftKings odds. A stat landing exactly on the line, or a player who doesn't play, returns the wager.</p>`;
+      <p class="g-note">Winning bets earn credits based on the listed odds. If a player doesn't play, or the game is postponed, the wager is refunded.</p>`;
   }
 
   /* ---------- Members ---------- */
@@ -1746,6 +1925,16 @@
     else toast(`Group code: ${code}`);
   }
 
+  async function scheduleGame(gameId) {
+    const gm = findGame(gameId);
+    const result = await act("/schedule", { espn_game_id: gameId }, null);
+    if (result) {
+      state.chosenGame = null;
+      toast(gm ? `Draft scheduled for ${gm.away} @ ${gm.home}. Your group was notified.` : "Draft scheduled. Your group was notified.");
+      render();
+    }
+  }
+
   async function leaveGroup() {
     if (!window.confirm(`Leave ${data().name}? Your bets stay active and still settle. You can rejoin with the code if there's room.`)) return;
     try {
@@ -1768,6 +1957,7 @@
     state.gameId = null;
     state.tab = tab;
     state.menuOpen = false;
+    state.chosenGame = null;
     history.replaceState(null, "", groupHash(tab));
     render();
     const tabs = app().querySelector(".g-tabs");
@@ -1814,6 +2004,8 @@
       render();
     }
     else if (a === "rounds") { state.setup.rounds = Number(el.dataset.rounds); render(); }
+    else if (a === "choose-game") { state.chosenGame = state.chosenGame === el.dataset.game ? null : el.dataset.game; render(); }
+    else if (a === "schedule") scheduleGame(el.dataset.game);
     else if (a === "skip") {
       if (window.confirm("Pass this pick? There's no penalty; the draft moves to the next member.")) act("/drafts/current/skip", {}, "You passed this pick.");
     }
@@ -1842,10 +2034,6 @@
     app().querySelectorAll("[data-action='wager']").forEach((chip) => chip.setAttribute("aria-pressed", String(Number(chip.dataset.amount) === state.wager)));
   });
 
-  document.addEventListener("change", (e) => {
-    if (mounted && state && e.target.dataset.key === "setup-game") { state.setup.gameId = e.target.value; }
-  });
-
   document.addEventListener("submit", (e) => {
     const form = e.target;
     if (form.dataset.form === "create" || form.dataset.form === "join") {
@@ -1853,10 +2041,7 @@
       submitListForm(form);
     } else if (form.dataset.form === "begin" && mounted && state) {
       e.preventDefault();
-      const gameId = form.querySelector("select").value;
-      if (!gameId) return;
-      state.setup.gameId = gameId;
-      act("/drafts", { espn_game_id: gameId, rounds: state.setup.rounds }, null).then((result) => {
+      act("/drafts", { rounds: state.setup.rounds }, null).then((result) => {
         if (result) setTab("draft");
       });
     } else if (e.target.closest && e.target.closest("#groupApp") && mounted) {
@@ -1868,6 +2053,10 @@
     if (!mounted || !state) return;
     if (e.key === "Escape" && state.menuOpen) { state.menuOpen = false; render(); }
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.key === "wager") { e.preventDefault(); confirmSelection(); }
+    if ((e.key === "Enter" || e.key === " ") && e.target.dataset && e.target.dataset.action === "choose-game") {
+      e.preventDefault();
+      e.target.click();
+    }
     if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && e.target.classList && e.target.classList.contains("g-tab")) {
       const current = state.view === "game" ? "overview" : state.tab;
       const i = TABS.indexOf(current) + (e.key === "ArrowRight" ? 1 : -1);
@@ -1890,6 +2079,36 @@
       setTimeout(loadGroup, 1200);
     }
   }, 100);
+
+  // Watch the open game and the scheduled game: when the 4-hour window opens,
+  // fetch the lines and redraw, so betting unlocks without a refresh.
+  function watchWindows() {
+    if (!mounted || !state || document.hidden) return;
+    const ids = new Set();
+    if (state.view === "game" && state.gameId) ids.add(String(state.gameId));
+    if (schedule()) ids.add(String(schedule().espn_game_id));
+    let redraw = false;
+    ids.forEach((id) => {
+      const gm = findGame(id);
+      if (!gm) return;
+      const now = pickWindowState(gm);
+      const before = state.windows[id];
+      state.windows[id] = now;
+      if (before && before !== now) {
+        redraw = true;
+        if (now === "open") { state.openedAt[id] = Date.now(); fetchPlayerProps(true); previewByGameId.delete(id); }
+      }
+      // Open but no lines yet: the browser and server clocks can differ by a
+      // moment, so check every 8 seconds right after opening, then every minute.
+      // (These hit Bluff's cached copy of the lines, not PropLine.)
+      const justOpened = state.openedAt[id] && Date.now() - state.openedAt[id] < 120000;
+      const retryMs = justOpened ? 8000 : 60000;
+      if (now === "open" && !propsGame(id) && !playerPropsRequest && Date.now() - playerPropsLastUpdated > retryMs) fetchPlayerProps(true);
+    });
+    if (redraw) render();
+  }
+  setInterval(watchWindows, 1000);
+  document.addEventListener("visibilitychange", watchWindows);
 
   // Polling backs up the WebSocket (and replaces it if the socket can't connect).
   setInterval(() => {
@@ -1914,6 +2133,11 @@
   /* =======================================================
      12. ROUTING (#groups, #groups/<id>[/<tab>], #groups/<id>/game/<gameId>)
      ======================================================= */
+  function isHomeRoute() {
+    const h = (location.hash || "").slice(1);
+    return h === "" || h === "home";
+  }
+
   function parseHash() {
     const parts = (location.hash || "").slice(1).split("/");
     if (parts[0] !== "groups") return null;
@@ -1934,6 +2158,9 @@
       if (route && route.list) {
         renderList();
         loadList();
+      } else if (isHomeRoute()) {
+        renderHomeGroup();
+        if (!listState.loaded || !listState.loadedAt || Date.now() - listState.loadedAt > 15000) loadList();
       }
       return;
     }
@@ -1963,6 +2190,7 @@
   window.addEventListener("hashchange", onRoute);
   window.addEventListener("bluff:auth", () => {
     listState.loaded = false;
+    listState.loadedAt = 0;
     if (!(auth() && auth().signedIn)) { live.close(); if (state) state.data = null; }
     onRoute();
   });

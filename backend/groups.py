@@ -29,6 +29,8 @@ from models import (
     Group,
     GroupEvent,
     GroupMember,
+    GroupSchedule,
+    Notification,
     User,
     utcnow,
 )
@@ -64,8 +66,13 @@ class JoinGroupBody(StrictModel):
 
 
 class StartDraftBody(StrictModel):
-    espn_game_id: str = Field(min_length=1, max_length=20)
+    # Optional: defaults to the game the leader scheduled.
+    espn_game_id: str | None = Field(default=None, min_length=1, max_length=20)
     rounds: int = Field(ge=1, le=MAX_ROUNDS)
+
+
+class ScheduleBody(StrictModel):
+    espn_game_id: str = Field(min_length=1, max_length=20)
 
 
 class PickBody(StrictModel):
@@ -157,6 +164,69 @@ def picker_for(draft, pick_number):
     index = (pick_number - 1) % size
     round_number = (pick_number - 1) // size + 1
     return order[index] if round_number % 2 == 1 else order[size - 1 - index]
+
+
+TWO_WORD_NICKNAMES = ("Trail Blazers",)
+
+
+def nickname(team_name, fallback=""):
+    """'San Antonio Spurs' → 'Spurs', 'Portland Trail Blazers' → 'Trail Blazers'."""
+    name = str(team_name or "").strip()
+    for two in TWO_WORD_NICKNAMES:
+        if name.endswith(two):
+            return two
+    return name.split()[-1] if name else fallback
+
+
+def medal_for(place, size):
+    """
+    Medal rules (place is 1-based, size = members in the group):
+    gold for 1st; silver for 2nd only with 3+ members; bronze for 3rd only with 4+.
+    """
+    if place == 1:
+        return "gold"
+    if place == 2 and size >= 3:
+        return "silver"
+    if place == 3 and size >= 4:
+        return "bronze"
+    return None
+
+
+def standings(board, members):
+    """
+    Rank members: net credits, then wins, then fewer losses, then who joined first.
+    The last tiebreak makes every place unique, so medals never exceed the rules.
+    members: [(user_id, joined_at, username)] in any order.
+    Returns {user_id: (place, medal)}.
+    """
+    def key(row):
+        uid, joined, username = row
+        b = board.get(uid, {})
+        return (-b.get("net", 0), -b.get("wins", 0), b.get("losses", 0), joined, username.lower())
+
+    ordered = sorted(members, key=key)
+    size = len(ordered)
+    return {row[0]: (i + 1, medal_for(i + 1, size)) for i, row in enumerate(ordered)}
+
+
+def schedule_payload(schedule):
+    if schedule is None:
+        return None
+    now = utcnow()
+    opens = schedule.game_start - PICK_WINDOW_OPENS
+    closes = schedule.game_start + PICK_WINDOW_CLOSES
+    state = "upcoming" if now < opens else "open" if now <= closes else "closed"
+    return {
+        "espn_game_id": schedule.espn_game_id,
+        "home_abbr": schedule.home_abbr, "away_abbr": schedule.away_abbr,
+        "home_name": schedule.home_name, "away_name": schedule.away_name,
+        "start": iso(schedule.game_start),
+        "picks_open": iso(opens),
+        "picks_close": iso(closes),
+        "window": state,
+        "scheduled_by": schedule.scheduled_by,
+        "scheduled_at": iso(schedule.scheduled_at),
+    }
 
 
 def outcome_key(kind, player_id=None, market=None, side=None, team_abbr=None):
@@ -316,7 +386,7 @@ def _props_entry(espn_game_id):
         return game_data.props_for_game(espn_game_id)
     except Exception as error:  # noqa: BLE001  PropLine or network trouble
         print(f"Bluff: could not load lines for game {espn_game_id}: {error}")
-        raise HTTPException(status_code=503, detail="Couldn't load DraftKings lines right now. Try again in a moment.")
+        raise HTTPException(status_code=503, detail="Couldn't load betting lines right now. Try again in a moment.")
 
 
 def _valid_odds(value):
@@ -329,7 +399,7 @@ def _valid_odds(value):
 
 
 def market_outcome(player, market, side):
-    """The DraftKings outcome for one side, matching what the Groups screen shows."""
+    """The sportsbook outcome for one side, matching what the Groups screen shows."""
 
     outcomes = [
         o for o in (player.get("props") or {}).get(market) or []
@@ -368,11 +438,11 @@ def has_any_line(entry):
 
 
 def resolve_pick(draft, body):
-    """Validate the requested outcome against current DraftKings data."""
+    """Validate the requested outcome against the current lines (never the browser's copy)."""
 
     entry = _props_entry(draft.espn_game_id)
     if not entry:
-        raise HTTPException(status_code=409, detail="DraftKings lines for this game aren't available right now.")
+        raise HTTPException(status_code=409, detail="Lines for this game aren't available right now.")
 
     if body.kind == "moneyline":
         team = str(body.team_abbr or "").upper()
@@ -381,7 +451,7 @@ def resolve_pick(draft, body):
         option = next((m for m in entry.get("moneyline") or [] if m.get("team_abbr") == team), None)
         odds = _valid_odds(option.get("odds")) if option else None
         if odds is None:
-            raise HTTPException(status_code=409, detail="There's no DraftKings moneyline for that team right now.")
+            raise HTTPException(status_code=409, detail="There's no moneyline for that team right now.")
         if body.expected_odds is not None and body.expected_odds != odds:
             raise HTTPException(status_code=409, detail={
                 "message": f"The odds moved to {odds:+d}. Review and confirm again.",
@@ -411,7 +481,7 @@ def resolve_pick(draft, body):
     outcome = market_outcome(player, market, side)
     odds = _valid_odds(outcome.get("odds")) if outcome else None
     if odds is None:
-        raise HTTPException(status_code=409, detail="There's no DraftKings line for that pick right now.")
+        raise HTTPException(status_code=409, detail="There's no line for that pick right now.")
 
     line = float(outcome["line"])
     moved = (
@@ -537,6 +607,7 @@ def group_state(db, group, viewer):
     ids = [m[0] for m in members]
     online = hub.online_users(group.id) | {viewer.id}
     board = leaderboard(db, group.id, ids)
+    ranks = standings(board, members)
 
     draft = None
     if group.active_draft_id:
@@ -562,10 +633,12 @@ def group_state(db, group, viewer):
                 "user_id": uid, "username": username, "joined_at": iso(joined),
                 "role": "Owner" if uid == group.owner_id else "Member",
                 "online": uid in online, **board.get(uid, {}),
+                "place": ranks[uid][0], "medal": ranks[uid][1],
             }
             for uid, joined, username in members
         ],
         "draft": draft_payload(db, draft, viewer.id) if draft else None,
+        "schedule": schedule_payload(db.get(GroupSchedule, group.id)),
         "activity": [
             {"id": e.id, "kind": e.kind, "text": e.text, "user_id": e.user_id, "at": iso(e.created_at)}
             for e in events
@@ -603,25 +676,43 @@ def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)
     result = []
     for group in groups:
         rows = db.execute(
-            select(User.id, User.username).join(GroupMember, GroupMember.user_id == User.id)
+            select(User.id, User.username, GroupMember.joined_at).join(GroupMember, GroupMember.user_id == User.id)
             .where(GroupMember.group_id == group.id).order_by(GroupMember.joined_at, GroupMember.id)
         ).all()
+        board = leaderboard(db, group.id, [r[0] for r in rows])
+        ranks = standings(board, [(uid, joined, name) for uid, name, joined in rows])
+        last_event = db.scalar(select(func.max(GroupEvent.created_at)).where(GroupEvent.group_id == group.id))
+        my_join = next((joined for uid, _, joined in rows if uid == user.id), None)
+        last_active = max([t for t in (last_event, my_join) if t is not None], default=None)
+        names = {uid: name for uid, name, _ in rows}
         draft = db.get(Draft, group.active_draft_id) if group.active_draft_id else None
         live = None
         if draft and draft.status == "active" and draft.current_pick <= total_picks(draft):
             picker = picker_for(draft, draft.current_pick)
             live = {
                 "game": f"{draft.away_abbr} @ {draft.home_abbr}",
-                "current_username": dict(rows).get(picker, "A member"),
+                "current_username": names.get(picker, "A member"),
                 "your_turn": picker == user.id,
             }
         result.append({
             "id": group.id, "name": group.name, "code": group.code,
             "is_owner": group.owner_id == user.id,
-            "members": [{"user_id": uid, "username": name} for uid, name in rows],
+            "members": [{"user_id": uid, "username": name} for uid, name, _ in rows],
             "member_count": len(rows), "max_members": MAX_GROUP_MEMBERS,
             "draft": live,
+            # Ranked best first, with the same medal rules as the group leaderboard.
+            "standings": sorted(
+                [
+                    {"user_id": uid, "username": name, "place": ranks[uid][0], "medal": ranks[uid][1],
+                     **{k: board[uid][k] for k in ("net", "wins", "losses", "pending")}}
+                    for uid, name, _ in rows
+                ],
+                key=lambda m: m["place"],
+            ),
+            "last_activity_at": iso(last_active),
         })
+    # Most recently active first (the home page shows the first one).
+    result.sort(key=lambda g: g["last_activity_at"] or "", reverse=True)
     return result
 
 
@@ -733,6 +824,63 @@ def leave_group(group_id: str, user: User = Depends(verified_user), db: Session 
 # Draft routes
 # =========================================================
 
+@router.post("/groups/{group_id}/schedule")
+def schedule_draft(group_id: str, body: ScheduleBody, user: User = Depends(verified_user),
+                   db: Session = Depends(get_db)):
+    """The leader picks the game for the next draft. Members are notified once per game."""
+
+    group = require_member(db, group_id, user)
+    if group.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the group leader can schedule the draft.")
+    if group.active_draft_id:
+        raise HTTPException(status_code=409, detail="A draft is running. Schedule the next one after it ends.")
+
+    game = game_data.find_game(body.espn_game_id)
+    if game is None:
+        raise HTTPException(status_code=404, detail="That game isn't on the current schedule.")
+    start = parse_start(game.get("scheduled_start"))
+    if (
+        start is None or game.get("postponed")
+        or str(game.get("status_state")) == "final"
+        or utcnow() > start + PICK_WINDOW_CLOSES
+    ):
+        raise HTTPException(status_code=409, detail="Pick a game that hasn't started yet.")
+
+    current = db.get(GroupSchedule, group_id)
+    if current and current.espn_game_id == str(game["id"]):
+        return load_state(db, group_id, user)   # same game again: nothing changes, nobody re-notified
+
+    if current is None:
+        current = GroupSchedule(group_id=group_id)
+        db.add(current)
+    current.espn_game_id = str(game["id"])
+    current.home_abbr = game.get("home_abbreviation") or ""
+    current.away_abbr = game.get("visitor_abbreviation") or ""
+    current.home_name = game.get("home_team") or ""
+    current.away_name = game.get("visitor_team") or ""
+    current.game_start = start
+    current.scheduled_by = user.id
+    current.scheduled_at = utcnow()
+
+    matchup = f"{nickname(current.home_name, current.home_abbr)} vs. {nickname(current.away_name, current.away_abbr)}"
+    event(db, group_id, "scheduled", f"{user.username} scheduled the draft for {current.away_abbr} @ {current.home_abbr}", user.id)
+
+    # One notice per member per scheduled game: re-picking a game never repeats it.
+    keys = {uid: f"sched:{group_id}:{current.espn_game_id}:{uid}" for uid in member_ids(db, group_id) if uid != user.id}
+    existing = set(db.scalars(select(Notification.dedupe_key).where(Notification.dedupe_key.in_(list(keys.values()) or [""]))).all())
+    for uid, key in keys.items():
+        if key not in existing:
+            notify(db, uid, "draft_scheduled", f"Draft scheduled in {group.name}",
+                   f"Your group has scheduled a draft for {matchup}. Picks open 4 hours before tipoff.",
+                   dedupe_key=key)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The schedule just changed. Try again.")
+    hub.notify(group_id, "scheduled")
+    return load_state(db, group_id, user)
+
 @router.post("/groups/{group_id}/drafts", status_code=201)
 def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verified_user),
                 db: Session = Depends(get_db)):
@@ -742,7 +890,11 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
     if group.active_draft_id:
         raise HTTPException(status_code=409, detail="A draft is already running in this group.")
 
-    game = game_data.find_game(body.espn_game_id)
+    schedule = db.get(GroupSchedule, group_id)
+    game_id = body.espn_game_id or (schedule.espn_game_id if schedule else None)
+    if not game_id:
+        raise HTTPException(status_code=409, detail="Schedule a game for the draft first.")
+    game = game_data.find_game(game_id)
     if game is None:
         raise HTTPException(status_code=404, detail="That game isn't on the current schedule.")
     start = parse_start(game.get("scheduled_start"))
@@ -754,11 +906,11 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
     ):
         raise HTTPException(
             status_code=409,
-            detail="Drafts can start from 4 hours before tipoff until tipoff, while DraftKings lines are up.",
+            detail="Drafts can start from 4 hours before tipoff until tipoff, once lines are posted.",
         )
 
-    if not has_any_line(_props_entry(body.espn_game_id)):
-        raise HTTPException(status_code=409, detail="DraftKings lines for this game aren't posted yet. Try again soon.")
+    if not has_any_line(_props_entry(game_id)):
+        raise HTTPException(status_code=409, detail="Lines for this game aren't posted yet. Try again soon.")
 
     order = list(member_ids(db, group_id))
     _random.shuffle(order)   # every order equally likely, decided on the server
@@ -780,6 +932,9 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
     if claimed.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="A draft is already running in this group.")
+
+    if schedule is not None:
+        db.delete(schedule)   # the draft now carries its own game
 
     names = usernames(db, order)
     event(

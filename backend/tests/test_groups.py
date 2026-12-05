@@ -617,3 +617,140 @@ def test_simultaneous_submissions_make_one_pick_and_one_charge(client, trio):
     assert balance(client, headers) == 200
     picks = state(client, trio)["draft"]["picks"]
     assert len([p for p in picks if p["n"] == 1]) == 1
+
+
+# =========================================================
+# Scheduling a draft
+# =========================================================
+
+def notifications(client, headers):
+    data = client.get("/api/notifications", headers=headers).json()
+    return data["notifications"] if isinstance(data, dict) else data
+
+
+def test_leader_schedules_a_game_and_members_are_notified_once(client, trio, fake):
+    gid = trio["group"]["id"]
+    assert client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["b"]).status_code == 403
+
+    scheduled = client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    assert scheduled.status_code == 200, scheduled.text
+    sched = scheduled.json()["schedule"]
+    assert sched["espn_game_id"] == GAME_ID and sched["window"] == "open"
+    assert sched["home_abbr"] == "SAS" and sched["away_abbr"] == "SAC"
+
+    for who in ("b", "c"):
+        notes = [n for n in notifications(client, trio[who]) if n["kind"] == "draft_scheduled"]
+        assert len(notes) == 1
+        assert "Your group has scheduled a draft for Spurs vs. Kings" in notes[0]["body"]
+    assert not [n for n in notifications(client, trio["a"]) if n["kind"] == "draft_scheduled"]
+
+    # Choosing the same game again changes nothing and sends nothing.
+    again = client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    assert again.status_code == 200
+    assert len([n for n in notifications(client, trio["b"]) if n["kind"] == "draft_scheduled"]) == 1
+    assert sum(1 for e in state(client, trio)["activity"] if e["kind"] == "scheduled") == 1
+
+
+def test_changing_the_scheduled_game_notifies_for_the_new_game(client, trio, fake):
+    gid = trio["group"]["id"]
+    later = utcnow() + timedelta(hours=26)
+    other = {"id": "401999777", "date": later.date().isoformat(), "scheduled_start": iso_z(later),
+             "status_state": "scheduled", "postponed": False,
+             "home_team": "Portland Trail Blazers", "home_abbreviation": "POR",
+             "visitor_team": "Memphis Grizzlies", "visitor_abbreviation": "MEM"}
+    base_games = fake.games
+    game_data.configure(games=lambda: base_games() + [other])
+
+    client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    moved = client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": "401999777"}, headers=trio["a"])
+    assert moved.status_code == 200
+    assert moved.json()["schedule"]["window"] == "upcoming"
+    bodies = [n["body"] for n in notifications(client, trio["b"]) if n["kind"] == "draft_scheduled"]
+    assert len(bodies) == 2 and any("Trail Blazers vs. Grizzlies" in b for b in bodies)
+
+    # Too early to begin: lines open 4 hours before tipoff.
+    early = client.post(f"/api/groups/{gid}/drafts", json={"rounds": 2}, headers=trio["a"])
+    assert early.status_code == 409
+
+
+def test_begin_draft_uses_the_scheduled_game_and_clears_it(client, trio, fake):
+    gid = trio["group"]["id"]
+    assert client.post(f"/api/groups/{gid}/drafts", json={"rounds": 1}, headers=trio["a"]).status_code == 409
+    client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    began = client.post(f"/api/groups/{gid}/drafts", json={"rounds": 1}, headers=trio["a"])
+    assert began.status_code == 201, began.text
+    body = began.json()
+    assert body["draft"]["game"]["espn_game_id"] == GAME_ID
+    assert body["schedule"] is None
+    # No rescheduling while the draft runs.
+    blocked = client.post(f"/api/groups/{gid}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    assert blocked.status_code == 409
+
+
+def test_cannot_schedule_a_finished_game(client, trio, fake):
+    fake.start = utcnow() - timedelta(hours=3)
+    response = client.post(f"/api/groups/{trio['group']['id']}/schedule", json={"espn_game_id": GAME_ID}, headers=trio["a"])
+    assert response.status_code == 409
+
+
+# =========================================================
+# Medals and standings
+# =========================================================
+
+@pytest.mark.parametrize("size, expected", [
+    (1, ["gold"]),
+    (2, ["gold", None]),
+    (3, ["gold", "silver", None]),
+    (4, ["gold", "silver", "bronze", None]),
+    (5, ["gold", "silver", "bronze", None, None]),
+])
+def test_medal_rules_by_group_size(size, expected):
+    assert [groups_module.medal_for(place, size) for place in range(1, size + 1)] == expected
+
+
+def test_ties_never_award_extra_medals():
+    from datetime import datetime
+    members = [(f"u{i}", datetime(2026, 12, 1, 12, i), f"P{i}") for i in range(4)]
+    board = {uid: {"net": 0, "wins": 0, "losses": 0} for uid, _, _ in members}   # everyone tied
+    ranks = groups_module.standings(board, members)
+    medals = [m for _, m in ranks.values() if m]
+    assert sorted(medals) == ["bronze", "gold", "silver"]
+    assert ranks["u0"] == (1, "gold")       # earliest to join wins the tiebreak
+
+
+def test_two_member_group_gets_gold_only_everywhere(client, outbox):
+    a = user(client, outbox, "Carlos")
+    b = user(TestClient(client.app), outbox, "Caleb")
+    code = client.post("/api/groups", json={"name": "Duo"}, headers=a).json()["code"]
+    client.post("/api/groups/join", json={"code": code}, headers=b)
+
+    listed = client.get("/api/groups", headers=a).json()[0]
+    assert [m["medal"] for m in listed["standings"]] == ["gold", None]
+    assert [m["place"] for m in listed["standings"]] == [1, 2]
+
+    s = client.get(f"/api/groups/{listed['id']}", headers=b).json()
+    assert sorted((m["place"], m["medal"]) for m in s["members"]) == [(1, "gold"), (2, None)]
+
+
+def test_groups_list_puts_most_recently_active_first(client, outbox):
+    a = user(client, outbox, "Carlos")
+    first = client.post("/api/groups", json={"name": "First"}, headers=a).json()
+    second = client.post("/api/groups", json={"name": "Second"}, headers=a).json()
+    assert [g["name"] for g in client.get("/api/groups", headers=a).json()] == ["Second", "First"]
+    b = user(TestClient(client.app), outbox, "Caleb")
+    client.post("/api/groups/join", json={"code": first["code"]}, headers=b)   # new activity in "First"
+    listed = client.get("/api/groups", headers=a).json()
+    assert [g["name"] for g in listed] == ["First", "Second"]
+    assert listed[0]["last_activity_at"]
+
+
+def test_user_facing_messages_never_name_the_sportsbook(client, trio, fake):
+    fake.players = []
+    fake.moneyline = []
+    response = client.post(f"/api/groups/{trio['group']['id']}/drafts",
+                           json={"espn_game_id": GAME_ID, "rounds": 1}, headers=trio["a"])
+    assert response.status_code == 409 and "DraftKings" not in response.text
+    import inspect
+    source = inspect.getsource(groups_module)
+    details = re.findall(r'detail="([^"]*)"', source) + re.findall(r'detail=f"([^"]*)"', source)
+    assert details and not any("DraftKings" in d for d in details)
