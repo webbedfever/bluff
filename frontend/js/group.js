@@ -484,6 +484,49 @@
   const isOwner = () => Boolean(state && state.data && state.data.you.is_owner);
   // Drafts need at least two people; solo picks live in Predictions.
   const enoughMembers = () => Boolean(state && state.data && state.data.members.length >= (state.data.min_draft_members || 2));
+  const youOptedOut = () => Boolean(schedule() && (schedule().opted_out || []).includes(youId()));
+
+  // Who's in the scheduled draft, and the viewer's own "sit this one out" switch.
+  function participationHTML() {
+    const s = schedule();
+    if (!s || !enoughMembers()) return "";
+    const g = data();
+    const out = (s.opted_out || []).map((id) => nameOf(id));
+    const total = g.members.length;
+    const count = s.participants != null ? s.participants : total - out.length;
+    const outList = out.length ? ` · Sitting out: ${out.map(esc).join(", ")}` : "";
+    const mine = youOptedOut()
+      ? `<p class="g-part__me is-out">${icon("door")}<span>You're sitting this draft out. You're still in the group and in future drafts.</span>
+           <button class="g-mini" type="button" data-action="participate" data-in="1" data-key="opt-in" ${state.busy ? "disabled" : ""}>Join this draft</button></p>`
+      : `<p class="g-part__me"><span>You're in this draft.</span>
+           <button class="g-linkbtn" type="button" data-action="participate" data-in="0" data-key="opt-out" ${state.busy ? "disabled" : ""}>Sit this draft out</button></p>`;
+    return `<div class="g-part">
+      <p class="g-part__count"><b>${count} of ${total}</b> member${total === 1 ? "" : "s"} drafting${outList}</p>
+      ${mine}
+      ${count < (g.min_draft_members || 2) ? `<p class="g-part__warn">At least ${g.min_draft_members || 2} members need to be in to begin.</p>` : ""}
+    </div>`;
+  }
+
+  // Leader control on a game's own screen: add it to, or remove it from, the next draft.
+  function draftSelectHTML(gm) {
+    if (draftActive()) return "";
+    const scheduled = isScheduled(gm.id);
+    const open = pickWindowState(gm) !== "closed";
+    if (!isOwner()) {
+      return scheduled ? `<div class="g-draftsel"><span class="g-game__done">${icon("check")}Selected for the next draft</span></div>` : "";
+    }
+    if (scheduled) {
+      return `<div class="g-draftsel is-on"><span class="g-game__done">${icon("check")}Selected for the next draft</span>
+        <button class="btn btn--ghost" type="button" data-action="remove-draft-game" data-key="draftsel">${icon("trash")}Remove from Draft</button></div>`;
+    }
+    if (!open) return "";
+    if (!enoughMembers()) return `<div class="g-draftsel"><span class="g-muted g-small">Invite at least one friend to add games to a draft.</span></div>`;
+    const other = schedule();
+    return `<div class="g-draftsel">
+      ${other ? `<span class="g-muted g-small">Replaces ${esc(other.away_abbr)} @ ${esc(other.home_abbr)} as the next draft's game.</span>` : `<span class="g-muted g-small">Not selected for a draft.</span>`}
+      <button class="btn btn--accent" type="button" data-action="add-draft-game" data-game="${esc(gm.id)}" data-key="draftsel" ${state.busy ? "disabled" : ""}>${icon("cal")}Add to Draft</button></div>`;
+  }
+
   const needFriendsHTML = () => `<div class="g-needfriends">
       <p class="g-muted g-sched__lead">${isOwner() ? "Invite at least one friend to schedule a draft." : "A draft needs at least two members."} Want to bet on your own? Use <a class="g-linkbtn" href="#predictions">Predictions</a>.</p>
       ${isOwner() ? `<div class="btn-row"><button class="btn btn--accent" type="button" data-action="tab" data-tab="members">${icon("userplus")}Invite friends</button></div>` : ""}
@@ -563,7 +606,7 @@
 
   function pickLabel(pk) {
     if (pk.kind === "moneyline") return `${pk.team_abbr} to win`;
-    if (pk.kind === "skip") return pk.skip_reason === "expired" ? "Time ran out" : pk.skip_reason === "left" ? "Left the group" : "Passed";
+    if (pk.kind === "skip") return pk.skip_reason === "expired" ? "Time ran out" : pk.skip_reason === "left" ? "Left the group" : "Skipped";
     return `${pk.player_name} ${sideName(pk.side)} ${pk.line} ${marketInfo(pk.market).label}`;
   }
 
@@ -671,12 +714,12 @@
       : null;
   }
 
-  async function act(path, body, okMessage) {
+  async function act(path, body, okMessage, method = "POST") {
     if (state.busy) return null;
     state.busy = true;
     render();
     try {
-      const result = await auth().api(`/api/groups/${encodeURIComponent(state.groupId)}${path}`, { method: "POST", body: body || {} });
+      const result = await auth().api(`/api/groups/${encodeURIComponent(state.groupId)}${path}`, { method, body: method === "DELETE" ? undefined : body || {} });
       if (result && result.id === state.groupId) applyState(result);
       if (okMessage) toast(okMessage);
       return result;
@@ -1260,11 +1303,12 @@
     const lim = limits();
     const rounds = Array.from({ length: lim.max_rounds }, (_, i) => i + 1)
       .map((r) => `<button class="segmented__btn" type="button" role="radio" aria-checked="${state.setup.rounds === r}" aria-selected="${state.setup.rounds === r}" data-action="rounds" data-rounds="${r}" data-key="rounds-${r}">${r}</button>`).join("");
-    const picks = state.setup.rounds * data().members.length;
+    const drafting = schedule() && schedule().participants != null ? schedule().participants : data().members.length;
+    const picks = state.setup.rounds * drafting;
     return `
       <form class="g-setup" data-form="begin">
         <div class="field"><span>Rounds</span><div class="segmented" role="radiogroup" aria-label="Rounds">${rounds}</div></div>
-        <button class="btn btn--accent" type="submit" data-key="begin" ${state.busy ? "disabled" : ""}>${icon("play")}Begin Draft</button>
+        <button class="btn btn--accent" type="submit" data-key="begin" ${state.busy || (schedule() && schedule().participants < (data().min_draft_members || 2)) ? "disabled" : ""}>${icon("play")}Begin Draft</button>
       </form>
       <p class="g-muted g-small">${picks} picks · ${lim.pick_seconds}s each · order drawn at random by the server</p>`;
   }
@@ -1306,7 +1350,7 @@
     } else {
       next = lead(isOwner() ? `This game has started. Choose another game for the next draft.${change}` : `This game has started. Waiting for <b>${leader}</b> to choose another game.`);
     }
-    return `${scheduledGameHTML(s)}${next}`;
+    return `${scheduledGameHTML(s)}${next}${win !== "closed" ? participationHTML() : ""}`;
   }
 
   /* ---------- Overview ---------- */
@@ -1459,7 +1503,7 @@
     const next = upcomingPickers(3);
     const note = secondsLeft() <= 0 ? `<span class="g-expired">${icon("clock")}Time's up · turn skipped</span>` : "";
     const ctl = d.your_turn
-      ? `<button class="g-mini" type="button" data-action="skip" data-key="skip" ${state.busy || secondsLeft() <= 0 ? "disabled" : ""}>Pass this pick</button>`
+      ? `<button class="g-mini g-mini--skip" type="button" data-action="skip" data-key="skip" ${state.busy || secondsLeft() <= 0 ? "disabled" : ""}>${icon("skip")}Skip Pick</button>`
       : "";
     return `
       <section class="g-clock ${clockStateClass()}" data-clock-root aria-live="polite">
@@ -1474,7 +1518,7 @@
   }
 
   function cellText(pk) {
-    if (pk.kind === "skip") return { pl: pk.skip_reason === "expired" ? "TIME EXPIRED" : pk.skip_reason === "left" ? "LEFT" : "PASSED", pk: "No pick" };
+    if (pk.kind === "skip") return { pl: pk.skip_reason === "expired" ? "TIME EXPIRED" : pk.skip_reason === "left" ? "LEFT" : "SKIPPED", pk: "No pick" };
     if (pk.kind === "moneyline") return { pl: pk.team_abbr, pk: `ML ${fmtOdds(pk.odds)} · ${fmtCredits(pk.wager)}` };
     const lastName = String(pk.player_name).split(" ").slice(1).join(" ") || pk.player_name;
     return { pl: lastName, pk: `${sideName(pk.side).charAt(0)} ${pk.line} ${marketInfo(pk.market).short} · ${fmtCredits(pk.wager)}` };
@@ -1592,7 +1636,8 @@
               ? `<div class="g-sectionhead"><div><h2 class="block__title">Upcoming NBA games</h2></div></div>
                ${needFriendsHTML()}
                ${gamesGridHTML(getDisplayGames(8), false)}`
-              : `<div class="g-sectionhead"><div><h2 class="block__title">${isOwner() ? "Choose a game for the next draft" : "Upcoming NBA games"}</h2><p class="g-muted g-small">${isOwner() ? "Select a game to schedule it. Picks open four hours before tipoff." : "The leader chooses the game for the next draft."}</p></div></div>
+              : `<div class="g-sectionhead"><div><h2 class="block__title">${isOwner() ? "Choose a game for the next draft" : "Upcoming NBA games"}</h2><p class="g-muted g-small">${isOwner() ? "Select a game to schedule it. Picks open four hours before tipoff." : "The leader chooses the game for the next draft."}</p></div>
+                 ${isOwner() ? `<button class="g-mini g-mini--clear" type="button" data-action="clear-draft-games" data-key="clear-selections" ${schedule() && !state.busy ? "" : "disabled"} title="${schedule() ? "Remove the game selected for the next draft" : "No game is selected"}">${icon("trash")}Clear Selections</button>` : ""}</div>
                ${gamesGridHTML(getDisplayGames(8), isOwner())}`}
         </div>
         <aside class="g-col g-col--tight">
@@ -1769,6 +1814,7 @@
     return `
       ${back}
       ${matchHeaderHTML(gm)}
+      ${draftSelectHTML(gm)}
       ${draftBarHTML()}
       ${slipHTML("game")}
       ${moneylineHTML(gm)}
@@ -2018,8 +2064,29 @@
     else if (a === "rounds") { state.setup.rounds = Number(el.dataset.rounds); render(); }
     else if (a === "choose-game") { state.chosenGame = state.chosenGame === el.dataset.game ? null : el.dataset.game; render(); }
     else if (a === "schedule") scheduleGame(el.dataset.game);
+    else if (a === "add-draft-game") {
+      const other = schedule();
+      const gm = findGame(el.dataset.game);
+      if (!other || window.confirm(`Replace ${other.away_abbr} @ ${other.home_abbr} with ${gm ? `${gm.away} @ ${gm.home}` : "this game"} as the next draft's game?`)) scheduleGame(el.dataset.game);
+    }
+    else if (a === "remove-draft-game") {
+      if (window.confirm("Remove this game from the next draft? No draft will be scheduled until you pick another game.")) act("/schedule", null, "Removed from the next draft.", "DELETE");
+    }
+    else if (a === "clear-draft-games") {
+      const s = schedule();
+      if (s && window.confirm(`Clear the selected game (${s.away_abbr} @ ${s.home_abbr})? This only changes the next draft. Running and past drafts aren't affected.`)) {
+        state.chosenGame = null;
+        act("/schedule", null, "Selections cleared.", "DELETE");
+      }
+    }
+    else if (a === "participate") {
+      const joining = el.dataset.in === "1";
+      if (joining || window.confirm("Sit out this draft? You stay in the group and can join future drafts. You can change your mind until the draft begins.")) {
+        act("/schedule/participation", { participating: joining }, joining ? "You're back in this draft." : "You're sitting this draft out.");
+      }
+    }
     else if (a === "skip") {
-      if (window.confirm("Pass this pick? There's no penalty; the draft moves to the next member.")) act("/drafts/current/skip", {}, "You passed this pick.");
+      if (window.confirm("Skip this pick? No bet is placed and no credits change. The draft moves to the next member.")) act("/drafts/current/skip", {}, "You skipped this pick.");
     }
     else if (a === "end-draft") {
       if (window.confirm("End the draft for everyone? Bets already placed stay active.")) act("/drafts/current/end", {}, "Draft ended.");

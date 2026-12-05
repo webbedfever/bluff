@@ -353,7 +353,93 @@ def normalize_game(event):
         "visitor_alt_color": _team_color(visitor, "alternateColor"),
         "home_record": _record(home),
         "visitor_record": _record(visitor),
+
+        # NBA Cup, Play-In, Playoffs, Preseason or NBA Global (games abroad),
+        # read from ESPN's own event metadata; None for ordinary games.
+        "special": special_game(event, competition, normalize_abbreviation(home["team"]["abbreviation"])),
     }
+
+
+PLAYOFF_ROUNDS = [
+    (re.compile(r"\b1st round\b|\bfirst round\b", re.I), 1),
+    (re.compile(r"\b2nd round\b|\bsecond round\b|\bconf(erence)?\.? semifinals?\b", re.I), 2),
+    (re.compile(r"\bconf(erence)?\.? finals?\b", re.I), 3),
+    (re.compile(r"\bnba finals\b|^finals\b", re.I), 4),
+]
+ROUND_BY_TYPE = {"RD16": 1, "QTR": 2, "SEMI": 3, "FINAL": 4}
+GLOBAL_HEADLINE = re.compile(r"^NBA (?!Cup\b|Play-?In\b|Finals\b|All-Star\b)(.+?) Games?\b", re.I)
+US_CANADA_STATES = set(
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH "
+    "OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY ON QC BC AB MB SK NS NB NL PE".split()
+)
+
+
+def _headlines(event, competition):
+    lines = []
+    for source in (competition.get("notes"), event.get("notes")):
+        for note in source or []:
+            if isinstance(note, dict) and note.get("headline"):
+                lines.append(str(note["headline"]).strip())
+    return lines
+
+
+def special_game(event, competition, home_abbr=""):
+    """
+    A short label for games that aren't ordinary regular-season games, or None.
+
+    ESPN marks these in the event: season.type (1 preseason, 3 playoffs,
+    5 play-in), notes headlines ("NBA Cup - Quarterfinals", "East 1st Round -
+    Game 3", "NBA Berlin Game 2026") and neutralSite/venue for games abroad.
+    """
+
+    try:
+        season_type = int((event.get("season") or {}).get("type") or 0)
+    except (TypeError, ValueError):
+        season_type = 0
+    headlines = _headlines(event, competition)
+    text = " | ".join(headlines)
+
+    if season_type == 5 or re.search(r"\bplay-?in\b", text, re.I):
+        return {"kind": "play_in", "label": "Play-In Tournament"}
+
+    if season_type == 3:
+        round_number = None
+        for pattern, number in PLAYOFF_ROUNDS:
+            if pattern.search(text):
+                round_number = number
+        if round_number is None:
+            round_number = ROUND_BY_TYPE.get(str((competition.get("type") or {}).get("abbreviation") or "").upper())
+        game = re.search(r"\bGame (\d+)\b", text, re.I)
+        if round_number == 4:
+            label = "NBA Finals" + (f", Game {game.group(1)}" if game else "")
+        else:
+            label = "Playoffs" + (f" - Round {round_number}" if round_number else "") + (f", Game {game.group(1)}" if game else "")
+        return {"kind": "playoffs", "label": label}
+
+    cup = next((h for h in headlines if re.search(r"\bNBA Cup\b|\bIn-Season Tournament\b", h, re.I)), None)
+    if cup:
+        stage = re.search(r"\b(Quarterfinals?|Semifinals?|Championship|Final)\b", cup, re.I)
+        label = "NBA Cup" + (f" · {stage.group(1).title().rstrip('s') if stage.group(1).lower().endswith('s') else stage.group(1).title()}" if stage else "")
+        return {"kind": "nba_cup", "label": label}
+
+    place = None
+    for headline in headlines:
+        match = GLOBAL_HEADLINE.match(headline)
+        if match:
+            place = re.sub(r"\s+\d{4}$", "", match.group(1)).strip()
+            break
+    if place is None and competition.get("neutralSite"):
+        address = (competition.get("venue") or {}).get("address") or {}
+        state = str(address.get("state") or "").upper()
+        country = str(address.get("country") or "").strip()
+        if address.get("city") and ((country and country.upper() not in ("USA", "US", "UNITED STATES", "CANADA")) or (not country and state not in US_CANADA_STATES)):
+            place = str(address["city"])
+    if place:
+        return {"kind": "global", "label": f"{'Preseason · ' if season_type == 1 else ''}NBA Global · {place}"}
+
+    if season_type == 1:
+        return {"kind": "preseason", "label": "Preseason"}
+    return None
 
 
 def _linescores(competitor):

@@ -39,22 +39,19 @@
     decorate();
   }
 
+  // All three labels sit in the same grid cell and only one is visible,
+  // so the button keeps the same size whatever it says.
   function setBell(button, on) {
     button.setAttribute("aria-pressed", String(on));
     button.classList.toggle("is-on", on);
-    button.querySelector(".bell__label").textContent = on ? "Updates On" : "Receive Updates";
     button.setAttribute("aria-label", on ? "Updates on for this game. Turn off" : "Receive email updates for this game");
   }
 
   function flashBell(button, text) {
-    const label = button.querySelector(".bell__label");
-    const original = label.textContent;
+    button.querySelector('[data-bell-text="note"]').textContent = text;
     button.classList.add("is-note");
-    label.textContent = text;
-    setTimeout(() => {
-      button.classList.remove("is-note");
-      label.textContent = button.classList.contains("is-on") ? "Updates On" : original;
-    }, 2600);
+    clearTimeout(button._noteTimer);
+    button._noteTimer = setTimeout(() => button.classList.remove("is-note"), 2600);
   }
 
   async function toggleBell(button) {
@@ -63,7 +60,7 @@
     const a = auth();
     if (!id || !a) return;
     if (!a.signedIn) { a.requireLogin("#home"); return; }
-    if (!a.verified) { flashBell(button, "Verify email first"); return; }
+    if (!a.verified) { flashBell(button, "Verify email"); return; }
 
     const on = !following.has(id);
     // Show the change right away; undo it if the server says no.
@@ -96,6 +93,16 @@
       if (bell) {
         bell.hidden = over;
         if (!over) setBell(bell, following.has(card.dataset.gameId));
+      }
+      const tag = card.querySelector('[data-field="special"]');
+      const special = game && game.special && game.special.label;
+      if (tag) {
+        tag.hidden = !special;
+        if (special && tag.textContent !== `* ${special}`) {
+          tag.textContent = `* ${special}`;
+          tag.title = special;
+          tag.dataset.kind = game.special.kind || "";
+        }
       }
       const selected = card.dataset.gameId === selectedId;
       card.classList.add("slot--clickable");
