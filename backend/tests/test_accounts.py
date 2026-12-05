@@ -100,24 +100,53 @@ def test_login_is_rate_limited(client):
 
 # ---------- Email verification ----------
 
-def test_verification_link_works_once(client, outbox):
+def test_verification_link_can_be_opened_again_safely(client, outbox):
+    """Gmail's scanner opens links before or after the person: a repeat still says verified."""
     token, _ = register(client)
     raw = token_from_email(outbox[-1])
-    assert client.post("/api/auth/verify", json={"token": raw}).status_code == 200
+    first = client.post("/api/auth/verify", json={"token": raw})
+    assert first.status_code == 200 and first.json()["already_verified"] is False
     assert client.get("/api/auth/me", headers=auth(token)).json()["verified"] is True
-    assert client.post("/api/auth/verify", json={"token": raw}).status_code == 400
+    again = client.post("/api/auth/verify", json={"token": raw})
+    assert again.status_code == 200 and again.json()["already_verified"] is True
+    notes = client.get("/api/notifications", headers=auth(token)).json()
+    items = notes["notifications"] if isinstance(notes, dict) else notes
+    assert sum(1 for n in items if n["kind"] == "verified") == 1
 
 
-def test_expired_or_replaced_links_are_rejected(client, outbox):
-    token, user = register(client)
+def test_older_links_still_work_after_a_resend(client, outbox):
+    token, _ = register(client)
     first = token_from_email(outbox[-1])
     assert client.post("/api/auth/resend-verification", headers=auth(token)).status_code == 202
     second = token_from_email(outbox[-1])
-    assert client.post("/api/auth/verify", json={"token": first}).status_code == 400
+    assert first != second
+    # Clicking the OLDER email in the thread works.
+    assert client.post("/api/auth/verify", json={"token": first}).status_code == 200
+    assert client.get("/api/auth/me", headers=auth(token)).json()["verified"] is True
+    assert client.post("/api/auth/verify", json={"token": second}).status_code == 200
+
+
+def test_expired_or_fake_links_are_rejected(client, outbox):
+    token, user = register(client)
+    raw = token_from_email(outbox[-1])
+    assert client.post("/api/auth/verify", json={"token": "x" * 43}).status_code == 400
     with session() as s:
         s.execute(update(EmailToken).where(EmailToken.user_id == user["id"]).values(expires_at=utcnow() - timedelta(seconds=1)))
         s.commit()
-    assert client.post("/api/auth/verify", json={"token": second}).status_code == 400
+    assert client.post("/api/auth/verify", json={"token": raw}).status_code == 400
+    assert client.get("/api/auth/me", headers=auth(token)).json()["verified"] is False
+
+
+def test_messy_database_url_paste_is_cleaned(monkeypatch):
+    import db as db_module
+    for pasted in [
+        "  postgresql://u:p@host.neon.tech/neondb?sslmode=require\n",
+        "'postgresql://u:p@host.neon.tech/neondb?sslmode=require'",
+        "psql 'postgresql://u:p@host.neon.tech/neondb?sslmode=require'",
+        '"postgres://u:p@host.neon.tech/neondb?sslmode=require"',
+    ]:
+        monkeypatch.setenv("DATABASE_URL", pasted)
+        assert db_module.database_url() == "postgresql+psycopg://u:p@host.neon.tech/neondb?sslmode=require"
 
 
 def test_unverified_users_are_blocked_from_protected_features(client, outbox):

@@ -154,13 +154,12 @@ def create_session(db, user):
 
 
 def issue_verification(db, user):
-    """Invalidate older links and create a new one. Returns the raw token."""
+    """
+    Create a verification link. Earlier links keep working until the account's
+    72-hour deadline: people often click an older email in the same Gmail thread.
+    Returns the raw token.
+    """
     now = utcnow()
-    db.execute(
-        update(EmailToken)
-        .where(EmailToken.user_id == user.id, EmailToken.purpose == "verify", EmailToken.used_at.is_(None))
-        .values(used_at=now)
-    )
     token = new_token()
     deletes_at = user.created_at + UNVERIFIED_LIFETIME
     db.add(EmailToken(
@@ -311,27 +310,33 @@ def verify_email(body: VerifyBody, request: Request, db: Session = Depends(get_d
     record = db.get(EmailToken, hash_token(body.token.strip()))
     now = utcnow()
 
-    if record is None or record.purpose != "verify" or record.used_at is not None or record.expires_at <= now:
+    if record is None or record.purpose != "verify" or record.expires_at <= now:
         raise HTTPException(status_code=400, detail="This verification link is invalid or has expired.")
 
-    # Mark used atomically so the link works exactly once.
-    result = db.execute(
+    user = db.get(User, record.user_id)
+    if user is None:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or has expired.")
+
+    # Opening a link again is harmless: email scanners (Gmail's included) open
+    # links before or after the person does, so a used link still says "verified".
+    # Only the request that actually flips the account to verified sends the notice.
+    changed = db.execute(
+        update(User)
+        .where(User.id == user.id, User.email_verified_at.is_(None))
+        .values(email_verified_at=now)
+    ).rowcount == 1
+    already = not changed
+    db.execute(
         update(EmailToken)
         .where(EmailToken.token_hash == record.token_hash, EmailToken.used_at.is_(None))
         .values(used_at=now)
     )
-    if result.rowcount != 1:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="This verification link is invalid or has expired.")
-
-    user = db.get(User, record.user_id)
-    if user.email_verified_at is None:
-        user.email_verified_at = now
+    if changed:
         notify(db, user.id, "verified", "Email verified", "Your account is fully set up. Groups and drafts are unlocked.")
 
     db.commit()
     db.refresh(user)
-    return {"verified": True, "username": user.username}
+    return {"verified": True, "already_verified": already, "username": user.username}
 
 
 @router.post("/auth/resend-verification", status_code=202)

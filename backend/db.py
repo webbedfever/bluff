@@ -24,6 +24,11 @@ _engine = None
 def database_url():
     url = os.getenv("DATABASE_URL", "").strip()
 
+    # Tolerate common copy-paste extras from dashboards: psql 'postgresql://...'
+    if url.lower().startswith("psql "):
+        url = url[5:].strip()
+    url = url.strip("'\"").strip()
+
     if not url:
         here = os.path.dirname(os.path.abspath(__file__))
         return f"sqlite:///{os.path.join(here, 'bluff.db')}"
