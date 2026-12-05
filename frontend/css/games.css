@@ -253,3 +253,41 @@
   .sc-box__player { min-width: 150px; }
 }
 .sc-mid .special-tag, .sc-row__status .special-tag { margin-left: 0; }
+
+/* ---------- Scores list: bigger cards in the game banner's style ---------- */
+.sc-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: var(--s-3); }
+.sc-card {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--s-4);
+  padding: var(--s-5) var(--s-5); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; color: var(--text);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--away) 26%, transparent), transparent 44%, transparent 56%, color-mix(in srgb, var(--home) 26%, transparent)),
+    var(--surface);
+  transition: border-color 0.15s var(--ease), transform 0.15s var(--ease);
+}
+.sc-card::before, .sc-card::after { content: ""; position: absolute; top: 0; bottom: 0; width: 4px; }
+.sc-card::before { left: 0; background: var(--away); }
+.sc-card::after { right: 0; background: var(--home); }
+.sc-card:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.sc-card.is-live { border-color: rgba(255, 59, 48, 0.45); }
+.sc-card__team { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.sc-card__team--home { flex-direction: row-reverse; text-align: right; }
+.sc-card__team img { width: 52px; height: 52px; object-fit: contain; flex: none; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5)); }
+.sc-card__name { display: grid; gap: 2px; min-width: 0; }
+.sc-card__name b { overflow: hidden; font-family: var(--font-display); font-size: 1.35rem; font-weight: 800; line-height: 1; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
+.sc-card__name small { color: var(--text-2); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+.sc-card__score { margin-left: auto; font-family: var(--font-display); font-size: 2.4rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.sc-card__team--home .sc-card__score { margin-left: 0; margin-right: auto; }
+.sc-card__team.is-loser .sc-card__score, .sc-card__team.is-loser .sc-card__name b { color: var(--text-3); }
+.sc-card__mid { display: grid; justify-items: center; gap: 4px; text-align: center; }
+.sc-card__status { color: var(--text); font-size: var(--fs-sm); font-weight: 700; white-space: nowrap; }
+.sc-card__at { color: var(--text-3); font-size: 1.1rem; }
+.sc-card__mid .special-tag { margin-left: 0; }
+@media (max-width: 560px) {
+  .sc-card { padding: var(--s-4); gap: var(--s-2); }
+  .sc-card__team { flex-direction: column; text-align: center; gap: 6px; }
+  .sc-card__team--home { flex-direction: column; text-align: center; }
+  .sc-card__team img { width: 40px; height: 40px; }
+  .sc-card__score { margin: 0 !important; font-size: 1.9rem; }
+  .sc-card__name small { display: none; }
+  .sc-card__name b { font-size: 1.05rem; }
+}

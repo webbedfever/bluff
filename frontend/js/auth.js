@@ -576,6 +576,20 @@
       </section>`;
   }
 
+  // Display settings saved to the account (heights and weights are converted for display only).
+  function settingsPanelHTML() {
+    const nba = window.BluffNBA;
+    const units = nba ? nba.units.value : "imperial";
+    const opt = (v, label, hint) => `<button class="segmented__btn" role="radio" type="button" aria-checked="${units === v}" aria-selected="${units === v}" data-auth-action="units" data-v="${v}">${label}<small>${hint}</small></button>`;
+    return `
+      <section class="g-panel acct-panel">
+        <div class="g-panel__head"><h2 class="g-panel__title">Settings</h2></div>
+        <div class="acct-field"><span class="acct-label" id="unitsLabel">Measurements</span>
+          <div class="segmented acct-units" role="radiogroup" aria-labelledby="unitsLabel">${opt("imperial", "Imperial", "6' 8\" · 230 lbs")}${opt("metric", "Metric", "2.03 m · 104 kg")}</div>
+          <p class="acct-hint">Used for player heights and weights everywhere in Bluff.</p></div>
+      </section>`;
+  }
+
   function notificationsPanelHTML() {
     const items = notifications.items.map((n) => `
       <li class="${n.read ? "" : "is-unread"}"><b>${esc(n.title)}</b>${n.body ? `<p>${esc(n.body)}</p>` : ""}<time>${esc(fmtDate(n.created_at))}</time></li>`).join("");
@@ -635,7 +649,7 @@
       ${verifyPanelHTML()}
       <div class="acct-grid">
         <div class="acct-col">${creditsPanelHTML()}${betsPanelHTML()}${adminPanelHTML()}</div>
-        <div class="acct-col">${profilePanelHTML()}${notificationsPanelHTML()}</div>
+        <div class="acct-col">${profilePanelHTML()}${settingsPanelHTML()}${notificationsPanelHTML()}</div>
       </div>`;
 
     if (focusName) {
@@ -776,6 +790,11 @@
     else if (action === "cancel-username") { usernameEdit = { open: false, confirm: null, error: "" }; renderAccount(); }
     else if (action === "confirm-username") confirmUsername();
     else if (action === "logout") logout();
+    else if (action === "units" && window.BluffNBA) {
+      window.BluffNBA.saveUnits(el.dataset.v).then(() => { renderAccount(); toast(el.dataset.v === "metric" ? "Showing metric measurements." : "Showing imperial measurements."); })
+        .catch((err) => { renderAccount(); toast(err.message); });
+      renderAccount();
+    }
     else if (action === "copy-id") {
       const done = () => toast("User ID copied.");
       if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(me.id).then(done, () => toast(me.id));

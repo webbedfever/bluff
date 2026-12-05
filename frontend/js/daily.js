@@ -59,7 +59,7 @@
       stopTimer();
       return;
     }
-    if (mode === "claiming" || mode === "opening") return;
+    if (mode === "claiming" || mode === "opening" || mode === "closing") return;
 
     root.hidden = false;
     const amount = user.daily_reward.amount;
@@ -71,11 +71,11 @@
         mode = "ready";
         root.className = "daily is-ready";
         root.innerHTML = `
+          <span class="daily__text" aria-hidden="true"><b data-daily-status>Daily credits</b><small>Tap the gift · +${amount}</small></span>
           <button class="daily__gift daily__gift--btn" type="button" data-daily-claim
             aria-label="Claim Daily Login Credits: ${amount} credits" title="Claim Daily Login Credits (+${amount})">
-            ${GIFT}<span class="daily__badge" aria-hidden="true">+${amount}</span>
-          </button>
-          <span class="daily__text" aria-hidden="true"><b data-daily-status>Daily credits</b><small>Tap the gift to claim</small></span>`;
+            ${GIFT}
+          </button>`;
       }
       return;
     }
@@ -84,8 +84,8 @@
       mode = "wait";
       root.className = "daily is-waiting";
       root.innerHTML = `
-        <span class="daily__gift daily__gift--dim" title="Daily credits claimed">${GIFT}</span>
-        <span class="daily__text"><b>Claimed</b><small>Next +${amount} in <time class="daily__clock" data-daily-clock>--:--:--</time></small></span>`;
+        <span class="daily__text"><small>Next +${amount} in</small><time class="daily__clock" data-daily-clock>--:--:--</time></span>
+        <span class="daily__gift daily__gift--open" title="Claimed. The gift closes again when the next one is ready.">${GIFT}</span>`;
       stopTimer();
       timer = setInterval(tick, 1000);
     }
@@ -110,13 +110,15 @@
       // Time's up: ask the server rather than trusting this device's clock.
       rechecking = true;
       stopTimer();
+      mode = "closing";   // hold the open gift on screen while the server confirms
       auth.refresh().finally(() => {
         rechecking = false;
-        mode = "";
         const fresh = auth.user;
         // If the server still says "not yet" (clock drift), check again shortly.
-        if (fresh && fresh.verified && !fresh.daily_reward.available) setTimeout(render, 3000);
-        else render();
+        if (fresh && fresh.verified && !fresh.daily_reward.available) { mode = ""; setTimeout(render, 3000); return; }
+        // Ready again: the lid swings shut, then the claim button appears.
+        root.classList.add("is-closing");
+        setTimeout(() => { root.classList.remove("is-closing"); mode = ""; render(); }, 650);
       });
     }
   }

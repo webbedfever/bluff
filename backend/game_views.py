@@ -80,6 +80,9 @@ def compact_plays(summary):
             "away_score": _num(play.get("awayScore")),
             "scoring": bool(play.get("scoringPlay")),
             "points": _num(play.get("scoreValue")) or 0,
+            # Players involved (shooter, assister, fouler…): powers player profiles' live feed.
+            "athletes": [str((p.get("athlete") or {}).get("id")) for p in play.get("participants") or []
+                         if isinstance(p, dict) and (p.get("athlete") or {}).get("id")],
         })
     return [p for p in plays if p["text"]]
 
@@ -220,7 +223,9 @@ def game_view(game_id: str, since: str | None = None):
     as ?since=… and, if nothing changed, the reply is just {"unchanged": true}.
     """
 
-    game = _game_or_404(game_id)
+    game = game_data.find_game(game_id)
+    if game is None:
+        return _archived_view(str(game_id), since)
     version, plays, box = _built(str(game_id))
     header = {
         "status_state": game.get("status_state"),
@@ -244,3 +249,36 @@ def game_view(game_id: str, since: str | None = None):
         "plays": plays,
         "box": box,
     }
+
+
+def _archived_view(game_id, since=None):
+    """A game outside the live schedule window (e.g. from a team's full schedule):
+    served from Bluff's NBA archive, or fetched once in the background."""
+
+    import nba_data
+
+    if not game_id.isdigit():
+        raise HTTPException(status_code=404, detail="Game not found.")
+    archived = nba_data.game_data_for(game_id)
+    if archived is None:
+        return {"game_id": game_id, "pending": True, "stamp": "pending", "summary_available": False,
+                "header": None, "plays": [], "box": []}
+    head = archived.get("header") or {}
+
+    def side(which):
+        info = head.get(which) or {}
+        team = nba_data.team_by_abbr(info.get("abbr")) or {}
+        return {"abbr": info.get("abbr"), "name": info.get("name") or team.get("name"), "score": info.get("score"),
+                "color": team.get("color"), "alt_color": team.get("alt_color") or team.get("alternate_color"),
+                "record": None, "linescores": info.get("linescores") or []}
+
+    state = {"post": "final", "in": "in_progress", "pre": "scheduled"}.get(head.get("state"), "final")
+    header = {"status_state": state, "period": head.get("period"), "clock": head.get("detail"),
+              "scheduled_start": head.get("date"), "postponed": False, "special": None,
+              "home": side("home"), "away": side("away")}
+    stamp = f"archive|{game_id}|{nba_data.stamp(f'game:{game_id}')}"
+    if since and since == stamp:
+        return {"unchanged": True, "stamp": stamp}
+    return {"game_id": game_id, "stamp": stamp, "last_updated": nba_data.updated_at(f"game:{game_id}"),
+            "summary_available": True, "archived": True, "header": header,
+            "plays": archived.get("plays") or [], "box": archived.get("box") or []}

@@ -514,6 +514,13 @@ def test_settlement_pays_winners_once(client, trio, fake):
     s = state(client, trio)
     assert sum(m["wins"] for m in s["members"]) == 2
     assert sum(m["losses"] for m in s["members"]) == 2
+    # Each person's own record on the Groups page (win %, net, per-draft trend), from settled picks only.
+    records = [client.get("/api/groups", headers=h).json()[0]["my_record"] for h in trio["all"].values()]
+    assert sum(r["wins"] for r in records if r) == 2 and sum(r["losses"] for r in records if r) == 2
+    nets = {m["username"]: m["net"] for m in s["members"]}
+    for name, h in trio["all"].items():
+        record = client.get("/api/groups", headers=h).json()[0]["my_record"]
+        assert record is None or (record["net"] == nets[name] and record["trend"][-1] == record["net"])
     kinds = Counter()
     for headers in trio["all"].values():
         for tx in client.get("/api/credits/transactions", headers=headers).json()["transactions"]:

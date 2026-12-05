@@ -84,14 +84,27 @@
     const games = ((window.BluffGames && window.BluffGames.list) || []).filter((g) => g.date === localDate(st.day));
     const days = [[-1, "Yesterday"], [0, "Today"], [1, "Tomorrow"]].map(([d, label]) =>
       `<button class="segmented__btn" role="tab" type="button" aria-selected="${st.day === d}" data-sc="day" data-day="${d}">${label}</button>`).join("");
+    // Cards in the game banner's style: each side tinted with its team color.
     const rows = games.map((g) => {
       const h = { status_state: g.status_state, period: g.period, clock: g.time, scheduled_start: g.scheduled_start, postponed: g.postponed };
       const live = g.status_state === "in_progress";
       const showScore = g.status_state !== "scheduled";
-      return `<a class="sc-row${live ? " is-live" : ""}" href="#scores/${encodeURIComponent(g.id)}">
-        <span class="sc-row__team"><img src="${logo(g.visitor_abbreviation)}" alt="">${esc(g.visitor_team)}${showScore ? `<b>${Number(g.visitor_team_score) || 0}</b>` : ""}</span>
-        <span class="sc-row__team"><img src="${logo(g.home_abbreviation)}" alt="">${esc(g.home_team)}${showScore ? `<b>${Number(g.home_team_score) || 0}</b>` : ""}</span>
-        <span class="sc-row__status">${g.special && g.special.label ? `<span class="special-tag">* ${esc(g.special.label)}</span>` : ""}${live ? `<span class="live-indicator"><span class="live-indicator__dot"></span>LIVE</span>` : ""}${esc(statusText(h))}</span>
+      const as = Number(g.visitor_team_score) || 0;
+      const hs = Number(g.home_team_score) || 0;
+      const winner = g.status_state === "final" && as !== hs ? (as > hs ? "away" : "home") : null;
+      const side = (key, abbr, name, score) => `<span class="sc-card__team sc-card__team--${key}${winner && winner !== key ? " is-loser" : ""}">
+          <img src="${logo(abbr)}" alt="">
+          <span class="sc-card__name"><b>${esc(nickname(name))}</b><small>${esc(abbr || "")}</small></span>
+          ${showScore ? `<span class="sc-card__score">${score}</span>` : ""}</span>`;
+      return `<a class="sc-card${live ? " is-live" : ""}" href="#scores/${encodeURIComponent(g.id)}" style="--away:${hex(g.visitor_color, "#333333")};--home:${hex(g.home_color, "#333333")}">
+        ${side("away", g.visitor_abbreviation, g.visitor_team, as)}
+        <span class="sc-card__mid">
+          ${live ? `<span class="live-indicator"><span class="live-indicator__dot"></span>LIVE</span>` : ""}
+          <span class="sc-card__status">${esc(statusText(h))}</span>
+          ${g.special && g.special.label ? `<span class="special-tag">* ${esc(g.special.label)}</span>` : ""}
+          <span class="sc-card__at">@</span>
+        </span>
+        ${side("home", g.home_abbreviation, g.home_team, hs)}
       </a>`;
     }).join("");
     root.innerHTML = `
@@ -99,7 +112,7 @@
         <h1 class="page-title" id="scoresTitle">Scores</h1>
         <div class="segmented" role="tablist" aria-label="Choose day">${days}</div>
       </div>
-      ${games.length ? `<div class="sc-list">${rows}</div>` : `<p class="sc-note">${window.BluffGames ? "No games on this day." : "Loading games…"}</p>`}`;
+      ${games.length ? `<div class="sc-cards">${rows}</div>` : `<p class="sc-note">${window.BluffGames ? "No games on this day." : "Loading games…"}</p>`}`;
   }
 
   /* ---------- Game page ---------- */
@@ -111,10 +124,12 @@
       const since = st.view && st.view.game_id === id ? `?since=${encodeURIComponent(st.view.stamp)}` : "";
       const r = await fetch(`${API()}/api/games/${encodeURIComponent(id)}/view${since}`, { cache: "no-store" });
       if (id !== st.gameId) return;
-      if (r.status === 404) { st.error = "This game isn't on Bluff's schedule right now (games from the last day and the next week are)."; st.view = null; render(); return; }
+      if (r.status === 404) { st.error = "This game couldn't be found."; st.view = null; render(); return; }
       if (!r.ok) throw new Error(String(r.status));
       const data = await r.json();
       if (data.unchanged) return;
+      if (data.pending) { st.view = null; st.error = "Loading this game's box score… older games take a few seconds the first time."; st.pendingRetry = true; render(); return; }
+      st.pendingRetry = false;
       const firstLoad = !st.view;
       st.view = data;
       st.error = "";
@@ -135,7 +150,7 @@
     if (st.mode !== "game") return;
     const h = st.view && st.view.header;
     let wait = 7000;
-    if (!st.view && st.error) wait = 60000;
+    if (!st.view && st.error) wait = st.pendingRetry ? 4000 : 60000;
     if (h && h.status_state === "scheduled") wait = 60000;
     if (h && h.status_state === "final") { if (st.view.summary_available) return; wait = 20000; }
     timer = setTimeout(() => { if (document.hidden) schedule(); else loadView(); }, wait);
@@ -204,15 +219,16 @@
       <ol class="sc-pbp" tabindex="0" aria-label="Play-by-play, newest first">${rows}</ol>`;
   }
 
-  function boxHTML(v) {
+  function boxHTML(v, teamKey = st.team, opts = {}) {
     const h = v.header;
     if (!v.box.length) {
-      return `<p class="sc-note">${h.status_state === "scheduled" ? "Player stats appear once the game starts." : "Player stats are loading."}</p>`;
+      return `<p class="sc-note">${h.status_state === "scheduled" ? "Player stats appear once the game starts." : v.archived ? "No box score is available for this game." : "Player stats are loading."}</p>`;
     }
-    const abbr = st.team === "home" ? h.home.abbr : h.away.abbr;
+    const abbr = teamKey === "home" ? h.home.abbr : h.away.abbr;
     const team = v.box.find((t) => t.team === abbr) || v.box[0];
+    const action = opts.action || "data-sc";
     const toggle = [["away", h.away], ["home", h.home]].map(([key, t]) =>
-      `<button class="segmented__btn" role="tab" type="button" aria-selected="${st.team === key}" data-sc="team" data-team="${key}"><img src="${logo(t.abbr)}" alt="">${esc(nickname(t.name))}</button>`).join("");
+      `<button class="segmented__btn" role="tab" type="button" aria-selected="${teamKey === key}" ${action}="team" data-team="${key}"><img src="${logo(t.abbr)}" alt="">${esc(nickname(t.name))}</button>`).join("");
 
     const extra = team.columns.filter((c) => !MAIN_STATS.includes(c) && !SHOOTING.includes(c));
     const head = `<tr><th scope="col" class="sc-box__player">Player</th>
@@ -228,10 +244,10 @@
           <span class="pr-shot">${p.headshot || p.id ? `<img src="${esc(p.headshot || `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(p.id)}.png`)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : ""}</span>
           <span><b>${esc(p.name)}</b><small>${esc(p.position || "")}${p.jersey ? ` · #${esc(p.jersey)}` : ""}${p.starter ? " · Starter" : ""}${p.ejected ? " · Ejected" : ""}</small></span></span></th>`;
       if (p.dnp) {
-        return `${divider}<tr class="is-dnp">${who}<td colspan="${MAIN_STATS.length + SHOOTING.length + extra.length}" class="sc-box__dnp">${esc(p.reason ? `DNP · ${p.reason.toLowerCase()}` : "Did not play")}</td></tr>`;
+        return `${divider}<tr class="is-dnp${opts.highlight === p.id ? " is-me" : ""}">${who}<td colspan="${MAIN_STATS.length + SHOOTING.length + extra.length}" class="sc-box__dnp">${esc(p.reason ? `DNP · ${p.reason.toLowerCase()}` : "Did not play")}</td></tr>`;
       }
       const s = p.stats;
-      return `${divider}<tr>${who}
+      return `${divider}<tr${opts.highlight === p.id ? ` class="is-me"` : ""}>${who}
         ${MAIN_STATS.map((c) => `<td class="sc-box__main">${esc(s[c] ?? "—")}</td>`).join("")}
         ${SHOOTING.map((c) => { const x = shooting(s[c]); return `<td class="sc-box__shoot">${esc(x.text)}<small>${esc(x.pct)}</small></td>`; }).join("")}
         ${extra.map((c) => `<td>${esc(s[c] ?? "—")}</td>`).join("")}
@@ -337,4 +353,6 @@
   window.addEventListener("bluff:games", () => { if (st.mode === "list") renderList(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && st.mode === "game") loadView(); });
   onRoute();
+  // The player profile's Last Game section reuses the box score table.
+  window.BluffScores = { boxHTML: (v, teamKey, opts) => boxHTML(v, teamKey, { action: "data-pp", ...(opts || {}) }), statusText, periodName };
 })();

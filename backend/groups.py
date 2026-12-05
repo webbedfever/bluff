@@ -689,6 +689,35 @@ def load_state(db, group_id, user):
 # Group routes
 # =========================================================
 
+def my_group_record(db, group_id, user_id):
+    """The viewer's own record in a group: win %, net credits and a per-draft trend (settled picks only)."""
+
+    picks = db.execute(
+        select(DraftPick.draft_id, DraftPick.status, DraftPick.wager, DraftPick.payout, DraftPick.settled_at)
+        .where(DraftPick.group_id == group_id, DraftPick.user_id == user_id,
+               DraftPick.kind.in_(("prop", "moneyline")), DraftPick.status.in_(("won", "lost", "push")))
+        .order_by(DraftPick.settled_at, DraftPick.id)
+    ).all()
+    if not picks:
+        return None
+    wins = sum(1 for p in picks if p.status == "won")
+    losses = sum(1 for p in picks if p.status == "lost")
+    per_draft, order = {}, []
+    for p in picks:
+        if p.draft_id not in per_draft:
+            per_draft[p.draft_id] = 0
+            order.append(p.draft_id)
+        per_draft[p.draft_id] += int(p.payout or 0) - int(p.wager or 0)
+    running, trend = 0, []
+    for draft_id in order:
+        running += per_draft[draft_id]
+        trend.append(running)
+    trend = trend[-12:]
+    return {"wins": wins, "losses": losses, "decided": wins + losses,
+            "win_pct": round(100 * wins / (wins + losses), 1) if wins + losses else None,
+            "net": sum(per_draft.values()), "drafts": len(order), "trend": trend}
+
+
 @router.get("/groups")
 def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)):
     groups = db.scalars(
@@ -732,6 +761,7 @@ def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)
                 key=lambda m: m["place"],
             ),
             "last_activity_at": iso(last_active),
+            "my_record": my_group_record(db, group.id, user.id),
         })
     # Most recently active first (the home page shows the first one).
     result.sort(key=lambda g: g["last_activity_at"] or "", reverse=True)

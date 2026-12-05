@@ -1179,6 +1179,7 @@
           : `<span class="g-faint g-small">Code ${esc(g.code)}</span>`;
         return `<a href="#groups/${encodeURIComponent(g.id)}" class="group-card">
           <div class="group-card__header"><h2>${esc(g.name)}</h2><span>${g.member_count} Member${g.member_count === 1 ? "" : "s"}</span></div>
+          ${recordHTML(g.my_record)}
           <div class="group-card__members">${members}</div>
           <div class="group-card__foot">${live}${g.is_owner ? `<span class="g-role g-role--owner">Leader</span>` : ""}</div>
         </a>`;
@@ -1196,6 +1197,31 @@
       const input = root.querySelector("input");
       if (input) input.focus();
     }
+  }
+
+  // Your own results in this group, from settled picks only. Nothing is shown until there are some.
+  function sparkline(points) {
+    if (!points || points.length < 2) return "";
+    const w = 96, h = 28, pad = 2;
+    const lo = Math.min(0, ...points), hi = Math.max(0, ...points);
+    const span = hi - lo || 1;
+    const x = (i) => pad + (i * (w - pad * 2)) / (points.length - 1);
+    const y = (v) => h - pad - ((v - lo) * (h - pad * 2)) / span;
+    const path = points.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+    const up = points[points.length - 1] >= 0;
+    return `<svg class="gc-spark ${up ? "is-up" : "is-down"}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Net credits after each draft, ending at ${points[points.length - 1]}">
+      <line x1="${pad}" x2="${w - pad}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" class="gc-spark__zero"/>
+      <path d="${path}"/><circle cx="${x(points.length - 1).toFixed(1)}" cy="${y(points[points.length - 1]).toFixed(1)}" r="2.2"/></svg>`;
+  }
+
+  function recordHTML(r) {
+    if (!r) return `<div class="gc-stats gc-stats--empty">No settled picks yet. Your win rate and credits show up here after your first draft.</div>`;
+    const net = Number(r.net) || 0;
+    return `<div class="gc-stats">
+      <div><small>Win rate</small><b>${r.win_pct == null ? "–" : `${Math.round(r.win_pct)}%`}</b><span>${r.wins}-${r.losses}</span></div>
+      <div><small>Credits</small><b class="${net > 0 ? "is-up" : net < 0 ? "is-down" : ""}">${net > 0 ? "+" : ""}${net.toLocaleString()}</b><span>${r.drafts} draft${r.drafts === 1 ? "" : "s"}</span></div>
+      ${sparkline(r.trend)}
+    </div>`;
   }
 
   async function submitListForm(form) {

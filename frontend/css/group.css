@@ -499,8 +499,7 @@ button.g-mini:disabled { opacity: 0.45; cursor: not-allowed; }
 .g-setup { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s-4); margin: var(--s-5) 0 var(--s-3); }
 .g-setup .field { flex: 1 1 260px; }
 .g-setup .field:nth-child(2) { flex: 0 0 auto; }
-.g-setup select { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: inherit; }
-.g-setup select:focus { outline: none; border-color: var(--accent); }
+.g-setup select { width: 100%; height: 44px; font-size: var(--fs-base); }
 .g-setup .segmented { height: 44px; }
 .g-setup .segmented__btn { min-width: 40px; height: 36px; }
 .g-setup .btn { height: 44px; }
@@ -746,3 +745,20 @@ button.g-mini--skip:hover:not(:disabled) { border-color: var(--text); }
 .g-part__me.is-out { color: var(--accent); }
 .g-part__me .icon { width: 16px; height: 16px; }
 .g-part__warn { color: #ff8a80; font-size: var(--fs-xs); }
+
+/* ---------- Group card: your record ---------- */
+.gc-stats { display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: var(--s-4); margin-bottom: var(--s-4); padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.gc-stats > div { display: grid; gap: 1px; }
+.gc-stats small { color: var(--text-3); font-size: 10.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; }
+.gc-stats b { font-family: var(--font-display); font-size: 1.35rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.gc-stats b.is-up { color: #45d483; }
+.gc-stats b.is-down { color: #ff6b5e; }
+.gc-stats span { color: var(--text-2); font-size: 11.5px; }
+.gc-stats--empty { display: block; color: var(--text-3); font-size: 12.5px; }
+.gc-spark { justify-self: end; width: 96px; height: 28px; overflow: visible; }
+.gc-spark path { fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.gc-spark.is-up path, .gc-spark.is-up circle { stroke: #45d483; fill: none; }
+.gc-spark.is-up circle { fill: #45d483; }
+.gc-spark.is-down path { stroke: #ff6b5e; }
+.gc-spark.is-down circle { fill: #ff6b5e; }
+.gc-spark__zero { stroke: var(--line-strong); stroke-dasharray: 2 3; }
