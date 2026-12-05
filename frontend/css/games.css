@@ -6,14 +6,14 @@
 .slot--clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slot.is-selected { border-color: var(--text-3); background: var(--surface); box-shadow: inset 0 -2px 0 var(--accent); }
 
-.slot__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
+.slot__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 34px; }
 .slot__foot [data-field="date"]:empty { display: none; }
 
 .bell {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  margin-left: auto;
+  flex: none;
   padding: 4px 8px 4px 4px;
   border-radius: 999px;
   color: var(--text-3);
@@ -25,7 +25,27 @@
 .bell:hover { color: var(--text); background: var(--surface-2); }
 .bell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bell:disabled { cursor: progress; }
-.bell__icon { position: relative; display: grid; place-items: center; width: 28px; height: 22px; }
+.bell__icon { position: relative; display: grid; place-items: center; width: 26px; height: 22px; flex: none; }
+.bell__label { display: grid; text-align: left; }
+.bell__label > span { grid-area: 1 / 1; white-space: nowrap; visibility: hidden; }
+.bell:not(.is-on):not(.is-note) [data-bell-text="off"],
+.bell.is-on:not(.is-note) [data-bell-text="on"],
+.bell.is-note [data-bell-text="note"] { visibility: visible; }
+
+/* Special games: "* NBA Cup", "* Playoffs - Round 1, Game 3"… */
+.special-tag {
+  margin-left: auto;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.special-tag[hidden] { display: none; }
+.special-tag[data-kind="global"] { color: #7fb3ff; }
 .bell__icon svg { width: 18px; height: 18px; overflow: visible; }
 .bell__body { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 .bell svg { transform-origin: 50% 12%; }
@@ -43,12 +63,13 @@
   opacity: 0;
   transition: opacity 0.2s var(--ease);
 }
-.bell__wave--l { left: -1px; border-left-color: #9a9a9a; }
-.bell__wave--r { right: -1px; border-right-color: #9a9a9a; }
+.bell__wave--l { left: 1px; border-left-color: #9a9a9a; }
+.bell__wave--r { right: 1px; border-right-color: #9a9a9a; }
 .bell.is-on .bell__wave { opacity: 1; }
 .bell.is-ringing svg { animation: bell-sway 0.9s ease-in-out; }
 .bell.is-ringing .bell__wave { animation: bell-wave 0.9s ease-out; }
 .bell.is-note .bell__label { color: var(--accent); }
+.bell__label [data-bell-text="note"]:empty::before { content: "Receive Updates"; }
 
 @keyframes bell-sway {
   0% { transform: rotate(0); }
@@ -231,3 +252,4 @@
 @media (max-width: 720px) {
   .sc-box__player { min-width: 150px; }
 }
+.sc-mid .special-tag, .sc-row__status .special-tag { margin-left: 0; }

@@ -71,14 +71,11 @@
         mode = "ready";
         root.className = "daily is-ready";
         root.innerHTML = `
-          <button class="daily__btn" type="button" data-daily-claim>
-            <span class="daily__gift">${GIFT}</span>
-            <span class="daily__text">
-              <b>Claim Daily Login Credits</b>
-              <small>+${amount} credits · every 20 hours</small>
-            </span>
-            <span class="daily__cta" aria-hidden="true">Claim</span>
-          </button>`;
+          <button class="daily__gift daily__gift--btn" type="button" data-daily-claim
+            aria-label="Claim Daily Login Credits: ${amount} credits" title="Claim Daily Login Credits (+${amount})">
+            ${GIFT}<span class="daily__badge" aria-hidden="true">+${amount}</span>
+          </button>
+          <span class="daily__text" aria-hidden="true"><b data-daily-status>Daily credits</b><small>Tap the gift to claim</small></span>`;
       }
       return;
     }
@@ -87,14 +84,8 @@
       mode = "wait";
       root.className = "daily is-waiting";
       root.innerHTML = `
-        <div class="daily__wait">
-          <span class="daily__gift daily__gift--dim">${GIFT}</span>
-          <span class="daily__text">
-            <b>Daily credits claimed</b>
-            <small>Next +${amount} in <time class="daily__clock" data-daily-clock>--:--:--</time></small>
-          </span>
-          <span class="daily__meter" aria-hidden="true"><span data-daily-meter></span></span>
-        </div>`;
+        <span class="daily__gift daily__gift--dim" title="Daily credits claimed">${GIFT}</span>
+        <span class="daily__text"><b>Claimed</b><small>Next +${amount} in <time class="daily__clock" data-daily-clock>--:--:--</time></small></span>`;
       stopTimer();
       timer = setInterval(tick, 1000);
     }
@@ -144,10 +135,9 @@
     const button = root.querySelector("[data-daily-claim]");
     mode = "claiming";
     root.classList.add("is-claiming");
-    if (button) {
-      button.disabled = true;
-      button.querySelector(".daily__cta").textContent = "Opening…";
-    }
+    if (button) button.disabled = true;
+    const status = root.querySelector("[data-daily-status]");
+    if (status) status.textContent = "Opening…";
 
     const result = await auth.claimDaily({ quiet: true });
 
@@ -163,7 +153,7 @@
     mode = "opening";
     root.classList.remove("is-claiming");
     root.classList.add("is-opening");
-    if (button) button.querySelector(".daily__cta").textContent = "Claimed";
+    if (status) status.textContent = `+${amount} credits!`;
 
     const sparks = document.createElement("span");
     sparks.className = "daily__sparks";

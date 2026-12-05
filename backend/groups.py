@@ -22,6 +22,7 @@ import game_data
 from accounts import iso, notify, verified_user
 from db import SessionLocal, get_db
 from models import (
+    DraftOptOut,
     SoloBet,
     MAX_GROUP_MEMBERS,
     AuthSession,
@@ -220,7 +221,13 @@ def standings(board, members):
     return {row[0]: (i + 1, medal_for(i + 1, size)) for i, row in enumerate(ordered)}
 
 
-def schedule_payload(schedule):
+def opted_out_ids(db, group_id, espn_game_id):
+    return set(db.scalars(select(DraftOptOut.user_id).where(
+        DraftOptOut.group_id == group_id, DraftOptOut.espn_game_id == str(espn_game_id)
+    )).all())
+
+
+def schedule_payload(schedule, opted_out=(), member_count=0):
     if schedule is None:
         return None
     now = utcnow()
@@ -237,6 +244,9 @@ def schedule_payload(schedule):
         "window": state,
         "scheduled_by": schedule.scheduled_by,
         "scheduled_at": iso(schedule.scheduled_at),
+        # Members sitting this draft out (they stay in the group).
+        "opted_out": sorted(opted_out),
+        "participants": max(0, member_count - len(opted_out)),
     }
 
 
@@ -650,7 +660,7 @@ def group_state(db, group, viewer):
             for uid, joined, username in members
         ],
         "draft": draft_payload(db, draft, viewer.id) if draft else None,
-        "schedule": schedule_payload(db.get(GroupSchedule, group.id)),
+        "schedule": _schedule_for(db, group.id, len(members)),
         "activity": [
             {"id": e.id, "kind": e.kind, "text": e.text, "user_id": e.user_id, "at": iso(e.created_at)}
             for e in events
@@ -807,6 +817,7 @@ def get_group(group_id: str, user: User = Depends(verified_user), db: Session = 
 def leave_group(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
     group = require_member(db, group_id, user)
     db.execute(delete(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == user.id))
+    db.execute(delete(DraftOptOut).where(DraftOptOut.group_id == group_id, DraftOptOut.user_id == user.id))
     remaining = member_ids(db, group_id)
 
     if group.owner_id == user.id:
@@ -866,6 +877,8 @@ def schedule_draft(group_id: str, body: ScheduleBody, user: User = Depends(verif
     if current is None:
         current = GroupSchedule(group_id=group_id)
         db.add(current)
+    # A different game is a different draft: everyone starts out in it.
+    db.execute(delete(DraftOptOut).where(DraftOptOut.group_id == group_id))
     current.espn_game_id = str(game["id"])
     current.home_abbr = game.get("home_abbreviation") or ""
     current.away_abbr = game.get("visitor_abbreviation") or ""
@@ -893,6 +906,72 @@ def schedule_draft(group_id: str, body: ScheduleBody, user: User = Depends(verif
         raise HTTPException(status_code=409, detail="The schedule just changed. Try again.")
     hub.notify(group_id, "scheduled")
     return load_state(db, group_id, user)
+
+def _schedule_for(db, group_id, member_count):
+    schedule = db.get(GroupSchedule, group_id)
+    if schedule is None:
+        return None
+    return schedule_payload(schedule, opted_out_ids(db, group_id, schedule.espn_game_id), member_count)
+
+
+@router.delete("/groups/{group_id}/schedule")
+def clear_schedule(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    """The leader clears the game selected for the next draft. Running and past drafts are untouched."""
+
+    group = require_member(db, group_id, user)
+    if group.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the group leader can change the draft's game.")
+    current = db.get(GroupSchedule, group_id)
+    if current is None:
+        return load_state(db, group_id, user)   # nothing selected: nothing to do
+    matchup = f"{current.away_abbr} @ {current.home_abbr}"
+    db.delete(current)
+    db.execute(delete(DraftOptOut).where(DraftOptOut.group_id == group_id))
+    event(db, group_id, "unscheduled", f"{user.username} cleared the next draft's game ({matchup})", user.id)
+    db.commit()
+    hub.notify(group_id, "scheduled")
+    return load_state(db, group_id, user)
+
+
+class ParticipationBody(StrictModel):
+    participating: bool
+
+
+@router.post("/groups/{group_id}/schedule/participation")
+def set_participation(group_id: str, body: ParticipationBody, user: User = Depends(verified_user),
+                      db: Session = Depends(get_db)):
+    """Sit out (or rejoin) the scheduled draft. Membership is not affected."""
+
+    require_member(db, group_id, user)
+    current = db.get(GroupSchedule, group_id)
+    if current is None:
+        raise HTTPException(status_code=409, detail="There's no draft scheduled to opt out of.")
+    group = db.get(Group, group_id)
+    if group.active_draft_id:
+        draft = db.get(Draft, group.active_draft_id)
+        if draft is not None and draft.espn_game_id == current.espn_game_id:
+            raise HTTPException(status_code=409, detail="This draft has already started.")
+
+    existing = db.scalar(select(DraftOptOut).where(
+        DraftOptOut.group_id == group_id, DraftOptOut.user_id == user.id,
+        DraftOptOut.espn_game_id == current.espn_game_id,
+    ))
+    matchup = f"{current.away_abbr} @ {current.home_abbr}"
+    if body.participating and existing is not None:
+        db.delete(existing)
+        event(db, group_id, "opted_in", f"{user.username} is back in the {matchup} draft", user.id)
+    elif not body.participating and existing is None:
+        db.add(DraftOptOut(group_id=group_id, user_id=user.id, espn_game_id=current.espn_game_id))
+        event(db, group_id, "opted_out", f"{user.username} is sitting out the {matchup} draft", user.id)
+    else:
+        return load_state(db, group_id, user)   # already that way
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+    hub.notify(group_id, "participation")
+    return load_state(db, group_id, user)
+
 
 @router.post("/groups/{group_id}/drafts", status_code=201)
 def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verified_user),
@@ -926,7 +1005,13 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
     if not has_any_line(_props_entry(game_id)):
         raise HTTPException(status_code=409, detail="Lines for this game aren't posted yet. Try again soon.")
 
-    order = list(member_ids(db, group_id))
+    sitting_out = opted_out_ids(db, group_id, game_id)
+    order = [uid for uid in member_ids(db, group_id) if uid not in sitting_out]
+    if len(order) < MIN_DRAFT_MEMBERS:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only {len(order)} member{'s are' if len(order) != 1 else ' is'} in this draft after opt-outs. A draft needs at least {MIN_DRAFT_MEMBERS}.",
+        )
     _random.shuffle(order)   # every order equally likely, decided on the server
 
     draft = Draft(
@@ -949,6 +1034,8 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
 
     if schedule is not None:
         db.delete(schedule)   # the draft now carries its own game
+    # Opt-outs were for this draft only; the order above already reflects them.
+    db.execute(delete(DraftOptOut).where(DraftOptOut.group_id == group_id))
 
     names = usernames(db, order)
     event(
@@ -1071,7 +1158,7 @@ def skip_turn(group_id: str, user: User = Depends(verified_user), db: Session = 
         take_turn(db, draft, number, skip_row(draft, number, user.id, "passed"))
     except TurnTaken:
         raise HTTPException(status_code=409, detail="Your turn already ended.")
-    event(db, group_id, "pick_skipped", f"{user.username} passed on pick {number}", user.id)
+    event(db, group_id, "pick_skipped", f"{user.username} skipped pick {number}", user.id)
     db.commit()
     hub.notify(group_id, "turn")
     return load_state(db, group_id, user)

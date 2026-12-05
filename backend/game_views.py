@@ -228,6 +228,7 @@ def game_view(game_id: str, since: str | None = None):
         "clock": game.get("time"),
         "scheduled_start": game.get("scheduled_start"),
         "postponed": game.get("postponed"),
+        "special": game.get("special"),
         "home": _team(game, "home"),
         "away": _team(game, "visitor"),
     }

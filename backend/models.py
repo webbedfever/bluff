@@ -403,3 +403,27 @@ class GameUpdateDelivery(Base):
     __table_args__ = (
         UniqueConstraint("event_id", "user_id", "channel", name="uq_game_update_delivery"),
     )
+
+
+class DraftOptOut(Base):
+    """
+    A member sitting out the group's next (scheduled) draft. Only that draft:
+    they stay in the group, keep their history, and are back in for the next
+    one. Tied to the scheduled game, so changing the game resets it.
+    """
+
+    __tablename__ = "draft_opt_outs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(
+        String(12), ForeignKey("groups.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    espn_game_id: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", "espn_game_id", name="uq_draft_opt_out"),
+    )

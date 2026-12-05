@@ -91,7 +91,7 @@
       return `<a class="sc-row${live ? " is-live" : ""}" href="#scores/${encodeURIComponent(g.id)}">
         <span class="sc-row__team"><img src="${logo(g.visitor_abbreviation)}" alt="">${esc(g.visitor_team)}${showScore ? `<b>${Number(g.visitor_team_score) || 0}</b>` : ""}</span>
         <span class="sc-row__team"><img src="${logo(g.home_abbreviation)}" alt="">${esc(g.home_team)}${showScore ? `<b>${Number(g.home_team_score) || 0}</b>` : ""}</span>
-        <span class="sc-row__status">${live ? `<span class="live-indicator"><span class="live-indicator__dot"></span>LIVE</span>` : ""}${esc(statusText(h))}</span>
+        <span class="sc-row__status">${g.special && g.special.label ? `<span class="special-tag">* ${esc(g.special.label)}</span>` : ""}${live ? `<span class="live-indicator"><span class="live-indicator__dot"></span>LIVE</span>` : ""}${esc(statusText(h))}</span>
       </a>`;
     }).join("");
     root.innerHTML = `
@@ -163,6 +163,7 @@
         <div class="sc-mid">
           ${h.status_state === "in_progress" ? `<span class="live-indicator"><span class="live-indicator__dot"></span>LIVE</span>` : ""}
           <span class="sc-mid__status">${esc(statusText(h))}</span>
+          ${h.special && h.special.label ? `<span class="special-tag">* ${esc(h.special.label)}</span>` : ""}
           <span class="sc-mid__at">@</span>
         </div>
         ${side(h.home, "home")}
