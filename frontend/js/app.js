@@ -16,14 +16,7 @@
     : PRODUCTION_API_BASE;
 
   /* ---------- Hash routing between views ---------- */
-  const ROUTES = [
-    "home",
-    "scores",
-    "stats",
-    "groups",
-    "predictions",
-    "matchup"
-  ];
+  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account"];
 
   const DETAIL_VIEWS = { groups: "group" };
 
