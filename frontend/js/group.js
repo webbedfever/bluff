@@ -1,12 +1,13 @@
 /* =========================================================
-   Bluff — Group detail prototype
-   Renders #groups/<groupId>[/<tab>] into #groupApp.
-   Tabs: overview · draft · leaderboard · members
+   Bluff — Group detail
+   Renders into #groupApp:
+   - #groups/<groupId>[/<tab>]          tabs: overview · draft · leaderboard · members
+   - #groups/<groupId>/game/<gameId>    player prediction screen for one game
 
-   Live data:
-   - NBA games: Bluff backend /api/games
-   - Player directory: Bluff backend /api/players
-   - Player props, draft, members and leaderboard: demo data
+   Live data (Bluff backend):
+   - /api/games         schedule, status and scores
+   - /api/player-props  each game's eight eligible players per team with DraftKings lines
+   Demo data: members, leaderboard records and simulated results
    ========================================================= */
 (function () {
   "use strict";
@@ -22,9 +23,11 @@
     autoPickDelay: 2500,
     youId: "carlos",
     gamesRefreshSeconds: 30,
-    playersRefreshSeconds: 300,
-    eligiblePlayersRefreshSeconds: 30,
+    pickWindowOpensMinutes: 240,
+    pickWindowClosesMinutes: 3
   };
+
+  const PLAYER_PROPS_REFRESH_SECONDS = 900;
 
   // Match the API locations used by the main Bluff frontend.
   const API_BASE =
@@ -88,6 +91,22 @@
     WAS: "Washington Wizards"
   };
 
+  // Backend market keys, in default-stat order.
+  const MARKETS = [
+    { key: "player_points", label: "Points", short: "PTS" },
+    { key: "player_rebounds", label: "Rebounds", short: "REB" },
+    { key: "player_assists", label: "Assists", short: "AST" },
+    { key: "player_steals", label: "Steals", short: "STL" },
+    { key: "player_blocks", label: "Blocks", short: "BLK" }
+  ];
+  const MARKET_BY_KEY = Object.fromEntries(MARKETS.map((m) => [m.key, m]));
+
+  // Fields a selection and a pick carry from the real DraftKings outcome.
+  const PICK_FIELDS = [
+    "player_id", "player_name", "espn_athlete_id", "team_abbr", "espn_game_id", "event_id",
+    "market", "line", "side", "odds", "sportsbook", "sportsbook_key", "book_event_id", "book_outcome_id"
+  ];
+
   // Full backend schedule, including historical games.
   // Do not filter or delete historical data from this collection.
   let allGames = [];
@@ -96,55 +115,17 @@
   let gamesError = null;
   let gamesLastUpdated = null;
 
-  // Cached player directory from the Bluff backend.
-  let allPlayers = [];
-  let playersByName = new Map();
-  let playersLoaded = false;
-  let playersLoading = false;
-  let playersError = null;
-  let playersLastUpdated = null;
+  // Live player props: /api/player-props, indexed by ESPN game ID.
+  let playerProps = [];
+  let propsByGameId = new Map();
+  let playerPropsLoaded = false;
+  let playerPropsRequest = null;
+  let playerPropsError = null;
+  let playerPropsLastUpdated = 0;
 
-  // Eligible players from upcoming NBA games.
-  let eligiblePlayers = [];
-  let eligiblePlayersLoaded = false;
-  let eligiblePlayersLoading = false;
-  let eligiblePlayersError = null;
-  let eligiblePlayersLastUpdated = null;
-
-  // Dummy lines and odds — not live sportsbook data.
-  // Player identities and teams are matched against the real directory.
-  const PROPS = [
-    { id: "edwards-pts", player: "Anthony Edwards", team: "MIN", opp: "DEN", game: "den-min", stat: "pts", line: 27.5, over: -110, under: -110, last5: [32, 24, 29, 31, 26], headshot: null },
-    { id: "tatum-reb", player: "Jayson Tatum", team: "BOS", opp: "NYK", game: "nyk-bos", stat: "reb", line: 8.5, over: 105, under: -125, last5: [10, 7, 11, 9, 8], headshot: null },
-    { id: "curry-ast", player: "Stephen Curry", team: "GSW", opp: "PHX", game: "phx-gsw", stat: "ast", line: 5.5, over: -115, under: -105, last5: [7, 4, 8, 6, 5], headshot: null },
-    { id: "jokic-ast", player: "Nikola Jokić", team: "DEN", opp: "MIN", game: "den-min", stat: "ast", line: 10.5, over: -120, under: 100, last5: [12, 9, 14, 11, 8], headshot: null },
-    { id: "sga-pts", player: "Shai Gilgeous-Alexander", team: "OKC", opp: "SAS", game: "sas-okc", stat: "pts", line: 31.5, over: -115, under: -105, last5: [34, 29, 38, 31, 27], headshot: null },
-    { id: "brunson-pts", player: "Jalen Brunson", team: "NYK", opp: "BOS", game: "nyk-bos", stat: "pts", line: 26.5, over: -110, under: -110, last5: [24, 31, 22, 28, 25], headshot: null },
-    { id: "wemby-reb", player: "Victor Wembanyama", team: "SAS", opp: "OKC", game: "sas-okc", stat: "reb", line: 11.5, over: -105, under: -115, last5: [13, 10, 15, 12, 9], headshot: null },
-    { id: "luka-pts", player: "Luka Dončić", team: "LAL", opp: "DAL", game: "dal-lal", stat: "pts", line: 30.5, over: -110, under: -110, last5: [35, 28, 33, 26, 31], headshot: null },
-    { id: "booker-pts", player: "Devin Booker", team: "PHX", opp: "GSW", game: "phx-gsw", stat: "pts", line: 25.5, over: 100, under: -120, last5: [28, 22, 27, 30, 19], headshot: null },
-    { id: "mitchell-pts", player: "Donovan Mitchell", team: "CLE", opp: "DET", game: "cle-det", stat: "pts", line: 26.5, over: -110, under: -110, last5: [29, 24, 31, 22, 27], headshot: null },
-    { id: "cade-ast", player: "Cade Cunningham", team: "DET", opp: "CLE", game: "cle-det", stat: "ast", line: 9.5, over: -105, under: -115, last5: [11, 8, 10, 12, 7], headshot: null },
-    { id: "towns-reb", player: "Karl-Anthony Towns", team: "NYK", opp: "BOS", game: "nyk-bos", stat: "reb", line: 12.5, over: 110, under: -130, last5: [14, 11, 13, 10, 15], headshot: null },
-    { id: "murray-pts", player: "Jamal Murray", team: "DEN", opp: "MIN", game: "den-min", stat: "pts", line: 21.5, over: -115, under: -105, last5: [24, 18, 26, 20, 23], headshot: null },
-    { id: "brown-pts", player: "Jaylen Brown", team: "BOS", opp: "NYK", game: "nyk-bos", stat: "pts", line: 24.5, over: -110, under: -110, last5: [27, 21, 26, 30, 22], headshot: null },
-    { id: "holmgren-reb", player: "Chet Holmgren", team: "OKC", opp: "SAS", game: "sas-okc", stat: "reb", line: 8.5, over: -110, under: -110, last5: [9, 7, 11, 8, 10], headshot: null },
-    { id: "davis-reb", player: "Anthony Davis", team: "DAL", opp: "LAL", game: "dal-lal", stat: "reb", line: 11.5, over: -120, under: 100, last5: [13, 12, 9, 14, 11], headshot: null }
-  ];
-
-  // The prototype opens mid-draft: 6 picks made, pick 7 on the clock.
   const SEED_DRAFT = {
     order: ["carlos", "caleb", "duffy", "harrison", "limiting"],
-    startedMinutesAgo: 12,
-    secondsLeft: 24,
-    picks: [
-      { propId: "edwards-pts", side: "over", minutesAgo: 11 },
-      { propId: "tatum-reb", side: "under", minutesAgo: 9 },
-      { propId: "jokic-ast", side: "over", minutesAgo: 6 },
-      { propId: "sga-pts", side: "over", minutesAgo: 4 },
-      { propId: "brunson-pts", side: "under", minutesAgo: 2 },
-      { propId: "wemby-reb", side: "over", minutesAgo: 1 }
-    ]
+    startedMinutesAgo: 12
   };
 
   const SEED_HISTORY = [
@@ -153,8 +134,6 @@
   ];
 
   const TABS = ["overview", "draft", "leaderboard", "members"];
-  const STAT_LABEL = { pts: "Points", reb: "Rebounds", ast: "Assists" };
-  const STAT_SHORT = { pts: "PTS", reb: "REB", ast: "AST" };
 
   /* =======================================================
      2. STATE
@@ -165,38 +144,33 @@
   let confirmTimer = null;
   let freshPick = 0;
 
+  function waitingClock() {
+    return { endsAt: 0, pausedLeft: CONFIG.pickSeconds, expired: false, waiting: true };
+  }
+
   function createState(groupId) {
     const s = {
       groupId,
+      view: "tab",
       tab: "overview",
+      gameId: null,
       members: MEMBERS.map((m) => ({ ...m })),
       order: SEED_DRAFT.order.slice(),
       picks: [],
       selection: null,
       confirming: null,
-      filter: "all",
-      hideDrafted: false,
-      clock: { endsAt: Date.now() + SEED_DRAFT.secondsLeft * 1000, pausedLeft: null, expired: false },
+      clock: waitingClock(),
       activity: [],
       moves: {},
       menuOpen: false,
-      statsViews: {},
-      expandedPropId: null,
-      expandedEligibleGameId: null
+      teamByGame: {},
+      statByPlayer: {}
     };
     state = s;
 
-    SEED_DRAFT.picks.forEach((p, i) => {
-      const n = i + 1;
-      s.picks.push({ n, memberId: memberIdForPick(n), propId: p.propId, side: p.side, auto: false, result: null });
-    });
-
-    s.picks.slice().reverse().forEach((p) => {
-      const seed = SEED_DRAFT.picks[p.n - 1];
-      s.activity.push(activityItem(p.memberId, `<b>${memberName(p.memberId)}</b> drafted ${pickLabel(prop(p.propId), p.side)}`, Date.now() - seed.minutesAgo * 60000));
-    });
-    s.activity.push(activityItem(null, "<b>The group draft has started</b> · order randomized", Date.now() - SEED_DRAFT.startedMinutesAgo * 60000));
+    s.activity.push(activityItem(null, "<b>The group draft is set</b> · order randomized", Date.now() - SEED_DRAFT.startedMinutesAgo * 60000));
     SEED_HISTORY.forEach((h) => s.activity.push({ ...activityItem(h.memberId, h.text, null), label: h.label }));
+    syncDraftClock();
     return s;
   }
 
@@ -205,14 +179,18 @@
      ======================================================= */
   const app = () => document.getElementById("groupApp");
   const group = () => GROUPS[state.groupId];
-  const prop = (id) => PROPS.find((p) => p.id === id);
   const member = (id) => state.members.find((m) => m.id === id);
   const memberName = (id) => member(id).name;
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-  const oddsFor = (p, side) => (side === "over" ? p.over : p.under);
-  const fmtOdds = (n) => (n > 0 ? `+${n}` : `${n}`);
+  const isNum = (n) => typeof n === "number" && Number.isFinite(n);
+  const fmtOdds = (n) => (isNum(n) ? (n > 0 ? `+${n}` : `${n}`) : "—");
   const payout = (odds) => (odds > 0 ? Math.round(CONFIG.stake * odds / 100) : Math.round(CONFIG.stake * 100 / Math.abs(odds)));
-  const pickLabel = (p, side) => `${p.player} ${cap(side)} ${p.line} ${STAT_LABEL[p.stat]}`;
+  const sideKey = (side) => String(side || "").toLowerCase();
+  const sideName = (side) => cap(sideKey(side));
+  const marketInfo = (key) => MARKET_BY_KEY[key] || { key, label: key, short: key };
+  const playerKey = (player) => String(player.player_id);
+  const pickLabel = (pk) => `${pk.player_name} ${sideName(pk.side)} ${pk.line} ${marketInfo(pk.market).label}`;
+  const groupHash = (path) => `#groups/${encodeURIComponent(state.groupId)}/${path}`;
   const ordinal = (n) => {
     const s = ["th", "st", "nd", "rd"];
     const v = n % 100;
@@ -226,6 +204,11 @@
 
   function fmtNet(n) {
     return `<span class="${n >= 0 ? "gain" : "loss"}">${n >= 0 ? "+" : "−"}${Math.abs(n).toLocaleString()}</span>`;
+  }
+
+  function impliedProbability(odds) {
+    if (!isNum(odds) || odds === 0) return 0;
+    return odds < 0 ? -odds / (-odds + 100) : 100 / (odds + 100);
   }
 
   function activityItem(memberId, text, at) {
@@ -263,17 +246,22 @@
       <text x="16" y="31.2" text-anchor="middle">${place}</text></svg>`;
   }
 
-  function headshot(p, small = false) {
-    const imageUrl = playerHeadshotUrl(p);
-    const team = playerTeamAbbr(p);
-
-    const img = imageUrl
-      ? `<img src="${esc(imageUrl)}" alt="" loading="lazy" onerror="this.style.display='none'">`
-      : `<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="15" r="8"/><path d="M4 40c1.5-9 8-13.5 16-13.5S34.5 31 36 40z"/></svg>`;
+  // Works for backend players, selections and picks (all carry espn_athlete_id and team_abbr).
+  function headshot(player, small = false) {
+    const url = player.espn_athlete_id
+      ? `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(player.espn_athlete_id)}.png`
+      : null;
+    const team = player.team_abbr || "";
+    const img = url
+      ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">`
+      : "";
+    const teamLogo = !small && (window.BluffTeamLogos || {})[team]
+      ? `<img class="g-shot__team" src="${logo(team)}" alt="">`
+      : "";
 
     return `<div class="g-shotwrap">
-      <div class="g-shot${small ? " g-shot--sm" : ""}">${img}</div>
-      ${small || !team ? "" : `<img class="g-shot__team" src="${logo(team)}" alt="${esc(team)} logo" onerror="this.remove()">`}
+      <div class="g-shot${small ? " g-shot--sm" : ""}${url ? "" : " is-empty"}"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="15" r="8"/><path d="M4 40c1.5-9 8-13.5 16-13.5S34.5 31 36 40z"/></svg>${img}</div>
+      ${teamLogo}
     </div>`;
   }
 
@@ -337,6 +325,8 @@
       gamesLoaded = true;
       gamesLastUpdated = Date.now();
 
+      // Pick windows open and close over time.
+      if (state) syncDraftClock();
       if (mounted) render();
     } catch (error) {
       console.error("Bluff: could not load NBA games:", error);
@@ -349,14 +339,20 @@
     }
   }
 
+  function findGame(gameId) {
+    return allGames.find((g) => g.id === String(gameId)) || null;
+  }
+
   function isLiveGame(game) {
     return ["in", "live", "in_progress", "halftime", "period"].includes(game.status);
   }
 
-  function isUpcomingGame(game) {
-    if (game.postponed) return false;
-    if (["final", "post", "postponed", "canceled", "cancelled"].includes(game.status)) return false;
+  function isOverGame(game) {
+    return game.postponed || ["final", "post", "postponed", "canceled", "cancelled"].includes(game.status);
+  }
 
+  function isUpcomingGame(game) {
+    if (isOverGame(game)) return false;
     if (isLiveGame(game)) return true;
 
     const start = Date.parse(game.scheduledStart);
@@ -371,6 +367,42 @@
       .slice(0, limit);
   }
 
+  // Mirrors the backend window: opens 4 hours before tipoff, closes 3 minutes after.
+  function pickWindow(game) {
+    const start = Date.parse(game.scheduledStart);
+    if (!Number.isFinite(start)) return null;
+    return {
+      opens: start - CONFIG.pickWindowOpensMinutes * 60000,
+      closes: start + CONFIG.pickWindowClosesMinutes * 60000
+    };
+  }
+
+  function pickWindowState(game) {
+    const win = pickWindow(game);
+    if (!win || isOverGame(game)) return "closed";
+    const now = Date.now();
+    if (now < win.opens) return "upcoming";
+    if (now > win.closes) return "closed";
+    return "open";
+  }
+
+  // The backend only returns lines inside the window; this also stops picks once a cached window closes.
+  function isGamePickable(gameId) {
+    const game = findGame(gameId);
+    return !game || pickWindowState(game) === "open";
+  }
+
+  function sameDay(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+
+  function formatMoment(ms) {
+    const when = new Date(ms);
+    const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (sameDay(when, new Date())) return time;
+    return `${when.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  }
+
   function formatGameTime(game) {
     const start = new Date(game.scheduledStart);
     if (Number.isNaN(start.getTime())) return "Time TBA";
@@ -378,11 +410,6 @@
     const today = new Date();
     const tomorrow = new Date();
     tomorrow.setDate(today.getDate() + 1);
-
-    const sameDay = (a, b) =>
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
 
     const time = start.toLocaleTimeString([], {
       hour: "numeric",
@@ -413,176 +440,206 @@
   }
 
   function gameStatusLabel(game) {
-    if (isLiveGame(game)) return "LIVE";
+    if (isLiveGame(game)) return "Live";
+    if (game.postponed || game.status === "postponed") return "Postponed";
+    if (["final", "post"].includes(game.status)) return "Final";
     return "Scheduled";
   }
 
-  function propGameLabel(p) {
-    const player = findPlayerForProp(p);
-
-    return `${playerTeamName(p)} · ${player ? "Roster verified" : "Player not matched"} · Demo line`;
+  function nextWindowOpening() {
+    const opens = allGames
+      .filter((g) => isUpcomingGame(g) && pickWindowState(g) === "upcoming")
+      .map((g) => pickWindow(g).opens)
+      .sort((a, b) => a - b);
+    return opens.length ? opens[0] : null;
   }
 
   /* =======================================================
-     4B. LIVE PLAYER DATA
+     4B. LIVE PLAYER PROPS
      ======================================================= */
 
-  function normalizePlayerName(name) {
-    return String(name || "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
+  function indexPlayerProps(games) {
+    propsByGameId = new Map();
+    games.forEach((game) => {
+      if (game && game.espn_game_id != null) propsByGameId.set(String(game.espn_game_id), game);
+    });
   }
 
-  function normalizePlayer(player) {
+  // Reuses the cached response until it is PLAYER_PROPS_REFRESH_SECONDS old,
+  // and shares one request when several callers ask at once.
+  function fetchPlayerProps(forceRefresh = false) {
+    const fresh =
+      playerPropsLoaded &&
+      Date.now() - playerPropsLastUpdated < PLAYER_PROPS_REFRESH_SECONDS * 1000;
+
+    if (!forceRefresh && fresh) return Promise.resolve(playerProps);
+    if (playerPropsRequest) return playerPropsRequest;
+
+    playerPropsError = null;
+
+    playerPropsRequest = (async () => {
+      try {
+        const response = await fetch(`${API_BASE}/api/player-props`, {
+          method: "GET",
+          cache: "no-store"
+        });
+
+        if (!response.ok) {
+          throw new Error(`Player props request failed (${response.status})`);
+        }
+
+        const data = await response.json();
+
+        if (!Array.isArray(data)) {
+          throw new Error("Unexpected /api/player-props response format");
+        }
+
+        playerProps = data;
+        indexPlayerProps(data);
+        playerPropsLoaded = true;
+        playerPropsLastUpdated = Date.now();
+
+        if (state) {
+          revalidateSelection();
+          syncDraftClock();
+        }
+      } catch (error) {
+        console.error("Bluff: could not load player props:", error);
+        playerPropsError = error.message || "Unable to load player props";
+      } finally {
+        playerPropsRequest = null;
+        if (mounted) render();
+      }
+
+      return playerProps;
+    })();
+
+    return playerPropsRequest;
+  }
+
+  function propsGame(gameId) {
+    return propsByGameId.get(String(gameId)) || null;
+  }
+
+  function gamePlayers(gameId) {
+    const game = propsGame(gameId);
+    return game && Array.isArray(game.players) ? game.players : [];
+  }
+
+  function findPlayer(gameId, key) {
+    return gamePlayers(gameId).find((p) => playerKey(p) === key) || null;
+  }
+
+  // The DraftKings Over and Under for one market, or null when the market has no line.
+  function marketOutcomes(player, market) {
+    const list = player && player.props && Array.isArray(player.props[market]) ? player.props[market] : [];
+    const dk = list.filter((o) => o && o.sportsbook_key === "draftkings" && isNum(o.line));
+    const over = dk.find((o) => sideKey(o.side) === "over") || null;
+    const unders = dk.filter((o) => sideKey(o.side) === "under");
+    const under = (over && unders.find((o) => o.line === over.line)) || unders[0] || null;
+    return over || under ? { over, under } : null;
+  }
+
+  function hasLines(player) {
+    return MARKETS.some((m) => marketOutcomes(player, m.key));
+  }
+
+  function defaultMarket(player) {
+    return (MARKETS.find((m) => marketOutcomes(player, m.key)) || MARKETS[0]).key;
+  }
+
+  function selectedMarket(player) {
+    return state.statByPlayer[playerKey(player)] || defaultMarket(player);
+  }
+
+  function buildSelection(gameId, player, market, outcome) {
+    const game = propsGame(gameId);
     return {
-      id: String(player.player_id || ""),
-      name: player.name || "Unknown Player",
-      team: player.team || "Unknown Team",
-      teamAbbr: player.team_abbr || "",
-      nbaPersonId: player.nba_person_id || "",
-      espnAthleteId: player.espn_athlete_id || "",
-      updatedAt: player.updated_at || null
+      player_id: player.player_id,
+      player_name: player.player_name,
+      espn_athlete_id: player.espn_athlete_id,
+      team_abbr: player.team_abbr,
+      espn_game_id: String(gameId),
+      event_id: game ? game.event_id : null,
+      market,
+      line: outcome.line,
+      side: sideName(outcome.side),
+      odds: outcome.odds,
+      sportsbook: outcome.sportsbook,
+      sportsbook_key: outcome.sportsbook_key,
+      book_event_id: outcome.book_event_id,
+      book_outcome_id: outcome.book_outcome_id
     };
   }
 
-  async function fetchPlayers() {
-    if (playersLoading) return;
+  function pickFields(source) {
+    const out = {};
+    PICK_FIELDS.forEach((field) => { out[field] = source[field]; });
+    return out;
+  }
 
-    playersLoading = true;
-    playersError = null;
+  function currentOutcome(sel) {
+    const player = findPlayer(sel.espn_game_id, String(sel.player_id));
+    const pair = player && marketOutcomes(player, sel.market);
+    return pair ? pair[sideKey(sel.side)] : null;
+  }
 
-    try {
-      const response = await fetch(`${API_BASE}/api/players`, {
-        method: "GET",
-        cache: "no-store"
+  // Keeps the selection tied to a line that still exists; returns false when it was cleared.
+  function revalidateSelection() {
+    const sel = state.selection;
+    if (!sel) return true;
+
+    const outcome = currentOutcome(sel);
+    const invalid =
+      !outcome ||
+      !isNum(outcome.odds) ||
+      outcome.line !== sel.line ||
+      takenBy(String(sel.player_id), sel.market) ||
+      !isGamePickable(sel.espn_game_id);
+
+    if (invalid) {
+      state.selection = null;
+      toast(`${sel.player_name}'s ${marketInfo(sel.market).label.toLowerCase()} line changed or closed. Pick again.`);
+      return false;
+    }
+
+    if (outcome.odds !== sel.odds || outcome.book_outcome_id !== sel.book_outcome_id) {
+      const before = sel.odds;
+      sel.odds = outcome.odds;
+      sel.book_outcome_id = outcome.book_outcome_id;
+      sel.book_event_id = outcome.book_event_id;
+      if (before !== sel.odds) toast(`Odds updated: ${pickLabel(sel)} is now ${fmtOdds(sel.odds)}`);
+    }
+
+    return true;
+  }
+
+  // The open outcome DraftKings rates most likely to hit; used for auto-picks.
+  function bestOpenOutcome() {
+    let best = null;
+
+    propsByGameId.forEach((game, gameId) => {
+      if (!isGamePickable(gameId)) return;
+
+      (game.players || []).forEach((player) => {
+        MARKETS.forEach((m) => {
+          if (takenBy(playerKey(player), m.key)) return;
+          const pair = marketOutcomes(player, m.key);
+          if (!pair) return;
+
+          ["over", "under"].forEach((side) => {
+            const outcome = pair[side];
+            if (!outcome || !isNum(outcome.odds)) return;
+            const probability = impliedProbability(outcome.odds);
+            if (!best || probability > best.probability) {
+              best = { probability, selection: buildSelection(gameId, player, m.key, outcome) };
+            }
+          });
+        });
       });
+    });
 
-      if (!response.ok) {
-        throw new Error(`Players request failed (${response.status})`);
-      }
-
-      const data = await response.json();
-      const rawPlayers = Array.isArray(data) ? data : data.players;
-
-      if (!Array.isArray(rawPlayers)) {
-        throw new Error("Unexpected /api/players response format");
-      }
-
-      allPlayers = rawPlayers.map(normalizePlayer);
-
-      playersByName = new Map(
-        allPlayers.map((player) => [
-          normalizePlayerName(player.name),
-          player
-        ])
-      );
-
-      playersLoaded = true;
-      playersLastUpdated = Date.now();
-
-      console.info(`Bluff: loaded ${allPlayers.length} NBA players`);
-
-      if (mounted) render();
-
-    } catch (error) {
-      console.error("Bluff: could not load NBA players:", error);
-      playersError = error.message || "Unable to load players";
-
-      if (!playersLoaded && mounted) render();
-
-    } finally {
-      playersLoading = false;
-    }
-  }
-
-  async function fetchEligiblePlayers() {
-    if (eligiblePlayersLoading) return;
-
-    eligiblePlayersLoading = true;
-    eligiblePlayersError = null;
-
-    try {
-      const response = await fetch(
-        `${API_BASE}/api/groups/eligible-players`,
-        {
-          method: "GET",
-          cache: "no-store"
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          `Eligible players request failed (${response.status})`
-        );
-      }
-
-      const data = await response.json();
-      const rawPlayers = Array.isArray(data) ? data : data.players;
-
-      if (!Array.isArray(rawPlayers)) {
-        throw new Error("Unexpected eligible players response format");
-      }
-
-      eligiblePlayers = rawPlayers.map((player) => ({
-        id: String(player.player_id || ""),
-        name: player.player_name || "Unknown Player",
-        position: player.position || "N/A",
-        role: player.role || "unknown",
-        team: player.team || "Unknown Team",
-        teamAbbr: player.team_abbr || "",
-        gameId: String(player.game_id || ""),
-        scheduledStart: player.scheduled_start || null,
-        homeTeam: player.home_team || "",
-        visitorTeam: player.visitor_team || ""
-      }));
-
-      eligiblePlayersLoaded = true;
-      eligiblePlayersLastUpdated = Date.now();
-
-      console.info(
-        `Bluff: loaded ${eligiblePlayers.length} eligible players`
-      );
-
-    } catch (error) {
-      console.error(
-        "Bluff: could not load eligible players:",
-        error
-      );
-
-      eligiblePlayersError =
-        error.message || "Unable to load eligible players";
-
-    } finally {
-      eligiblePlayersLoading = false;
-
-      if (mounted) {
-        render();
-      }
-    }
-  }
-
-  function findPlayerForProp(prop) {
-    return playersByName.get(normalizePlayerName(prop.player)) || null;
-  }
-
-  function playerTeamAbbr(prop) {
-    const player = findPlayerForProp(prop);
-    return player?.teamAbbr || prop.team;
-  }
-
-  function playerTeamName(prop) {
-    const player = findPlayerForProp(prop);
-    return player?.team || TEAM_NAMES[prop.team] || prop.team;
-  }
-
-  function playerHeadshotUrl(prop) {
-    const player = findPlayerForProp(prop);
-
-    if (!player?.espnAthleteId) return null;
-
-    return `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(player.espnAthleteId)}.png`;
+    return best ? best.selection : null;
   }
 
   /* =======================================================
@@ -593,7 +650,7 @@
   const isComplete = () => state.picks.length >= totalPicks();
   const roundOf = (n) => Math.ceil(n / state.order.length);
   const pickInRound = (n) => ((n - 1) % state.order.length) + 1;
-  const takenBy = (propId) => state.picks.find((p) => p.propId === propId);
+  const takenBy = (key, market) => state.picks.find((p) => String(p.player_id) === key && p.market === market);
 
   function memberIdForPick(n) {
     const len = state.order.length;
@@ -620,71 +677,128 @@
 
   function restartClock() {
     clearTimeout(expireTimer);
-    state.clock = { endsAt: Date.now() + CONFIG.pickSeconds * 1000, pausedLeft: null, expired: false };
+    state.clock = { endsAt: Date.now() + CONFIG.pickSeconds * 1000, pausedLeft: null, expired: false, waiting: false };
+  }
+
+  function resumeClock() {
+    if (state.clock.pausedLeft === null || state.clock.waiting) return;
+    state.clock.endsAt = Date.now() + state.clock.pausedLeft * 1000;
+    state.clock.pausedLeft = null;
+  }
+
+  // The clock only runs while at least one real line can be picked.
+  function syncDraftClock() {
+    if (!state || isComplete() || state.confirming) return;
+
+    const open = Boolean(bestOpenOutcome());
+
+    if (state.clock.waiting && open) {
+      restartClock();
+    } else if (!state.clock.waiting && !open) {
+      clearTimeout(expireTimer);
+      state.clock = waitingClock();
+      state.selection = null;
+    }
   }
 
   function togglePause() {
-    if (isComplete() || state.clock.expired || state.confirming) return;
+    if (isComplete() || state.clock.expired || state.clock.waiting || state.confirming) return;
     if (state.clock.pausedLeft === null) {
       state.clock.pausedLeft = secondsLeft();
     } else {
-      state.clock.endsAt = Date.now() + state.clock.pausedLeft * 1000;
-      state.clock.pausedLeft = null;
+      resumeClock();
     }
     render();
   }
 
   function canPick() {
-    return !isComplete() && !state.clock.expired && !state.confirming;
+    return !isComplete() && !state.clock.expired && !state.clock.waiting && !state.confirming;
   }
 
-  function selectSide(propId, side) {
-    if (!canPick() || takenBy(propId)) return;
-    const same = state.selection && state.selection.propId === propId && state.selection.side === side;
-    state.selection = same ? null : { propId, side };
+  function selectTeam(abbr) {
+    if (!state.gameId) return;
+    state.teamByGame[state.gameId] = abbr;
+    render();
+  }
+
+  function selectStat(key, market) {
+    if (!MARKET_BY_KEY[market]) return;
+    state.statByPlayer[key] = market;
+
+    const sel = state.selection;
+    if (sel && String(sel.player_id) === key && sel.market !== market) state.selection = null;
+    render();
+  }
+
+  function selectSide(gameId, key, side) {
+    if (!canPick() || !isGamePickable(gameId)) return;
+
+    const player = findPlayer(gameId, key);
+    if (!player) return;
+
+    const market = selectedMarket(player);
+    if (takenBy(key, market)) return;
+
+    const pair = marketOutcomes(player, market);
+    const outcome = pair && pair[side];
+    if (!outcome || !isNum(outcome.odds)) return;
+
+    const sel = state.selection;
+    const same = sel && String(sel.player_id) === key && sel.market === market && sideKey(sel.side) === side;
+    state.selection = same ? null : buildSelection(gameId, player, market, outcome);
     render();
   }
 
   function confirmSelection() {
     if (!state.selection || !canPick()) return;
-    const { propId, side } = state.selection;
-    if (takenBy(propId)) { state.selection = null; render(); return; }
-    state.confirming = { propId, side, memberId: memberIdForPick(currentPickNo()) };
+    if (!revalidateSelection()) { render(); return; }
+
+    const sel = state.selection;
+    state.confirming = { ...pickFields(sel), memberId: memberIdForPick(currentPickNo()) };
     state.clock.pausedLeft = secondsLeft();
     render();
     clearTimeout(confirmTimer);
     confirmTimer = setTimeout(() => {
+      const pick = state.confirming;
       state.confirming = null;
-      makePick(propId, side, false);
+      makePick(pick, false);
     }, 1100);
   }
 
-  function makePick(propId, side, auto) {
-    if (isComplete() || takenBy(propId)) return;
+  function makePick(outcome, auto) {
+    if (isComplete() || takenBy(String(outcome.player_id), outcome.market)) {
+      resumeClock();
+      render();
+      return;
+    }
+
     const n = currentPickNo();
     const memberId = memberIdForPick(n);
-    state.picks.push({ n, memberId, propId, side, auto, result: null });
+    state.picks.push({ ...pickFields(outcome), n, memberId, auto, result: null });
     freshPick = n;
-    addActivity(memberId, `<b>${esc(memberName(memberId))}</b> ${auto ? "auto-drafted" : "drafted"} ${pickLabel(prop(propId), side)}`);
+    addActivity(memberId, `<b>${esc(memberName(memberId))}</b> ${auto ? "auto-drafted" : "drafted"} ${esc(pickLabel(outcome))} (${fmtOdds(outcome.odds)})`);
     state.selection = null;
 
     if (isComplete()) {
       clearTimeout(expireTimer);
-      state.clock = { endsAt: 0, pausedLeft: 0, expired: false };
+      state.clock = { endsAt: 0, pausedLeft: 0, expired: false, waiting: false };
       addActivity(null, `<b>The draft is complete</b> · ${totalPicks()} picks locked`);
       toast("Draft complete. Simulate results from the Leaderboard tab.");
     } else {
       restartClock();
+      syncDraftClock();
     }
     render();
   }
 
   function autoPick() {
-    const open = PROPS.filter((p) => !takenBy(p.id));
-    if (!open.length) return;
-    const p = open[0];
-    const avg = p.last5.reduce((a, b) => a + b, 0) / p.last5.length;
-    makePick(p.id, avg >= p.line ? "over" : "under", true);
+    const selection = bestOpenOutcome();
+    if (!selection) {
+      syncDraftClock();
+      render();
+      return;
+    }
+    makePick(selection, true);
   }
 
   function onExpire() {
@@ -711,12 +825,14 @@
     state.picks = [];
     state.selection = null;
     state.confirming = null;
-    restartClock();
+    state.clock = waitingClock();
+    syncDraftClock();
     addActivity(null, `<b>A new draft has started</b> · order randomized (${order.map(memberName).join(", ")})`);
     toast(`New draft order: ${order.map(memberName).join(" → ")}`);
     render();
   }
 
+  // Demo settlement: each pick wins at the DraftKings implied probability of its side.
   function simulateResults() {
     const open = state.picks.filter((p) => !p.result);
     if (!open.length) { toast("No unsettled picks yet. Draft some predictions first."); return; }
@@ -725,16 +841,13 @@
     ranked().forEach((m, i) => { before[m.id] = i + 1; });
 
     open.forEach((pk) => {
-      const p = prop(pk.propId);
       const m = member(pk.memberId);
-      const overs = p.last5.filter((v) => v > p.line).length;
-      const pOver = 0.35 + overs * 0.06;
-      const won = Math.random() < (pk.side === "over" ? pOver : 1 - pOver);
-      const delta = won ? payout(oddsFor(p, pk.side)) : -CONFIG.stake;
+      const won = Math.random() < impliedProbability(pk.odds);
+      const delta = won ? payout(pk.odds) : -CONFIG.stake;
       pk.result = won ? "win" : "loss";
       m.net += delta;
       if (won) m.wins += 1; else m.losses += 1;
-      addActivity(m.id, `<b>${esc(m.name)}</b> ${won ? "hit" : "missed"} ${pickLabel(p, pk.side)} · ${fmtNet(delta)}`);
+      addActivity(m.id, `<b>${esc(m.name)}</b> ${won ? "hit" : "missed"} ${esc(pickLabel(pk))} · ${fmtNet(delta)}`);
     });
 
     state.moves = {};
@@ -752,21 +865,22 @@
      6. VIEWS
      ======================================================= */
   function statusInfo() {
-    return isComplete()
-      ? { active: false, label: "Waiting for draft" }
-      : { active: true, label: "Draft active" };
+    if (isComplete()) return { active: false, label: "Draft complete" };
+    if (state.clock.waiting) return { active: false, label: "Waiting for lines" };
+    return { active: true, label: "Draft active" };
   }
 
   function headerHTML() {
     const g = group();
     const st = statusInfo();
+    const activeTab = state.view === "game" ? "overview" : state.tab;
     const tabLabels = {
       overview: "Overview",
       draft: `Draft${st.active ? "<i aria-hidden=\"true\"></i>" : ""}`,
       leaderboard: "Leaderboard",
       members: `Members<small>${state.members.length}</small>`
     };
-    const tabs = TABS.map((t) => `<button class="g-tab" role="tab" type="button" id="g-tab-${t}" aria-controls="g-panel" aria-selected="${state.tab === t}" data-action="tab" data-tab="${t}" data-key="tab-${t}">${tabLabels[t]}</button>`).join("");
+    const tabs = TABS.map((t) => `<button class="g-tab" role="tab" type="button" id="g-tab-${t}" aria-controls="g-panel" aria-selected="${activeTab === t}" data-action="tab" data-tab="${t}" data-key="tab-${t}">${tabLabels[t]}</button>`).join("");
     const menu = state.menuOpen ? `
       <div class="g-menu" role="menu">
         <button role="menuitem" type="button" data-action="copy-code">${icon("copy")}Copy invite code</button>
@@ -796,14 +910,20 @@
       <nav class="g-tabs" role="tablist" aria-label="Group sections">${tabs}</nav>`;
   }
 
+  function clockLabel() {
+    if (state.clock.waiting) return "Waiting";
+    if (state.clock.expired) return "Time's up";
+    if (state.clock.pausedLeft !== null && !isComplete() && !state.confirming) return "Paused";
+    return "left";
+  }
+
   function ringHTML(size) {
     const sec = secondsLeft();
     const c = 2 * Math.PI * 44;
     const off = c * (1 - sec / CONFIG.pickSeconds);
-    const label = state.clock.expired ? "Time's up" : state.clock.pausedLeft !== null && !isComplete() && !state.confirming ? "Paused" : "left";
     return `<div class="g-timer" data-clock style="width:${size}px;height:${size}px" role="timer" aria-label="Time remaining">
       <svg viewBox="0 0 100 100" aria-hidden="true"><circle class="track" cx="50" cy="50" r="44"/><circle class="prog" cx="50" cy="50" r="44" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg>
-      <div class="g-timer__text"><b style="font-size:${Math.round(size * 0.3)}px">${fmtClock(sec)}</b><span style="font-size:${Math.max(8, Math.round(size * 0.085))}px" data-clock-label>${label}</span></div>
+      <div class="g-timer__text"><b style="font-size:${Math.round(size * 0.3)}px">${fmtClock(sec)}</b><span style="font-size:${Math.max(8, Math.round(size * 0.085))}px" data-clock-label>${clockLabel()}</span></div>
     </div>`;
   }
 
@@ -813,9 +933,67 @@
 
   function clockStateClass() {
     if (isComplete()) return "is-done";
+    if (state.clock.waiting) return "is-waiting";
     if (state.clock.expired) return "is-expired";
     if (state.clock.pausedLeft !== null && !state.confirming) return "is-paused";
     return secondsLeft() <= 10 ? "is-low" : "";
+  }
+
+  function turnLabel() {
+    if (state.clock.waiting) return "Up first";
+    if (state.clock.expired) return "Turn ended";
+    return "On the clock";
+  }
+
+  function waitingText() {
+    const opens = nextWindowOpening();
+    return `The clock starts when DraftKings lines post for a game in the pick window (${CONFIG.pickWindowOpensMinutes / 60} hours before tipoff)${opens ? `. Next window opens ${esc(formatMoment(opens))}` : ""}.`;
+  }
+
+  /* ---------- Game cards (overview + draft) ---------- */
+  function gameTag(game) {
+    const windowState = pickWindowState(game);
+
+    if (windowState === "upcoming") {
+      return { cls: "", text: `Lines open ${formatMoment(pickWindow(game).opens)}` };
+    }
+
+    if (windowState === "closed") {
+      return { cls: "g-tag--closed", text: isLiveGame(game) ? "Live · picks closed" : "Picks closed" };
+    }
+
+    const players = gamePlayers(game.id);
+    if (players.some(hasLines)) return { cls: "g-tag--open", text: "Lines open" };
+    if (!playerPropsLoaded) return { cls: "", text: playerPropsError ? "Lines unavailable" : "Loading lines" };
+    return { cls: "", text: "Lines pending" };
+  }
+
+  function gameCardHTML(gm) {
+    const team = (abbr, name) => `<div class="g-game__team"><img src="${logo(abbr)}" alt="">${esc(abbr)}<span>${esc(String(name).replace(/^(Los Angeles|LA) /, ""))}</span></div>`;
+    const live = isLiveGame(gm);
+    const score = live ? `<span class="g-game__score">${gm.awayScore} – ${gm.homeScore}</span>` : "";
+    const tag = gameTag(gm);
+
+    return `<a class="g-game" href="${groupHash(`game/${encodeURIComponent(gm.id)}`)}" aria-label="${esc(gm.awayName)} at ${esc(gm.homeName)}, ${esc(formatGameTime(gm))}. ${esc(tag.text)}. Open player predictions.">
+      <div class="g-game__teams">
+        ${team(gm.away, gm.awayName)}
+        ${team(gm.home, gm.homeName)}
+      </div>
+      <div class="g-game__side">
+        <span class="g-game__time">${esc(formatGameTime(gm))}</span>
+        ${score}
+        <span class="g-tag ${tag.cls}">${esc(tag.text)}</span>
+      </div>
+    </a>`;
+  }
+
+  function gamesGridHTML() {
+    const displayGames = getDisplayGames();
+
+    if (displayGames.length) return `<div class="g-games">${displayGames.map(gameCardHTML).join("")}</div>`;
+    if (gamesLoading && !gamesLoaded) return `<div class="g-empty">Loading NBA schedule...</div>`;
+    if (gamesError && !gamesLoaded) return `<div class="g-empty">Unable to load the NBA schedule. We'll try again shortly.</div>`;
+    return `<div class="g-empty">No upcoming games are currently available.</div>`;
   }
 
   /* ---------- Overview ---------- */
@@ -829,7 +1007,7 @@
     if (isComplete()) {
       status = `
         <section class="g-status">
-          <div class="g-status__row"><span class="g-pill g-pill--idle"><i></i>Waiting for draft</span><span class="g-eyebrow">${esc(g.slate)} · picks locked</span></div>
+          <div class="g-status__row"><span class="g-pill g-pill--idle"><i></i>Draft complete</span><span class="g-eyebrow">${esc(g.slate)} · picks locked</span></div>
           <h2 class="g-status__big">Draft complete</h2>
           <p class="g-muted" style="margin-top:var(--s-3)">All ${total} picks are in. Results settle after tonight's games.</p>
           <div class="g-progress">${progress}</div>
@@ -839,53 +1017,27 @@
     } else {
       const who = memberIdForPick(n);
       const next = upcomingMembers(3).map(memberName);
+      const waiting = state.clock.waiting;
       status = `
         <section class="g-status ${clockStateClass()}" data-clock-root>
-          <div class="g-status__row"><span class="g-pill"><i></i>Draft active</span><span class="g-eyebrow">${esc(g.slate)} · Snake draft · ${CONFIG.rounds} rounds</span></div>
+          <div class="g-status__row"><span class="g-pill${waiting ? " g-pill--idle" : ""}"><i></i>${waiting ? "Waiting for lines" : "Draft active"}</span><span class="g-eyebrow">${esc(g.slate)} · Snake draft · ${CONFIG.rounds} rounds</span></div>
           <div class="g-status__row g-status__row--end">
             <div>
               <h2 class="g-status__big">Round ${roundOf(n)} · Pick ${n} of ${total}</h2>
-              <div class="g-status__who">${avatar(who, "g-av--lg")}<div><span class="g-otc"><i></i>${state.clock.expired ? "Turn ended" : "On the clock"}</span><b>${esc(memberName(who))}</b></div></div>
+              <div class="g-status__who">${avatar(who, "g-av--lg")}<div><span class="g-otc"><i></i>${turnLabel()}</span><b>${esc(memberName(who))}</b></div></div>
             </div>
             ${ringHTML(92)}
           </div>
           <div class="g-progress">${progress}</div>
+          ${waiting ? `<p class="g-muted g-small" style="margin-top:var(--s-4)">${waitingText()}</p>` : ""}
           <div class="g-status__foot">
             <span class="g-muted g-small">${state.picks.length} of ${total} picks made${next.length ? ` · Up next: <b style="color:var(--text)">${esc(next[0])}</b>${next.slice(1).map((x) => ", " + esc(x)).join("")}` : ""}</span>
-            <button class="btn btn--accent" type="button" data-action="tab" data-tab="draft">Enter draft room${icon("chevron")}</button>
+            <button class="btn btn--accent" type="button" data-action="tab" data-tab="draft">Draft board${icon("chevron")}</button>
           </div>
         </section>`;
     }
 
     const displayGames = getDisplayGames();
-    let games;
-
-    if (displayGames.length) {
-      games = displayGames.map((gm) => {
-        const team = (abbr, name) => `<div class="g-game__team"><img src="${logo(abbr)}" alt="">${abbr}<span>${esc(name.replace(/^(Los Angeles|LA) /, ""))}</span></div>`;
-        const live = isLiveGame(gm);
-        const score = live ? `<span class="g-game__score">${gm.awayScore} – ${gm.homeScore}</span>` : "";
-
-        return `<div class="g-game">
-          <div class="g-game__teams">
-            ${team(gm.away, gm.awayName)}
-            ${team(gm.home, gm.homeName)}
-          </div>
-          <div class="g-game__side">
-            <span class="g-game__time">${formatGameTime(gm)}</span>
-            ${score}
-            <span class="g-tag">${gameStatusLabel(gm)}</span>
-          </div>
-        </div>`;
-      }).join("");
-    } else if (gamesLoading && !gamesLoaded) {
-      games = `<div class="g-empty">Loading NBA schedule...</div>`;
-    } else if (gamesError && !gamesLoaded) {
-      games = `<div class="g-empty">Unable to load the NBA schedule. We'll try again shortly.</div>`;
-    } else {
-      games = `<div class="g-empty">No upcoming games are currently available.</div>`;
-    }
-
     const scheduleDate = displayGames.length
       ? formatScheduleDate(displayGames[0])
       : gamesLoaded ? "Schedule updated" : "Loading schedule";
@@ -899,7 +1051,8 @@
           <div class="g-next">${icon("cal")}<p><b>Next scheduled draft · ${esc(g.nextDraft.when)}</b><span class="g-muted g-small">${esc(g.nextDraft.label)} · ${total} picks · order re-randomized each draft</span></p></div>
           <section>
             <header class="block__head"><h2 class="block__title">Upcoming NBA games</h2><span class="g-muted g-small">${esc(scheduleDate)}</span></header>
-            <div class="g-games">${games}</div>
+            <p class="g-muted g-small g-games__hint">Pick a game to see each team's eight eligible players and their DraftKings lines.</p>
+            ${gamesGridHTML()}
           </section>
         </div>
         <div class="g-col">
@@ -932,16 +1085,19 @@
     const n = currentPickNo();
     const who = memberIdForPick(n);
     const next = upcomingMembers(3).map(memberName);
-    const paused = state.clock.pausedLeft !== null && !state.confirming;
+    const paused = state.clock.pausedLeft !== null && !state.confirming && !state.clock.waiting;
+    const note = state.clock.waiting
+      ? `<span class="g-expired">${icon("clock")}Waiting for DraftKings lines</span>`
+      : state.clock.expired ? `<span class="g-expired">${icon("clock")}Time expired · auto-pick coming</span>` : "";
     return `
       <section class="g-clock ${clockStateClass()}" data-clock-root aria-live="polite">
         <div class="g-clock__meta"><span class="g-eyebrow">Snake draft · ${esc(g.slate)}</span><div class="g-rp">Round ${roundOf(n)} · Pick ${n} of ${total}</div><p>${next.length ? `Up next: ${next.map(esc).join(" → ")}` : "Final pick of the draft"}</p></div>
-        <div class="g-clock__who"><span class="g-otc"><i></i>${state.clock.expired ? "Turn ended" : "On the clock"}</span>
+        <div class="g-clock__who"><span class="g-otc"><i></i>${turnLabel()}</span>
           <div class="g-clock__name">${avatar(who, "g-av--xl")}<b>${esc(memberName(who))}</b></div>
-          ${state.clock.expired ? `<span class="g-expired">${icon("clock")}Time expired · auto-pick coming</span>` : ""}</div>
+          ${note}</div>
         <div class="g-clock__right">${ringHTML(104)}
           <div class="g-clock__ctl">
-            <button class="g-mini" type="button" data-action="pause" data-key="pause" ${state.clock.expired || state.confirming ? "disabled" : ""}>${icon(paused ? "play" : "pause")}${paused ? "Resume" : "Pause"}</button>
+            <button class="g-mini" type="button" data-action="pause" data-key="pause" ${state.clock.expired || state.clock.waiting || state.confirming ? "disabled" : ""}>${icon(paused ? "play" : "pause")}${paused ? "Resume" : "Pause"}</button>
             <span class="g-mini">${CONFIG.pickSeconds}s per pick</span>
           </div>
         </div>
@@ -961,11 +1117,11 @@
         const pk = state.picks[n - 1];
         const tag = `<span class="no">${r}.${pickInRound(n)} · #${n}</span>`;
         if (pk) {
-          const p = prop(pk.propId);
           const res = pk.result ? ` <span class="g-res g-res--${pk.result}">${pk.result === "win" ? "✓" : "✗"}</span>` : "";
-          rows += `<div class="g-cell${n === freshPick ? " is-fresh" : ""}">${tag}<span class="pl">${esc(p.player.split(" ").slice(1).join(" ") || p.player)}${res}</span><span class="pk">${cap(pk.side)} ${p.line} ${STAT_SHORT[p.stat]}${pk.auto ? " · auto" : ""}</span></div>`;
+          const lastName = String(pk.player_name).split(" ").slice(1).join(" ") || pk.player_name;
+          rows += `<div class="g-cell${n === freshPick ? " is-fresh" : ""}">${tag}<span class="pl">${esc(lastName)}${res}</span><span class="pk">${sideName(pk.side)} ${esc(pk.line)} ${marketInfo(pk.market).short}${pk.auto ? " · auto" : ""}</span></div>`;
         } else if (n === currentPickNo()) {
-          rows += `<div class="g-cell is-now">${tag}<span class="pl">${state.clock.expired ? "TIME EXPIRED" : "ON THE CLOCK"}</span><span class="pk">${esc(memberName(id))}</span></div>`;
+          rows += `<div class="g-cell is-now">${tag}<span class="pl">${state.clock.waiting ? "UP FIRST" : state.clock.expired ? "TIME EXPIRED" : "ON THE CLOCK"}</span><span class="pk">${esc(memberName(id))}</span></div>`;
         } else {
           rows += `<div class="g-cell is-next">${tag}<span class="pl">Upcoming</span></div>`;
         }
@@ -975,291 +1131,35 @@
     return `<div class="g-boardwrap"><div class="g-board" style="--cols:${len}" role="table" aria-label="Snake draft board">${head}${rows}</div></div>`;
   }
 
-  function propCardHTML(p) {
-    const pk = takenBy(p.id);
-    const sel = state.selection && state.selection.propId === p.id ? state.selection.side : null;
-    const disabled = !canPick();
-    const statsView = state.statsViews[p.id] || "season";
-    const mx = Math.max(...p.last5, p.line) * 1.12;
-    const overs = p.last5.filter((v) => v > p.line).length;
-    const bars = p.last5.map((v) => `<i class="${v > p.line ? "is-over" : ""}" style="height:${((v / mx) * 100).toFixed(0)}%"></i>`).join("");
-    const side = (s) => `<button class="g-side" type="button" data-action="side" data-prop="${p.id}" data-side="${s}" data-key="side-${p.id}-${s}" aria-pressed="${sel === s}" ${disabled ? "disabled" : ""} aria-label="${s === "over" ? "Over" : "Under"} ${p.line} ${STAT_LABEL[p.stat]}, odds ${fmtOdds(oddsFor(p, s))}"><span>${s.toUpperCase()}</span><b>${fmtOdds(oddsFor(p, s))}</b></button>`;
-    const statsViewButtons = `
-      <div class="g-stats-views" role="group" aria-label="Player stats view">
-        <button type="button" data-action="stats-view" data-prop="${p.id}" data-view="season" aria-pressed="${statsView === "season"}">Season</button>
-        <button type="button" data-action="stats-view" data-prop="${p.id}" data-view="last5" aria-pressed="${statsView === "last5"}">Last 5 Games</button>
-        <button type="button" data-action="stats-view" data-prop="${p.id}" data-view="career" aria-pressed="${statsView === "career"}">Career</button>
-      </div>`;
-    const action = pk
-      ? `<div class="g-drafted">${avatar(pk.memberId, "g-av--sm")}<span><b>${esc(memberName(pk.memberId))}</b> drafted</span><em>${pk.side.toUpperCase()} ${fmtOdds(oddsFor(p, pk.side))}</em></div>`
-      : `<div class="g-sides" role="group" aria-label="Pick a side">${side("over")}${side("under")}</div>`;
-    return `
-      <article class="g-prop${pk ? " is-taken" : ""}${sel ? " is-selected" : ""}">
-        <button
-          class="g-prop__expand"
-          type="button"
-          data-action="expand-stats"
-          data-prop="${p.id}"
-          aria-expanded="${state.expandedPropId === p.id}"
-        >
-          ${headshot(p)}
-          <span>
-            <span class="g-prop__name">${esc(p.player)}</span>
-            <span class="g-prop__sub">${esc(propGameLabel(p))}</span>
-          </span>
-          <span>${state.expandedPropId === p.id ? "−" : "+"}</span>
-        </button>
-        <div class="g-prop__mkt"><span class="g-prop__stat">${STAT_LABEL[p.stat]}</span><span class="g-prop__line"><span>LINE</span><b>${p.line}</b></span></div>
-        ${action}
-        ${state.expandedPropId === p.id ? `
-          <div class="g-prop__details">
-            ${statsViewButtons}
-            <div class="g-prop__averages">
-              <!-- Player averages will go here -->
-            </div>
-
-            <div class="g-form">
-              <div class="g-form__top">
-                <span>LAST 5</span>
-                <b>${overs} of 5 over</b>
-              </div>
-              <div class="g-bars" aria-hidden="true">
-                ${bars}
-                <span class="g-line" style="bottom:${((p.line / mx) * 100).toFixed(0)}%"></span>
-              </div>
-              <div class="g-vals">
-                ${p.last5.map((v) => `<span>${v}</span>`).join("")}
-              </div>
-            </div>
-          </div>
-        ` : ""}
-      </article>`;
-  }
-
-  function eligiblePlayerCardHTML(player) {
-    const headshotPlayer = {
-      player: player.name,
-      team: player.team,
-      teamAbbr: player.teamAbbr
-    };
-
-    const role = player.role
-      ? player.role.charAt(0).toUpperCase() + player.role.slice(1)
-      : "Reserve";
-
-    return `
-      <div class="g-eligible-player" style="
-        display:flex;
-        align-items:center;
-        gap:9px;
-        min-width:0;
-        padding:8px;
-        border:1px solid var(--border, rgba(255,255,255,.1));
-        border-radius:10px;
-      ">
-        ${headshot(headshotPlayer, true)}
-        <div style="min-width:0">
-          <div class="g-prop__name" style="
-            font-size:13px;
-            line-height:1.3;
-            overflow:hidden;
-            text-overflow:ellipsis;
-            white-space:nowrap;
-          ">${esc(player.name)}</div>
-          <div class="g-prop__sub" style="font-size:11px">
-            ${esc(player.position)} · ${esc(role)}
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function eligibleGamesHTML() {
-    if (!eligiblePlayersLoaded && eligiblePlayersLoading) {
-      return `<div class="g-empty">Loading eligible players...</div>`;
-    }
-
-    if (!eligiblePlayersLoaded && eligiblePlayersError) {
-      return `<div class="g-empty">Unable to load eligible players.</div>`;
-    }
-
-    if (!eligiblePlayers.length) {
-      return `<div class="g-empty">No eligible players currently available.</div>`;
-    }
-
-    // Group eligible players by game.
-    const games = new Map();
-
-    eligiblePlayers.forEach((player) => {
-      if (!games.has(player.gameId)) {
-        games.set(player.gameId, {
-          id: player.gameId,
-          scheduledStart: player.scheduledStart,
-          homeTeam: player.homeTeam,
-          visitorTeam: player.visitorTeam,
-          players: []
-        });
-      }
-
-      games.get(player.gameId).players.push(player);
-    });
-
-    // Display the soonest game first.
-    const sortedGames = Array.from(games.values()).sort(
-      (a, b) =>
-        new Date(a.scheduledStart || 0) -
-        new Date(b.scheduledStart || 0)
-    );
-
-    return sortedGames.map((game) => {
-      const expanded = state.expandedEligibleGameId === game.id;
-
-      const gameTime = game.scheduledStart
-        ? new Date(game.scheduledStart).toLocaleString([], {
-            weekday: "short",
-            hour: "numeric",
-            minute: "2-digit"
-          })
-        : "Time unavailable";
-
-      // Group players by team.
-      const teams = new Map();
-
-      game.players.forEach((player) => {
-        const team = player.teamAbbr || player.team || "Unknown";
-
-        if (!teams.has(team)) {
-          teams.set(team, []);
-        }
-
-        teams.get(team).push(player);
-      });
-
-      const teamSections = Array.from(teams.entries()).map(
-        ([team, players]) => {
-          const visiblePlayers = expanded
-            ? players
-            : players.slice(0, 3);
-
-          return `
-            <div style="min-width:0">
-              <h3 style="
-                font-size:12px;
-                font-weight:600;
-                margin:0 0 8px;
-                color:var(--text-secondary, #aaa);
-              ">${esc(team)} <span class="g-faint">(${players.length})</span></h3>
-
-              <div style="
-                display:grid;
-                grid-template-columns:repeat(auto-fit,minmax(145px,1fr));
-                gap:7px;
-              ">
-                ${visiblePlayers.map(eligiblePlayerCardHTML).join("")}
-              </div>
-            </div>
-          `;
-        }
-      ).join("");
-
-      const matchup = [
-        game.homeTeam || "Home",
-        game.visitorTeam || "Away"
-      ].join(" vs. ");
-
-      return `
-        <section class="g-panel" style="margin-bottom:12px">
-          <button
-            type="button"
-            data-action="toggle-eligible-game"
-            data-game="${esc(game.id)}"
-            aria-expanded="${expanded}"
-            style="
-              display:flex;
-              justify-content:space-between;
-              align-items:center;
-              width:100%;
-              padding:12px;
-              background:transparent;
-              border:0;
-              color:inherit;
-              text-align:left;
-              cursor:pointer;
-            "
-          >
-            <span>
-              <strong style="font-size:14px">${esc(matchup)}</strong>
-              <span class="g-muted g-small" style="display:block;margin-top:3px">
-                ${esc(gameTime)} · ${game.players.length} eligible players
-              </span>
-            </span>
-            <span style="font-size:18px">
-              ${expanded ? "−" : "+"}
-            </span>
-          </button>
-
-          <div style="
-            display:grid;
-            grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
-            gap:14px;
-            padding:0 12px 12px;
-          ">
-            ${teamSections}
-          </div>
-
-          <div style="padding:0 12px 12px;text-align:center">
-            <span class="g-muted g-small">
-              ${expanded ? "Click matchup to collapse" : "Click matchup to see all players"}
-            </span>
-          </div>
-        </section>
-      `;
-    }).join("");
-  }
-
-  function slipHTML() {
+  function slipHTML(context) {
     if (isComplete()) return "";
     const who = memberName(memberIdForPick(currentPickNo()));
+
     if (state.confirming) {
-      const p = prop(state.confirming.propId);
+      const c = state.confirming;
       return `<div class="g-slip g-slip--done" role="status"><span class="g-slip__check">${icon("check")}</span>
-        <div class="g-slip__txt"><b>Pick confirmed</b><p>${esc(memberName(state.confirming.memberId))} takes ${esc(pickLabel(p, state.confirming.side))} at ${fmtOdds(oddsFor(p, state.confirming.side))}</p></div></div>`;
+        <div class="g-slip__txt"><b>Pick confirmed</b><p>${esc(memberName(c.memberId))} takes ${esc(pickLabel(c))} at ${fmtOdds(c.odds)}</p></div></div>`;
     }
+
     if (state.selection) {
-      const p = prop(state.selection.propId);
-      const s = state.selection.side;
-      const odds = oddsFor(p, s);
-      return `<div class="g-slip" role="region" aria-label="Pick slip">${headshot(p, true)}
-        <div class="g-slip__txt"><b>${esc(p.player)} · <em>${s.toUpperCase()} ${p.line} ${STAT_LABEL[p.stat]}</em> · ${fmtOdds(odds)}</b><p>Pick ${currentPickNo()} for ${esc(who)} · ${CONFIG.stake} Credits to win ${payout(odds)}</p></div>
-        <div class="g-slip__btns"><button class="btn btn--ghost" type="button" data-action="cancel">Cancel</button><button class="btn btn--accent" type="button" data-action="confirm" data-key="confirm">${icon("check")}Confirm pick</button></div></div>`;
+      const sel = state.selection;
+      const game = findGame(sel.espn_game_id);
+      const elsewhere = context !== "game" || state.gameId !== sel.espn_game_id;
+      const where = elsewhere && game
+        ? ` · <a class="g-linkbtn" href="${groupHash(`game/${encodeURIComponent(game.id)}`)}">${esc(game.away)} @ ${esc(game.home)}</a>`
+        : "";
+      return `<div class="g-slip" role="region" aria-label="Pick slip">${headshot(sel, true)}
+        <div class="g-slip__txt"><b>${esc(sel.player_name)} · <em>${sel.side.toUpperCase()} ${esc(sel.line)} ${marketInfo(sel.market).label}</em> · ${fmtOdds(sel.odds)}</b><p>${esc(sel.team_abbr || "")}${where} · Pick ${currentPickNo()} for ${esc(who)} · ${CONFIG.stake} Credits to win ${payout(sel.odds)}</p></div>
+        <div class="g-slip__btns"><button class="btn btn--ghost" type="button" data-action="cancel" data-key="cancel">Cancel</button><button class="btn btn--accent" type="button" data-action="confirm" data-key="confirm" ${canPick() ? "" : "disabled"}>${icon("check")}Confirm pick</button></div></div>`;
     }
+
+    if (state.clock.waiting) return `<div class="g-slip g-slip--hint">${waitingText()}</div>`;
     if (state.clock.expired) return `<div class="g-slip g-slip--hint">${esc(who)}'s time ran out. The best available prediction is being auto-drafted.</div>`;
-    return `<div class="g-slip g-slip--hint">Select Over or Under on a prediction to make ${esc(who)}'s pick.</div>`;
+    if (context === "game") return `<div class="g-slip g-slip--hint">Choose a stat, then select Over or Under to make ${esc(who)}'s pick.</div>`;
+    return `<div class="g-slip g-slip--hint">Choose a game below, then select Over or Under to make ${esc(who)}'s pick.</div>`;
   }
 
   function draftHTML() {
-    const open = PROPS.filter((p) => !takenBy(p.id)).length;
-
-    let list = PROPS.filter(
-      (p) => state.filter === "all" || p.stat === state.filter
-    );
-
-    if (state.hideDrafted) {
-      list = list.filter((p) => !takenBy(p.id));
-    }
-
-    const chip = (key, label) =>
-      `<button class="chip${state.filter === key ? " is-active" : ""}" type="button" aria-pressed="${state.filter === key}" data-action="filter" data-filter="${key}" data-key="filter-${key}">${label}</button>`;
-
-    const chips = `
-      <div class="chips" role="group" aria-label="Filter predictions">
-        ${chip("all", "All props")}
-        ${chip("pts", "Points")}
-        ${chip("reb", "Rebounds")}
-        ${chip("ast", "Assists")}
-        <button class="chip${state.hideDrafted ? " is-active" : ""}" type="button" aria-pressed="${state.hideDrafted}" data-action="hide-drafted" data-key="hide">Hide drafted</button>
-      </div>`;
-
     const cur = currentPickNo();
 
     const order = state.order.map((id, i) => {
@@ -1268,15 +1168,12 @@
       const isNow = !isComplete() && memberIdForPick(cur) === id;
 
       let note;
-
-      if (isNow) note = state.clock.expired ? "Time expired" : "On the clock";
+      if (isNow) note = state.clock.waiting ? "Up first" : state.clock.expired ? "Time expired" : "On the clock";
       else if (nxt === null) note = `Done · ${made} of ${CONFIG.rounds}`;
       else if (nxt === cur + 1) note = `Next · pick ${nxt}`;
       else note = `Pick ${nxt}`;
 
-      const you = id === CONFIG.youId
-        ? ` <span class="you">· You</span>`
-        : "";
+      const you = id === CONFIG.youId ? ` <span class="you">· You</span>` : "";
 
       return `<li class="${isNow ? "is-now" : nxt === null ? "is-dim" : ""}">
         <span class="pos">${i + 1}</span>
@@ -1291,8 +1188,6 @@
 
     const hist = state.picks.length
       ? state.picks.slice().reverse().map((pk) => {
-          const p = prop(pk.propId);
-
           const res = pk.result
             ? `<span class="g-res g-res--${pk.result}">${pk.result === "win" ? "Won" : "Lost"}</span>`
             : "";
@@ -1300,60 +1195,33 @@
           return `<li>
             <span class="no">#${pk.n}</span>
             <span>
-              ${esc(p.player)}
-              <span class="g-muted">${cap(pk.side)} ${p.line} ${STAT_SHORT[p.stat]}</span>
+              ${esc(pk.player_name)}
+              <span class="g-muted">${sideName(pk.side)} ${esc(pk.line)} ${marketInfo(pk.market).short}</span>
               <br>
               <span class="who">
-                ${esc(memberName(pk.memberId))}
+                ${esc(memberName(pk.memberId))} · ${esc(pk.team_abbr || "")}
                 ${pk.auto ? '<span class="g-auto">AUTO</span>' : ""}
               </span>
             </span>
-            <span class="odds">${fmtOdds(oddsFor(p, pk.side))}${res}</span>
+            <span class="odds">${fmtOdds(pk.odds)}${res}</span>
           </li>`;
         }).join("")
       : `<li class="g-faint">No picks yet.</li>`;
-
-    // Real players expected to participate in upcoming NBA games.
-    const eligiblePlayersSection = `
-      <section class="g-eligible">
-        <div class="g-sectionhead">
-          <div>
-            <h2 class="block__title">Eligible Players</h2>
-            <p class="g-muted g-small">
-              ${eligiblePlayers.length} players across upcoming games
-            </p>
-          </div>
-        </div>
-
-        ${eligibleGamesHTML()}
-      </section>`;
 
     return `
       ${draftClockHTML()}
       ${boardHTML()}
 
-      ${eligiblePlayersSection}
-
       <div class="g-draft">
         <div>
           <div class="g-sectionhead">
             <div>
-              <h2 class="block__title">Available predictions</h2>
-              <p class="g-muted g-small">
-                ${open} of ${PROPS.length} open · Each pick risks ${CONFIG.stake} Credits
-                ${playersLoaded ? ` · ${allPlayers.length} real players loaded` : playersLoading ? " · Loading player directory..." : playersError ? " · Player directory unavailable" : " · Player directory not loaded"}
-              </p>
+              <h2 class="block__title">Make a pick</h2>
+              <p class="g-muted g-small">DraftKings lines · Each pick risks ${CONFIG.stake} Credits</p>
             </div>
           </div>
-
-          ${slipHTML()}
-          ${chips}
-
-          ${
-            list.length
-              ? `<div class="g-props">${list.map(propCardHTML).join("")}</div>`
-              : `<div class="g-empty">No predictions match this filter.</div>`
-          }
+          ${slipHTML("draft")}
+          ${gamesGridHTML()}
         </div>
 
         <aside class="g-col g-col--tight">
@@ -1376,6 +1244,176 @@
           </section>
         </aside>
       </div>`;
+  }
+
+  /* ---------- Game: player predictions ---------- */
+  function draftBarHTML() {
+    if (isComplete()) {
+      return `<div class="g-dbar is-done"><span class="g-otc"><i></i>Draft complete</span><span class="g-muted g-small">All ${totalPicks()} picks are locked.</span><button class="g-linkbtn" type="button" data-action="tab" data-tab="draft">Draft board</button></div>`;
+    }
+    const n = currentPickNo();
+    const who = memberIdForPick(n);
+    return `<div class="g-dbar ${clockStateClass()}" data-clock-root>
+      ${avatar(who)}
+      <span class="g-dbar__who"><span class="g-otc"><i></i>${turnLabel()}</span><b>${esc(memberName(who))}</b></span>
+      <span class="g-dbar__meta g-muted g-small">Round ${roundOf(n)} · Pick ${n} of ${totalPicks()}</span>
+      <button class="g-linkbtn" type="button" data-action="tab" data-tab="draft">Draft board</button>
+      ${ringHTML(48)}
+    </div>`;
+  }
+
+  function matchHeaderHTML(gm) {
+    const live = isLiveGame(gm);
+    const win = pickWindow(gm);
+    const windowState = pickWindowState(gm);
+    const windowText = windowState === "open"
+      ? `Picks close ${formatMoment(win.closes)}`
+      : windowState === "upcoming" ? `Picks open ${formatMoment(win.opens)}` : "Picks closed";
+    const team = (abbr, name, score, home) => `<div class="g-match__team${home ? " g-match__team--home" : ""}">
+        <img src="${logo(abbr)}" alt="">
+        <span><b>${esc(abbr)}</b><small>${esc(name)}</small></span>
+        ${live ? `<strong class="g-match__score">${score}</strong>` : ""}
+      </div>`;
+
+    return `<section class="g-match" aria-label="${esc(gm.awayName)} at ${esc(gm.homeName)}">
+      <div class="g-match__teams">
+        ${team(gm.away, gm.awayName, gm.awayScore, false)}
+        <span class="g-match__at" aria-hidden="true">@</span>
+        ${team(gm.home, gm.homeName, gm.homeScore, true)}
+      </div>
+      <div class="g-match__meta">
+        <span class="g-game__time">${esc(formatGameTime(gm))}</span>
+        <span class="g-tag${live ? " g-tag--live" : ""}">${gameStatusLabel(gm)}</span>
+        <span class="g-muted g-small">${esc(windowText)}</span>
+      </div>
+    </section>`;
+  }
+
+  function teamSwitchHTML(teams, selected, gameId) {
+    const buttons = teams.map((t) => {
+      const count = gamePlayers(gameId).filter((p) => p.team_abbr === t.abbr).length;
+      return `<button class="g-teambtn" type="button" data-action="team" data-team="${esc(t.abbr)}" data-key="team-${esc(t.abbr)}" aria-pressed="${t.abbr === selected}">
+        <img src="${logo(t.abbr)}" alt="">
+        <span class="g-teambtn__name">${esc(t.name)}</span>
+        <small>${count ? `${count} players` : esc(t.abbr)}</small>
+      </button>`;
+    }).join("");
+    return `<div class="g-teamswitch" role="group" aria-label="Choose a team">${buttons}</div>`;
+  }
+
+  function playerCardHTML(gameId, player) {
+    const key = playerKey(player);
+    const market = selectedMarket(player);
+    const info = marketInfo(market);
+    const pair = marketOutcomes(player, market);
+    const anyLines = hasLines(player);
+    const pk = takenBy(key, market);
+    const sel = state.selection;
+    const selSide = sel && String(sel.player_id) === key && sel.market === market ? sideKey(sel.side) : null;
+    const pickable = canPick() && isGamePickable(gameId);
+    const sub = [player.team_abbr, player.position, player.role ? cap(String(player.role)) : ""].filter(Boolean).map(esc).join(" · ");
+    const linesDiffer = pair && pair.over && pair.under && pair.over.line !== pair.under.line;
+
+    const stats = MARKETS.map((m) => {
+      const available = Boolean(marketOutcomes(player, m.key));
+      return `<button class="g-stat${available ? "" : " is-na"}" type="button" data-action="stat" data-player="${esc(key)}" data-market="${m.key}" data-key="stat-${esc(key)}-${m.key}" aria-pressed="${m.key === market}" aria-label="${m.label}${available ? "" : ", no line available"}" title="${m.label}${available ? "" : " · no line"}">${m.short}</button>`;
+    }).join("");
+
+    const line = pair
+      ? `<span>${info.label}</span><b>${esc((pair.over || pair.under).line)}</b>`
+      : `<span>${info.label}</span><em>${anyLines ? "No line" : "No lines yet"}</em>`;
+
+    let action;
+    if (pk) {
+      action = `<div class="g-drafted">${avatar(pk.memberId, "g-av--sm")}<span><b>${esc(memberName(pk.memberId))}</b> drafted</span><em>${pk.side.toUpperCase()} ${esc(pk.line)} · ${fmtOdds(pk.odds)}</em></div>`;
+    } else {
+      const side = (s) => {
+        const o = pair && pair[s];
+        const label = s === "over" ? "Over" : "Under";
+        const disabled = !pickable || !o || !isNum(o.odds);
+        const aria = o ? `${label} ${o.line} ${info.label}, odds ${fmtOdds(o.odds)}` : `${label}, no ${info.label.toLowerCase()} line`;
+        return `<button class="g-side g-side--${s}" type="button" data-action="side" data-player="${esc(key)}" data-side="${s}" data-key="side-${esc(key)}-${s}" aria-pressed="${selSide === s}" aria-label="${esc(aria)}" ${disabled ? "disabled" : ""}><span><i aria-hidden="true">${s === "over" ? "▲" : "▼"}</i>${label.toUpperCase()}${linesDiffer && o ? ` ${esc(o.line)}` : ""}</span><b>${o ? fmtOdds(o.odds) : "—"}</b></button>`;
+      };
+      action = `<div class="g-sides" role="group" aria-label="Over or Under">${side("over")}${side("under")}</div>`;
+    }
+
+    const note = !anyLines
+      ? "No DraftKings lines are available for this player right now."
+      : !pair ? `No DraftKings ${info.label.toLowerCase()} line right now.` : "";
+
+    return `<article class="g-pcard${selSide ? " is-selected" : ""}${pk ? " is-taken" : ""}${anyLines ? "" : " is-off"}" data-player-id="${esc(key)}">
+      <div class="g-pcard__head">
+        ${headshot(player)}
+        <div class="g-pcard__who">
+          <span class="g-pcard__name">${esc(player.player_name || "Unknown player")}</span>
+          <span class="g-pcard__sub">${sub}</span>
+        </div>
+        <div class="g-pcard__line">${line}</div>
+      </div>
+      <div class="g-stats" role="group" aria-label="Stat for ${esc(player.player_name || "player")}">${stats}</div>
+      ${action}
+      ${note ? `<p class="g-pcard__note">${esc(note)}</p>` : ""}
+    </article>`;
+  }
+
+  function playersHTML(gm, abbr, teamName) {
+    const game = propsGame(gm.id);
+
+    if (!game) {
+      if (!playerPropsLoaded) {
+        return playerPropsError
+          ? `<div class="g-empty">Unable to load player lines right now. We'll try again shortly.</div>`
+          : `<div class="g-empty">Loading DraftKings lines...</div>`;
+      }
+
+      const windowState = pickWindowState(gm);
+      if (windowState === "upcoming") {
+        return `<div class="g-empty">Player lines for this game open ${esc(formatMoment(pickWindow(gm).opens))}, ${CONFIG.pickWindowOpensMinutes / 60} hours before tipoff. Each team's eight eligible players appear then.</div>`;
+      }
+      if (windowState === "closed") {
+        return `<div class="g-empty">Picks for this game are closed.</div>`;
+      }
+      return `<div class="g-empty">DraftKings lines for this game aren't posted yet. Bluff checks for new lines every ${PLAYER_PROPS_REFRESH_SECONDS / 60} minutes.</div>`;
+    }
+
+    const players = game.players.filter((p) => p.team_abbr === abbr);
+
+    if (!players.length) {
+      return `<div class="g-empty">No eligible ${esc(teamName)} players right now.</div>`;
+    }
+
+    const withLines = players.filter(hasLines).length;
+    const closed = !isGamePickable(gm.id);
+
+    return `
+      <p class="g-muted g-small g-pgrid__meta">${players.length} eligible players · ${withLines} with DraftKings lines${closed ? " · Picks closed" : ""}</p>
+      <div class="g-pgrid">${players.map((p) => playerCardHTML(gm.id, p)).join("")}</div>`;
+  }
+
+  function gameHTML() {
+    const back = `<a class="g-back g-back--game" href="${groupHash("overview")}">${icon("chevron")}All games</a>`;
+    const gm = findGame(state.gameId);
+
+    if (!gm) {
+      if (!gamesLoaded) return `${back}<div class="g-empty">Loading game...</div>`;
+      return `${back}<div class="g-empty">This game isn't on the current schedule.</div>`;
+    }
+
+    const teams = [
+      { abbr: gm.away, name: gm.awayName },
+      { abbr: gm.home, name: gm.homeName }
+    ];
+    const chosen = state.teamByGame[gm.id];
+    const selected = teams.some((t) => t.abbr === chosen) ? chosen : teams[0].abbr;
+    const selectedTeam = teams.find((t) => t.abbr === selected);
+
+    return `
+      ${back}
+      ${matchHeaderHTML(gm)}
+      ${draftBarHTML()}
+      ${slipHTML("game")}
+      ${teamSwitchHTML(teams, selected, gm.id)}
+      ${playersHTML(gm, selected, selectedTeam.name)}`;
   }
 
   /* ---------- Leaderboard ---------- */
@@ -1410,7 +1448,7 @@
       <div class="g-lbwrap"><table class="g-lb"><caption class="visually-hidden">Group leaderboard</caption>
         <thead><tr><th scope="col">Rank</th><th scope="col">Member</th><th scope="col" class="r">Net Credits</th><th scope="col" class="r">W</th><th scope="col" class="r">L</th><th scope="col" class="r">Win %</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <p class="g-note">Demo: “Simulate” settles drafted picks with random results weighted by each player's last 5 games. Wins pay at the listed odds.</p>`;
+      <p class="g-note">Demo: “Simulate” settles drafted picks at random, weighted by the DraftKings implied probability of each pick. Wins pay at the drafted odds.</p>`;
   }
 
   /* ---------- Members ---------- */
@@ -1453,7 +1491,9 @@
     const focusKey = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
 
     const panels = { overview: overviewHTML, draft: draftHTML, leaderboard: leaderboardHTML, members: membersHTML };
-    root.innerHTML = `${headerHTML()}<div id="g-panel" role="tabpanel" aria-labelledby="g-tab-${state.tab}">${panels[state.tab]()}</div>`;
+    const body = state.view === "game" ? gameHTML() : panels[state.tab]();
+    const labelledBy = state.view === "game" ? "g-tab-overview" : `g-tab-${state.tab}`;
+    root.innerHTML = `${headerHTML()}<div id="g-panel" role="tabpanel" aria-labelledby="${labelledBy}">${body}</div>`;
     freshPick = 0;
 
     if (focusKey) {
@@ -1475,7 +1515,7 @@
     });
     const cls = clockStateClass();
     root.querySelectorAll("[data-clock-root]").forEach((el) => {
-      el.classList.remove("is-low", "is-expired", "is-paused");
+      el.classList.remove("is-low", "is-expired", "is-paused", "is-waiting");
       if (cls && cls !== "is-done") el.classList.add(cls);
     });
   }
@@ -1522,9 +1562,11 @@
      ======================================================= */
   function setTab(tab) {
     if (!TABS.includes(tab)) return;
+    state.view = "tab";
+    state.gameId = null;
     state.tab = tab;
     state.menuOpen = false;
-    history.replaceState(null, "", `#groups/${state.groupId}/${tab}`);
+    history.replaceState(null, "", groupHash(tab));
     render();
     const tabs = app().querySelector(".g-tabs");
     if (tabs) {
@@ -1549,51 +1591,35 @@
 
     if (a === "tab") setTab(el.dataset.tab);
     else if (a === "menu") { state.menuOpen = !state.menuOpen; render(); }
-    else if (a === "side") selectSide(el.dataset.prop, el.dataset.side);
+    else if (a === "team") selectTeam(el.dataset.team);
+    else if (a === "stat") selectStat(el.dataset.player, el.dataset.market);
+    else if (a === "side") selectSide(state.gameId, el.dataset.player, el.dataset.side);
     else if (a === "cancel") { state.selection = null; render(); }
     else if (a === "confirm") confirmSelection();
     else if (a === "pause") togglePause();
     else if (a === "restart") restartDraft();
-    else if (a === "filter") { state.filter = el.dataset.filter; render(); }
-    else if (a === "hide-drafted") { state.hideDrafted = !state.hideDrafted; render(); }
     else if (a === "simulate") simulateResults();
     else if (a === "copy-code") { state.menuOpen = false; render(); copyInviteCode(); }
     else if (a === "invite") { state.menuOpen = false; render(); toast(`Invites are coming soon. Share code ${group().inviteCode} for now.`); }
     else if (a === "leave") { state.menuOpen = false; render(); toast("Leaving a group is disabled in this prototype."); }
     else if (a === "soon") { state.menuOpen = false; render(); toast(el.dataset.msg); }
-    else if (a === "toggle-eligible-game") {
-      const gameId = el.dataset.game;
-
-      state.expandedEligibleGameId =
-        state.expandedEligibleGameId === gameId ? null : gameId;
-
-      render();
-    }
-    else if (a === "expand-stats") {
-      state.expandedPropId =
-        state.expandedPropId === el.dataset.prop ? null : el.dataset.prop;
-      render();
-    }
-    else if (a === "stats-view") {
-      state.statsViews[el.dataset.prop] = el.dataset.view;
-      render();
-    }
   });
 
   document.addEventListener("keydown", (e) => {
     if (!mounted || !state) return;
     if (e.key === "Escape" && state.menuOpen) { state.menuOpen = false; render(); }
     if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && e.target.classList && e.target.classList.contains("g-tab")) {
-      const i = TABS.indexOf(state.tab) + (e.key === "ArrowRight" ? 1 : -1);
+      const current = state.view === "game" ? "overview" : state.tab;
+      const i = TABS.indexOf(current) + (e.key === "ArrowRight" ? 1 : -1);
       setTab(TABS[(i + TABS.length) % TABS.length]);
       app().querySelector(`#g-tab-${state.tab}`).focus();
     }
   });
 
-  // Draft clock: one interval for the whole prototype.
+  // Draft clock: one interval for the whole page.
   setInterval(() => {
     if (!state) return;
-    if (!isComplete() && !state.clock.expired && !state.confirming && state.clock.pausedLeft === null && secondsLeft() <= 0) {
+    if (!isComplete() && !state.clock.expired && !state.clock.waiting && !state.confirming && state.clock.pausedLeft === null && secondsLeft() <= 0) {
       onExpire();
       return;
     }
@@ -1602,40 +1628,30 @@
 
   // Refresh from the backend cache, not directly from ESPN.
   setInterval(() => {
-    if (mounted && (!gamesLastUpdated || Date.now() - gamesLastUpdated >= CONFIG.gamesRefreshSeconds * 1000 - 1000)) {
+    if (mounted && (!gamesLastUpdated || Date.now() - gamesLastUpdated >= CONFIG.gamesRefreshSeconds * 1000)) {
       fetchGames();
     }
   }, CONFIG.gamesRefreshSeconds * 1000);
 
-  // Refresh the cached player directory every five minutes.
+  // Refresh player props from the Bluff backend cache.
   setInterval(() => {
-    if (
-      mounted &&
-      (!playersLastUpdated ||
-        Date.now() - playersLastUpdated >= CONFIG.playersRefreshSeconds * 1000 - 1000)
-    ) {
-      fetchPlayers();
-    }
-  }, CONFIG.playersRefreshSeconds * 1000);
-
-  // Refresh eligible players from the Bluff backend cache.
-  setInterval(() => {
-    if (
-      mounted &&
-      (!eligiblePlayersLastUpdated ||
-        Date.now() - eligiblePlayersLastUpdated >= CONFIG.eligiblePlayersRefreshSeconds * 1000 - 1000)
-    ) {
-      fetchEligiblePlayers();
-    }
-  }, CONFIG.eligiblePlayersRefreshSeconds * 1000);
+    if (mounted) fetchPlayerProps();
+  }, PLAYER_PROPS_REFRESH_SECONDS * 1000);
 
   /* =======================================================
-     8. ROUTING (#groups/<id>[/<tab>])
+     8. ROUTING (#groups/<id>[/<tab>] and #groups/<id>/game/<gameId>)
      ======================================================= */
   function parseHash() {
     const parts = (location.hash || "").slice(1).split("/");
     if (parts[0] !== "groups" || !parts[1]) return null;
-    return { groupId: parts[1], tab: TABS.includes(parts[2]) ? parts[2] : "overview" };
+
+    const groupId = decodeURIComponent(parts[1]);
+
+    if (parts[2] === "game" && parts[3]) {
+      return { groupId, view: "game", tab: "overview", gameId: decodeURIComponent(parts[3]) };
+    }
+
+    return { groupId, view: "tab", tab: TABS.includes(parts[2]) ? parts[2] : "overview", gameId: null };
   }
 
   function onRoute() {
@@ -1657,7 +1673,9 @@
       createState(route.groupId);
     }
 
+    state.view = route.view;
     state.tab = route.tab;
+    state.gameId = route.gameId;
     state.menuOpen = false;
     mounted = true;
 
@@ -1675,24 +1693,8 @@
       fetchGames();
     }
 
-    // Load the player directory and refresh it when stale.
-    if (
-      !playersLoaded ||
-      !playersLastUpdated ||
-      Date.now() - playersLastUpdated >= CONFIG.playersRefreshSeconds * 1000
-    ) {
-      fetchPlayers();
-    }
-
-    // Load eligible players and refresh them when stale.
-    if (
-      !eligiblePlayersLoaded ||
-      !eligiblePlayersLastUpdated ||
-      Date.now() - eligiblePlayersLastUpdated >=
-        CONFIG.eligiblePlayersRefreshSeconds * 1000
-    ) {
-      fetchEligiblePlayers();
-    }
+    // Load player props; the cached response is reused until it is stale.
+    fetchPlayerProps();
   }
 
   window.addEventListener("hashchange", onRoute);
