@@ -140,8 +140,8 @@
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="x_long_posts" ${c.x_long_posts ? "checked" : ""}><span>Bluff's X account has Premium (posts longer than 280 characters)</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="injury_report.enabled" ${c.injury_report.enabled ? "checked" : ""}><span>Team vs. team injury report before each game</span></label>
         ${num("injury_report.hours_before_tip", "Injury report: hours before tip-off")}
-        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.enabled" ${c.player_status.enabled ? "checked" : ""}><span>Player status updates (game day)</span></label>
-        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.reply_to_report" ${c.player_status.reply_to_report ? "checked" : ""}><span>Post status updates as replies under that game's injury report</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.enabled" ${c.player_status.enabled ? "checked" : ""}><span>Player status updates (game day, every rostered player, each its own post)</span></label>
+        ${num("timely_daily_cap", "Time-sensitive posts per day (reports, status, lineups, tournament)")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="lineups.enabled" ${c.lineups.enabled ? "checked" : ""}><span>Confirmed lineup alerts</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="tournament.enabled" ${c.tournament.enabled ? "checked" : ""}><span>NBA Cup, Play-In and playoff updates</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="standings.enabled" ${c.standings.enabled ? "checked" : ""}><span>New No. 1 seeds</span></label>

@@ -235,10 +235,7 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
         team = row["team"]
         if team not in playing:
             continue                                         # only game-day news
-        avg = ctx.season_avg(pid) or {}
-        if float(avg.get("pts") or 0) < P["min_ppg"]:
-            continue
-        start, g = playing[team]
+        start, g = playing[team]               # any rostered player counts, whatever his stats (or none)
         if new is None:
             change = "removed"
         elif old is None:
@@ -258,7 +255,7 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
                  "day": _day_name(start), "valid_until": _iso(start), "verified": not reasons, "verify_notes": reasons,
                  "matchup": {"away": g["visitor_abbreviation"], "home": g["home_abbreviation"]}}
         events.append({"dedupe_key": f"status:{pid}:{g['id']}:{old or 'none'}>{new or 'none'}", "kind": "player_status",
-                       "score": 80 + int(float(avg.get("pts") or 0)), "game_id": str(g["id"]), "player_id": pid, "team_abbr": team,
+                       "score": 80, "game_id": str(g["id"]), "player_id": pid, "team_abbr": team,
                        "facts": facts})
     return events, snap
 

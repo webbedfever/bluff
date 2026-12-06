@@ -1,7 +1,7 @@
 """Time-sensitive Sportsroom posts and automatic publishing.
 
 Team vs. team injury reports (several games, only the two teams of each game, free-tier length),
-player status updates as their own posts (threaded under the right game's report), confirmed
+player status updates as their own standalone posts (any rostered player, whatever his stats), confirmed
 lineups, tournament updates, standings, surprising records, and per-category auto-publishing that
 never publishes unverified data and never posts twice.
 """
@@ -119,18 +119,21 @@ def test_crowded_reports_still_fit_the_free_tier():
 # ---------------------------------------------------------
 
 def test_status_changes_become_their_own_short_posts():
-    c = ctx(avg={**AVG, "16": {"pts": 2.0}})
+    c = ctx(avg={**AVG, "16": {"pts": 2.0}})          # Adams averages 2 points: still covered
     first, snap = detect_live.status_updates(games(), feeds(BASE), {}, ROSTERS, c, config.DEFAULTS, NOW)
     assert first == [] and snap["players"]["41"]["status"] == "questionable"   # first look: snapshot only
     later = NOW + timedelta(minutes=10)
     changed = dict(BASE, SAS=[espn_row("41", "Victor Wembanyama", "Doubtful", "Calf")],
-                   HOU=[espn_row("16", "Steven Adams", "Questionable", "Ankle")],         # bench player: not news
+                   HOU=[espn_row("16", "Steven Adams", "Questionable", "Ankle")],         # bench player: news too
                    LAL=[espn_row("51", "LeBron James", "Questionable", "Foot")])          # not playing today
     fd = feeds(changed)
     fd["injuries_at"] = later
     ev, snap2 = detect_live.status_updates(games(), fd, snap, ROSTERS, c, config.DEFAULTS, later)
-    assert [e["facts"]["player"]["name"] for e in ev] == ["Victor Wembanyama"]
-    f = ev[0]["facts"]
+    assert sorted(e["facts"]["player"]["name"] for e in ev) == ["Steven Adams", "Victor Wembanyama"]
+    assert len({e["score"] for e in ev}) == 1                                   # no ranking by points either
+    adams = next(e["facts"] for e in ev if e["facts"]["player"]["name"] == "Steven Adams")
+    assert writer.template_write(adams, "k")["caption"] == f"Steven Adams (ankle) upgraded to questionable {adams['day']}."
+    f = next(e["facts"] for e in ev if e["facts"]["player"]["name"] == "Victor Wembanyama")
     assert f["change"] == "downgraded" and f["game_id"] == "g2" and f["verified"] is True
     d = writer.template_write(f, "k")
     assert d["caption"] == f"Victor Wembanyama (calf) downgraded to doubtful {f['day']}."
@@ -223,8 +226,8 @@ class FakeX:
         monkeypatch.setenv("X_ACCOUNT_HANDLE", "bluffsportsapp")
         monkeypatch.setattr(xclient, "create_post", self.create)
 
-    def create(self, db, text, reply_to=None):
-        self.posts.append({"text": text, "reply_to": reply_to})
+    def create(self, db, text, reply_to=None, **extra):
+        self.posts.append({"text": text, "reply_to": reply_to, "extra": extra})
         return str(9100 + len(self.posts))
 
 
@@ -238,7 +241,7 @@ def run_scan(db, rows, at, gs=None, ctx_=None):
     db.commit()
 
 
-def test_reports_and_status_updates_publish_themselves_threaded_under_the_right_game(db_url, monkeypatch):
+def test_reports_and_status_updates_publish_themselves_as_independent_posts(db_url, monkeypatch):
     db_module.init_db(db_url)
     x = FakeX(monkeypatch)
     with db_module.SessionLocal() as db:
@@ -246,14 +249,14 @@ def test_reports_and_status_updates_publish_themselves_threaded_under_the_right_
         reports = db.scalars(select(Story).where(Story.kind == "matchup_injury_report").order_by(Story.id)).all()
         assert [r.status for r in reports] == ["published", "published"] and len(x.posts) == 2
         assert all(r.approved_by == "auto" for r in reports) and all(p["reply_to"] is None for p in x.posts)
-        mem_sas = next(r for r in reports if json.loads(r.facts_json)["game_id"] == "g2")
         # A scan later the same feed again: no new posts. Then Wembanyama is downgraded.
         run_scan(db, BASE, NOW)
         assert len(x.posts) == 2
         run_scan(db, dict(BASE, SAS=[espn_row("41", "Victor Wembanyama", "Doubtful", "Calf")]), NOW + timedelta(minutes=10))
         upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
-        assert upd.status == "published" and upd.follow_up_of == mem_sas.id
-        assert x.posts[-1]["reply_to"] == mem_sas.x_post_id and x.posts[-1]["text"].startswith("Victor Wembanyama (calf) downgraded to doubtful")
+        assert upd.status == "published" and upd.follow_up_of is None and upd.x_post_id
+        assert x.posts[-1] == {"text": upd.caption, "reply_to": None, "extra": {}}           # no reply, no quote, no thread
+        assert upd.caption.startswith("Victor Wembanyama (calf) downgraded to doubtful") and "\n" not in upd.caption
         assert len(x.posts) == 3                                                # the full report wasn't posted again
         assert db.scalar(select(StoryPublish).where(StoryPublish.story_id == upd.id)).user_id == "auto"
 
@@ -292,7 +295,7 @@ def test_auto_publish_respects_settings_and_never_publishes_unverified_data(db_u
     # The manual path still works for it.
     assert client.post(f"/api/studio/stories/{upd.id}/decision", json={"action": "approve"}, headers=boss).status_code == 200
     assert client.post(f"/api/studio/stories/{upd.id}/publish", json={}, headers=boss).status_code == 200
-    assert len(x.posts) == 2 and x.posts[-1]["reply_to"] == "9101"            # under the HOU @ PHX report
+    assert len(x.posts) == 2 and x.posts[-1]["reply_to"] is None             # its own post, even though the report is out
 
 
 def test_game_stories_stay_manual_by_default(db_url, monkeypatch):
@@ -319,5 +322,103 @@ def test_status_update_is_standalone_when_the_report_never_went_out(db_url, monk
         run_scan(db, dict(BASE, SAS=[espn_row("41", "Victor Wembanyama", "Out", "Calf")]), NOW + timedelta(minutes=10))
         upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
         assert upd.status == "published" and upd.follow_up_of is None
-        assert x.posts == [{"text": upd.caption, "reply_to": None}]          # one short standalone post, no report
+        assert x.posts == [{"text": upd.caption, "reply_to": None, "extra": {}}]   # one short standalone post, no report
         assert writer.x_length(upd.caption) <= writer.CAPTION_MAX
+
+
+# ---------------------------------------------------------
+# No stats threshold; no threads; no repeats
+# ---------------------------------------------------------
+
+DEEP = {"HOU": [("11", "Fred VanVleet"), ("17", "Two Way Guy")], "PHX": [("21", "Devin Booker"), ("23", "Rookie Nostats")]}
+DEEP_ROSTERS = {a: {"players": [{"id": i, "name": n} for i, n in rows]} for a, rows in DEEP.items()}
+DEEP_AVG = {"11": {"pts": 17.0, "gp": 20}, "17": {"pts": 0.0, "gp": 2}, "21": {"pts": 26.0, "gp": 20}}   # 23: no history at all
+
+
+def test_players_with_low_zero_or_no_stats_are_in_reports_and_updates():
+    c = ctx(avg=DEEP_AVG)
+    rows = {"HOU": [espn_row("17", "Two Way Guy", "Out", "Hamstring")], "PHX": [espn_row("23", "Rookie Nostats", "Questionable", "Illness")]}
+    rep = detect_live.matchup_reports([games()[0]], feeds(rows), DEEP_ROSTERS, c, config.DEFAULTS, NOW)
+    assert len(rep) == 1 and rep[0]["facts"]["verified"] is True
+    cap = writer.template_write(rep[0]["facts"], "k")["caption"]
+    assert "Two Way Guy - Out" in cap and "Rookie Nostats - Questionable" in cap
+    _, snap = detect_live.status_updates([games()[0]], feeds(rows), {}, DEEP_ROSTERS, c, config.DEFAULTS, NOW)
+    later = NOW + timedelta(minutes=10)
+    changed = {"HOU": [espn_row("17", "Two Way Guy", "Questionable", "Hamstring")],          # upgraded
+               "PHX": [espn_row("23", "Rookie Nostats", "Out", "Illness"),                     # ruled out
+                       espn_row("21", "Devin Booker", "Probable", "Ankle")]}                   # newly listed
+    fd = feeds(changed)
+    fd["injuries_at"] = later
+    ev, snap = detect_live.status_updates([games()[0]], fd, snap, DEEP_ROSTERS, c, config.DEFAULTS, later)
+    got = {e["facts"]["player"]["name"]: e["facts"]["change"] for e in ev}
+    assert got == {"Two Way Guy": "upgraded", "Rookie Nostats": "downgraded", "Devin Booker": "listed"}
+    assert all(e["facts"]["verified"] for e in ev)
+    for e in ev:
+        d = writer.template_write(e["facts"], "k")
+        assert "\n" not in d["caption"] and writer.x_length(d["caption"]) <= writer.CAPTION_MAX
+        assert writer.check(d, e["facts"], ([n for _, n in DEEP["HOU"] + DEEP["PHX"]], ALL)) == []
+    # Becomes available: gone for two checks in a row -> one "off the report" update.
+    for minutes, expect in ((20, []), (30, ["removed"])):
+        fd2 = feeds({"HOU": changed["HOU"], "PHX": changed["PHX"][1:]})
+        fd2["injuries_at"] = NOW + timedelta(minutes=minutes)
+        ev, snap = detect_live.status_updates([games()[0]], fd2, snap, DEEP_ROSTERS, c, config.DEFAULTS, NOW + timedelta(minutes=minutes))
+        assert [e["facts"]["change"] for e in ev] == expect
+    # Still verified against the roster: a name that isn't on the team stays unverified (manual review).
+    stray = {"HOU": [espn_row("88", "Not On Team", "Out")], "PHX": []}
+    assert detect_live.matchup_reports([games()[0]], feeds(stray), DEEP_ROSTERS, c, config.DEFAULTS, NOW)[0]["facts"]["verified"] is False
+
+
+def test_low_stat_updates_publish_once_across_repeated_refreshes(db_url, monkeypatch):
+    db_module.init_db(db_url)
+    x = FakeX(monkeypatch)
+    import tests.test_sportsroom_live as me
+    monkeypatch.setattr(me, "ROSTERS", DEEP_ROSTERS)
+    rows = {"HOU": [espn_row("17", "Two Way Guy", "Out", "Hamstring")], "PHX": [espn_row("23", "Rookie Nostats", "Questionable", "Illness")]}
+    c = ctx(avg=DEEP_AVG)
+    with db_module.SessionLocal() as db:
+        run_scan(db, rows, NOW, gs=[games()[0]], ctx_=c)
+        assert len(x.posts) == 1                                                # the HOU @ PHX report
+        later = dict(rows, PHX=[espn_row("23", "Rookie Nostats", "Out", "Illness")])
+        for minutes in (10, 10, 15, 20, 25):                                    # same change seen on many refreshes
+            run_scan(db, later, NOW + timedelta(minutes=minutes), gs=[games()[0]], ctx_=c)
+        ups = db.scalars(select(Story).where(Story.kind == "player_status")).all()
+        assert len(ups) == 1 and ups[0].status == "published" and len(x.posts) == 2
+        assert x.posts[-1]["reply_to"] is None and x.posts[-1]["text"].startswith("Rookie Nostats (illness) downgraded to out")
+
+
+def test_reply_mechanic_is_gone(db_url, monkeypatch, client, outbox):  # noqa: F811
+    """No reply setting; a status-update draft made before this change (still linked to a report) posts on its own,
+    and can't be switched back to a reply. Other follow-ups (news) still thread as before."""
+    x = FakeX(monkeypatch)
+    boss = user(TestClient(client.app), outbox, "Admin")
+    assert "reply_to_report" not in config.DEFAULTS["player_status"] and "min_ppg" not in config.DEFAULTS["player_status"]
+    with db_module.SessionLocal() as db:
+        config.save(db, {"auto_publish": {"player_status": False}, "player_status": {"reply_to_report": True, "min_ppg": 8}})
+        db.commit()
+        assert config.load(db)["player_status"] == {"enabled": True}            # old keys don't come back
+        run_scan(db, BASE, NOW, gs=[games()[0]])
+        report = db.scalars(select(Story).where(Story.kind == "matchup_injury_report")).one()
+        run_scan(db, dict(BASE, HOU=[espn_row("16", "Steven Adams", "Doubtful", "Ankle")]), NOW + timedelta(minutes=10), gs=[games()[0]])
+        upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
+        upd.follow_up_of, upd.x_thread_mode = report.id, "reply"               # as an older draft would have been
+        db.commit()
+        uid = upd.id
+    assert client.post(f"/api/studio/stories/{uid}/thread", json={"mode": "reply"}, headers=boss).status_code == 409
+    assert client.post(f"/api/studio/stories/{uid}/decision", json={"action": "approve"}, headers=boss).status_code == 200
+    assert client.post(f"/api/studio/stories/{uid}/publish", json={}, headers=boss).status_code == 200
+    assert x.posts[-1]["reply_to"] is None and len(x.posts) == 2
+
+
+def test_late_events_expire_instead_of_posting(db_url, monkeypatch):
+    db_module.init_db(db_url)
+    x = FakeX(monkeypatch)
+    with db_module.SessionLocal() as db:
+        past = NOW - timedelta(minutes=1)
+        ev = detect_live.matchup_reports(games(NOW + timedelta(minutes=30)), feeds(BASE), ROSTERS, ctx(avg=AVG), config.DEFAULTS, NOW)
+        for e in ev:
+            e["facts"]["valid_until"] = past.isoformat() + "Z"                  # the game started before drafting
+        detect.record(db, ev, config.load(db))
+        db.commit()
+        assert service.draft_pending(db) == 0
+        db.commit()
+        assert db.scalars(select(Story)).all() == [] and not x.posts

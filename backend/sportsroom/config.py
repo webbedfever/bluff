@@ -36,14 +36,14 @@ DEFAULTS = {
     "injury_report": {            # one report per game on today's slate (only the two teams in it)
         "enabled": True, "hours_before_tip": 2, "max_feed_age_min": 30,
     },
-    "player_status": {            # designation changes on game day, posted on their own
-        "enabled": True, "min_ppg": 8, "reply_to_report": True,
+    "player_status": {            # designation changes on game day: every rostered player, each its own post
+        "enabled": True,
     },
     "lineups": {"enabled": True},                 # confirmed starting fives (PropLine)
     "tournament": {"enabled": True},              # NBA Cup knockouts, Play-In, playoffs
     "standings": {"enabled": True, "min_games": 15},
     "records": {"enabled": True, "min_n": 8, "min_season_games": 15, "cooldown_days": 7},
-    "timely_daily_cap": 60,      # time-sensitive stories (lineups, injuries, status) have their own daily cap
+    "timely_daily_cap": 100,      # time-sensitive stories (lineups, injuries, status) have their own daily cap
     # Publish without waiting for an admin, per category. A story only goes out by itself after passing
     # every check (verified data, fact check, fits one post, still timely, X connected); otherwise it
     # waits for approval like any other draft. News from reporters always needs an admin.

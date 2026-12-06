@@ -159,17 +159,6 @@ def auto_publish(db, story, cfg):
         return False
 
 
-def matchup_report_story(db, game_id):
-    """The game's injury report that went out on X (the one a status update belongs under), if any."""
-    if not game_id:
-        return None
-    for s in db.scalars(select(Story).where(Story.kind == "matchup_injury_report", Story.status == PUBLIC)
-                        .order_by(Story.id.desc())).all():
-        if json.loads(s.refs_json or "{}").get("game_id") == str(game_id) and s.x_post_id:
-            return s
-    return None
-
-
 def create_from_event(db, event, cfg=None):
     """One event -> one draft story. Idempotent: an event that already has a story is left alone."""
     cfg = cfg or config.load(db)
@@ -200,10 +189,6 @@ def create_from_event(db, event, cfg=None):
         if label == "template":
             review.append({"text": "Written by the cautious template (no AI key or the AI draft failed its checks): "
                                    "consider rewriting it in fuller sentences.", "blocking": False})
-    if event.kind == "player_status" and cfg["player_status"].get("reply_to_report"):
-        report = matchup_report_story(db, facts.get("game_id"))
-        if report is not None:
-            story.follow_up_of, story.x_thread_mode = report.id, "reply"
     story.review_json = json.dumps(review)
     story.facts_json = json.dumps(facts)
     _apply_text(story, draft)
@@ -263,6 +248,12 @@ def draft_pending(db, cfg=None, limit=None):
     drafted = 0
     for event in db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all():
         lane = "timely" if event.kind in TIMELY else "other"
+        until = json.loads(event.facts_json or "{}").get("valid_until")
+        if until and utcnow() >= datetime.fromisoformat(until.replace("Z", "")):
+            db.execute(update(StoryEvent).where(StoryEvent.id == event.id, StoryEvent.status == "new")
+                       .values(status="skipped", reason="Expired: the game started before it was drafted."))
+            db.commit()
+            continue                    # a late lineup or status post is worse than none
         if room[lane] <= 0:
             continue
         try:
@@ -410,13 +401,13 @@ def quality_problems(story, db=None):
 # Publishing to X
 # ---------------------------------------------------------
 
+STANDALONE_KINDS = {"matchup_injury_report", "player_status"}   # always their own X post, never in a thread
+
+
 def thread_parent(db, story):
     """The X post a follow-up replies under, or None (standalone)."""
-    if story.kind == "player_status" and not story.follow_up_of and story.x_thread_mode == "reply" \
-            and config.load(db)["player_status"].get("reply_to_report"):
-        report = matchup_report_story(db, json.loads(story.facts_json or "{}").get("game_id"))
-        if report is not None:
-            story.follow_up_of = report.id
+    if story.kind in STANDALONE_KINDS:
+        return None
     if not story.follow_up_of or story.x_thread_mode != "reply":
         return None
     parent = db.get(Story, story.follow_up_of)
@@ -426,7 +417,7 @@ def thread_parent(db, story):
 def set_thread_mode(db, story, user, mode):
     if mode not in ("reply", "standalone"):
         raise StudioError("Choose reply or standalone.", 422)
-    if not story.follow_up_of:
+    if not story.follow_up_of or story.kind in STANDALONE_KINDS:
         raise StudioError("Only follow-up stories can be threaded.", 409)
     if story.status not in ("draft", "approved", "failed"):
         raise StudioError("This story is already published.", 409)
