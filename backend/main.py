@@ -7,11 +7,12 @@ import requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from dotenv import load_dotenv
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
-from accounts import router as accounts_router
+from accounts import admin_user, router as accounts_router
+from fastapi import Depends as _Depends
 from account_jobs import account_jobs_loop
 from db import SessionLocal, init_db
 import game_data
@@ -203,6 +204,7 @@ def fetch_games():
 
     # Replace in one step so requests never see an empty list mid-refresh.
     games_cache[:] = games
+    _games_json["stale"] = True
 
     games_last_updated = datetime.now().isoformat()
 
@@ -2104,6 +2106,10 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(accounts_router)
 
 
+# Added before CORS so CORS wraps it: a "busy" 503 still carries CORS headers (no "Failed to fetch").
+from concurrency import ConcurrencyLimit
+app.add_middleware(ConcurrencyLimit)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -2150,8 +2156,8 @@ def about():
     }
 
 
-@app.get("/api/provider-status")
-def provider_status():
+@app.get("/api/provider-status")   # admins only: calls a keyed or rate-limited provider on every request
+def provider_status(_admin=_Depends(admin_user)):
     response = requests.get(
         f"{api_sports_base_url.rstrip('/')}/status",
         headers=api_sports_headers,
@@ -2167,8 +2173,8 @@ def provider_status():
 # Games
 # =========================================================
 
-@app.get("/api/games/test")
-def test_games():
+@app.get("/api/games/test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_games(_admin=_Depends(admin_user)):
     games = fetch_games()
 
     return {
@@ -2177,9 +2183,23 @@ def test_games():
     }
 
 
+# /api/games is the most requested route (every open tab polls it), so its JSON is built once
+# per refresh, not per request, and an unchanged list is answered with 304 Not Modified.
+_games_json = {"stale": True, "body": b"[]", "etag": '"0"'}
+
+
 @app.get("/api/games")
-def get_games():
-    return games_cache
+def get_games(request: Request):
+    import hashlib
+    import json as _json
+    from fastapi.encoders import jsonable_encoder
+    if _games_json["stale"]:
+        body = _json.dumps(jsonable_encoder(list(games_cache)), separators=(",", ":")).encode()
+        _games_json.update(body=body, etag=f'"{hashlib.sha1(body).hexdigest()[:16]}"', stale=False)
+    headers = {"ETag": _games_json["etag"], "Cache-Control": "no-cache"}
+    if request.headers.get("if-none-match") == _games_json["etag"]:
+        return Response(status_code=304, headers=headers)
+    return Response(content=_games_json["body"], media_type="application/json", headers=headers)
 
 
 # =========================================================
@@ -2281,8 +2301,8 @@ def get_game_live_data(game_id: str):
 # Standings
 # =========================================================
 
-@app.get("/api/standings/test")
-def test_standings():
+@app.get("/api/standings/test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_standings(_admin=_Depends(admin_user)):
     standings = fetch_standings()
 
     return {
@@ -2334,8 +2354,8 @@ def cache_status():
 # PropLine Players
 # =========================================================
 
-@app.get("/api/players/test")
-def test_propline_players():
+@app.get("/api/players/test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_propline_players(_admin=_Depends(admin_user)):
     if not propline_api_key:
         raise HTTPException(
             status_code=500,
@@ -2398,8 +2418,8 @@ def get_eligible_group_players(debug: bool = False):
     return response
 
 
-@app.get("/api/players/stats-test")
-def test_player_stats():
+@app.get("/api/players/stats-test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_player_stats(_admin=_Depends(admin_user)):
     response = requests.get(
         f"{propline_base_url}/sports/basketball_nba/players/Nikola%20Jokic/games",
         headers=propline_headers,
@@ -2421,8 +2441,8 @@ def test_player_stats():
     return response.json()
 
 
-@app.get("/api/lineups/test")
-def test_propline_lineups():
+@app.get("/api/lineups/test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_propline_lineups(_admin=_Depends(admin_user)):
     response = requests.get(
         f"{propline_base_url}/sports/basketball_nba/lineups",
         headers=propline_headers,
@@ -2579,8 +2599,8 @@ def get_game_lineups(game_id: str):
     }
 
 
-@app.get("/api/player-props/test")
-def test_player_props():
+@app.get("/api/player-props/test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_player_props(_admin=_Depends(admin_user)):
     try:
         return fetch_player_props()
 
@@ -2734,8 +2754,8 @@ def get_player_props(debug: bool = False):
 # Historical Player Stats
 # =========================================================
 
-@app.get("/api/players/{player_id}/stats-test")
-def test_player_stats_by_id(player_id: str):
+@app.get("/api/players/{player_id}/stats-test")   # admins only: calls a keyed or rate-limited provider on every request
+def test_player_stats_by_id(player_id: str, _admin=_Depends(admin_user)):
     player = next(
         (
             player for player in players_cache
@@ -2773,8 +2793,8 @@ def test_player_stats_by_id(player_id: str):
     return response.json()
 
 
-@app.get("/api/players/{player_id}/stats")
-def get_player_stats(player_id: str):
+@app.get("/api/players/{player_id}/stats")   # admins only: calls a keyed or rate-limited provider on every request
+def get_player_stats(player_id: str, _admin=_Depends(admin_user)):
     try:
         return fetch_player_stats(player_id)
 

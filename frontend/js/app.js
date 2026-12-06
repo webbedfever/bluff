@@ -912,7 +912,29 @@ async function loadPlayerStats(player) {
   setDate(0);
 
   /* ---------- Automatic Dashboard Refresh ---------- */
-  setInterval(loadGames, 7000);
-  setInterval(loadStandings, 300000);
+  // Scores refresh: every 7 s on Home and Scores while a game is live, every 15 s on other pages
+  // during live games, every minute when nothing is live, and not at all in a background tab
+  // (it refreshes the moment you come back). The server answers "not modified" when nothing changed.
+  function gamesPollMs() {
+    const live = (gamesData || []).some((g) => g && g.status_state === "in_progress");
+    if (!live) return 60000;
+    const page = (location.hash || "#home").slice(1).split("/")[0];
+    return page === "home" || page === "" || page === "scores" ? 7000 : 15000;
+  }
+  let gamesTimer = null;
+  let gamesAt = Date.now();
+  function scheduleGames() {
+    clearTimeout(gamesTimer);
+    gamesTimer = setTimeout(async () => {
+      if (!document.hidden) { await loadGames(); gamesAt = Date.now(); }
+      scheduleGames();
+    }, gamesPollMs());
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && Date.now() - gamesAt > 5000) { loadGames(); gamesAt = Date.now(); scheduleGames(); }
+  });
+  window.addEventListener("hashchange", () => scheduleGames());
+  scheduleGames();
+  setInterval(() => { if (!document.hidden) loadStandings(); }, 300000);
 
 })();

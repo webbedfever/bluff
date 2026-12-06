@@ -56,6 +56,11 @@ def init_db(url=None):
     else:
         # Serverless Postgres (Neon) closes idle connections.
         options["pool_recycle"] = 300
+        # More connections than requests allowed to run at once (concurrency.MAX_ACTIVE, 24),
+        # with room for the background jobs. Neon's free plan allows about 100.
+        options["pool_size"] = int(os.getenv("DB_POOL_SIZE", "10"))
+        options["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", "25"))
+        options["pool_timeout"] = 20
 
     engine = create_engine(url, **options)
 
