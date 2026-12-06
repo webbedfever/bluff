@@ -5,12 +5,18 @@ Writers are interchangeable:
   anthropic  Claude (ANTHROPIC_API_KEY, SPORTSROOM_ANTHROPIC_MODEL, default claude-haiku-5-5)
   openai     OpenAI (OPENAI_API_KEY, SPORTSROOM_OPENAI_MODEL, default gpt-4.1-mini)
 
+Posts are text only. The voice follows the user's reference posts (sports-media style:
+the most interesting fact first, stats on their own lines, short context only when the
+data supports it, no filler, no emoji, no forced hashtags) and the format is picked per
+story (statline, injury report, multi-game table, breaking-news line, ...).
+
 An AI writer only ever sees the verified facts, and whatever it returns must pass
 check(): every number must come from the facts, every NBA player and team named must
-be in the facts, no quotes, no injury talk, no "record"/"career" claims the data
-doesn't support, no links (a post with a URL costs X $0.20 instead of $0.015), and
-the caption must fit in a post. Anything that fails is rejected and the template
-writer is used instead, so a draft is never built on an invented claim.
+be in the facts, quotes only when they appear word for word in the credited report, no
+injury talk or "record"/"career" claims the data doesn't support, no links (a post with
+a URL costs X $0.20 instead of $0.015), no emoji, and the caption must fit in a post.
+Anything that fails is rejected and the template writer is used instead, so a draft is
+never built on an invented claim.
 """
 
 import hashlib
@@ -24,18 +30,35 @@ CAPTION_MAX = 280
 HEADLINE_MAX = 90
 DESCRIPTION_MAX = 600
 
-STYLE = """You write for Bluff, an NBA stats and predictions site, in its own sports-media voice:
-confident, concise, specific, a little punchy. Lead with the performance. No generic openers
-("In a stunning display", "Let's talk about"), no clichés stacked together, at most one emoji
-(often none), never more than 2 hashtags. Never invent anything: use ONLY the numbers, names,
-teams and facts given. Don't mention injuries, quotes, records, history, careers, awards,
-rankings or "first ever" unless the facts explicitly include them. Don't add links."""
+LONG_POST_MAX = 25000       # X Premium accounts
+
+
+def caption_limit(cfg):
+    return LONG_POST_MAX if (cfg or {}).get("x_long_posts") else CAPTION_MAX
+
+
+STYLE = """You write NBA posts for Bluff's X account. Text only: no images, no emoji, no hashtags.
+Write like a sharp sports-media account, not like an AI:
+- Open with the news or the performance itself. No warm-up line, no "What a night", no closing commentary.
+- Pick the format that fits the story:
+  * Performance or recap: "<Player> in <Team> <score> <win/loss> vs. the <Opponent>:" then a blank line, then one
+    stat per line ("31 PTS", "11-19 FG", "4-7 3PT", "9 REB", "7 AST"), most important first; add "(team-high)" only
+    where the facts mark it. End with at most one or two short context lines (season average, season-high,
+    "Nth triple-double this season") and only when the facts contain them.
+  * Multi-game stretch: "<Player> over his last N games:" then one line per game or the averages, then one context line.
+  * Injury / availability: one plain sentence or a short list ("<Player> (<body part>) is listed as out.").
+  * Team result: the result and the one number that makes it notable, with the final score.
+  * A list (top scorers, injuries): a short title line, then one item per line.
+- Vary the wording between posts; don't force every story into one template.
+- Use player and team names the way fans do (short team names like "Grizzlies").
+- Use ONLY the numbers, names, teams and facts given. No rankings, records, careers, milestones, awards, history
+  or "first ever" unless the facts state them. Never invent quotes. No links."""
 
 FORMAT = """Return ONLY a JSON object with these keys:
-"headline": max 80 characters, title case not required, no hashtags;
-"description": 1-3 short sentences of context for the website (max 450 characters);
-"caption": the X post, max 240 characters, a strong first line, may end with the hashtags;
-"hashtags": a list of 0-2 hashtags like "#NBA" (letters/numbers only)."""
+"headline": max 80 characters, a plain website headline;
+"description": 1-3 short sentences for the website (max 450 characters);
+"caption": the X post itself, with line breaks (\\n) laid out as described, max {limit} characters;
+"hashtags": [] (leave empty)."""
 
 
 # ---------------------------------------------------------
@@ -92,7 +115,93 @@ def _with_credit(draft, facts):
     return draft
 
 
-def _stretch_write(facts, key, recent):
+def _ordinal(n):
+    n = int(n)
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _fit(head, body, context, limit, final=""):
+    """Header, a block of stat lines, an optional final-score line and short context lines, trimmed
+    (context first, then the least important stats) to fit one post."""
+    body, context = list(body), list(context)
+    while True:
+        parts = [head] + (["\n".join(body)] if body else []) + ([final] if final else []) + (["\n".join(context)] if context else [])
+        caption = "\n\n".join(parts)
+        if x_length(caption) <= limit or (not context and len(body) <= 3):
+            return caption
+        if context:
+            context.pop()
+        else:
+            body.pop()
+
+
+def _result_phrase(f):
+    """'Grizzlies 102-88 win vs. the Blazers' / 'Grizzlies 88-102 loss at the Blazers'."""
+    team, opp = _short(f.get("team")), _short(f.get("opponent"))
+    where = "vs." if f.get("home") else "at"
+    s = f.get("score") or {}
+    if s.get("team") is None or s.get("opp") is None:
+        return f"{team} game {where} the {opp}"
+    return f"{team} {s['team']}-{s['opp']} {'win' if f.get('result') == 'W' else 'loss'} {where} the {opp}"
+
+
+def _final(f):
+    s = f.get("score") or {}
+    if s.get("team") is None:
+        return ""
+    return f"Final: {_short(f.get('team'))} {s['team']}, {_short(f.get('opponent'))} {s['opp']}"
+
+
+STAT_LABEL = {"pts": "PTS", "reb": "REB", "ast": "AST", "stl": "STL", "blk": "BLK"}
+
+
+def _stat_lines(f, order):
+    ln, highs = f.get("line") or {}, f.get("team_highs") or {}
+    out = []
+    for key in order:
+        if key in STAT_LABEL:
+            v = ln.get(key)
+            if v is None or (key in ("stl", "blk") and (v or 0) < 2 and f.get("kind") != "triple_double"):
+                continue                     # a single steal or block is noise in a stat block
+            tag = highs.get(key) if key in ("pts", "reb", "ast") else None
+            out.append(f"{v} {STAT_LABEL[key]}" + (f" ({tag})" if tag else ""))
+        elif key == "fg" and ln.get("fga"):
+            out.append(f"{ln['fgm']}-{ln['fga']} FG")
+        elif key == "3pt" and ln.get("fg3a"):
+            out.append(f"{ln['fg3m']}-{ln['fg3a']} 3PT")
+        elif key == "ft" and ln.get("fta"):
+            out.append(f"{ln['ftm']}-{ln['fta']} FT")
+        elif key == "min" and ln.get("min"):
+            out.append(f"{ln['min']} MIN")
+    return out
+
+
+ORDER = {
+    "triple_double": ("pts", "reb", "ast", "stl", "blk", "fg"),
+    "big_double": ("pts", "reb", "fg", "ast", "blk", "stl"),
+    "efficient": ("pts", "fg", "3pt", "ft", "reb", "ast"),
+}
+DEFAULT_ORDER = ("pts", "fg", "3pt", "ft", "reb", "ast", "stl", "blk")
+
+
+def _player_context(f):
+    """Short context lines, each one backed by a fact Bluff computed (never assumed)."""
+    out = []
+    high = f.get("season_high")
+    if high:
+        out.append(f"Season-high in points (previous best: {high['previous_best']}).")
+    counts = f.get("season_counts") or {}
+    if counts.get("triple_doubles") and f.get("kind") == "triple_double":
+        out.append(f"{_ordinal(counts['triple_doubles'])} triple-double this season.")
+    if counts.get("forty") and counts.get("forty") > 1 and (f.get("line") or {}).get("pts", 0) >= counts.get("forty_mark", 40):
+        out.append(f"{_ordinal(counts['forty'])} {counts.get('forty_mark', 40)}-point game this season.")
+    avg = f.get("season_avg") or {}
+    if f.get("kind") == "breakout" and avg.get("pts") is not None and not high:
+        out.append(f"He came in averaging {avg['pts']} PPG.")
+    return out[:2]                      # one or two lines of context, never a paragraph
+
+
+def _stretch_write(facts, key, recent, limit=CAPTION_MAX):
     p, n, av = facts["player"], facts["n"], facts["averages"]
     name = p["name"]
     run = facts.get("thirty_run")
@@ -100,64 +209,62 @@ def _stretch_write(facts, key, recent):
     if run:
         options.insert(0, f"{name} has {run} straight {facts.get('run_threshold', 30)}-point games")
     headline = _pick(options, key, recent)
-    rows = []
-    for g in facts["games"]:
-        row = f"{g['pts']} PTS - {g['reb']} REB - {g['ast']} AST"
-        rows.append(row + (f" - {g['fg_pct']}% FG" if g.get("fg_pct") is not None else ""))
-    note = ""
+    rows = [f"{g['pts']} PTS, {g['reb']} REB, {g['ast']} AST {'@' if g['at_vs'] == '@' else 'vs.'} {g['opponent']}" for g in facts["games"]]
+    context = [f"Averaging {av['pts']} PTS, {av['reb']} REB, {av['ast']} AST"
+               + (f" on {av['fg_pct']}% FG" if av.get("fg_pct") is not None else "") + " in that span."]
     if run:
-        note = f"{run} straight {facts.get('run_threshold', 30)}-point games."
-    elif (facts.get("season_avg") or {}).get("pts") is not None:
-        note = f"Season average: {facts['season_avg']['pts']} PPG."
-    caption = f"{name} over the last {n} games:\n\n" + "\n".join(rows) + (f"\n\n{note}" if note else "")
-    if x_length(caption + "\n\n#NBA") > CAPTION_MAX:
-        caption = f"{name} over the last {n} games:\n\n" + "\n".join(r.split(" - ")[0] + " - " + r.split(" - ")[1] + " - " + r.split(" - ")[2] for r in rows) + (f"\n\n{note}" if note else "")
+        context.append(f"{run} straight {facts.get('run_threshold', 30)}-point games.")
+    elif "above_season" in facts.get("reasons", []) and (facts.get("season_avg") or {}).get("pts") is not None:
+        context.append(f"Season average: {facts['season_avg']['pts']} PPG.")
+    caption = _fit(f"{name} over his last {n} games:", rows, context, limit)
     games = facts["games"]
     desc = (f"{name} is averaging {av['pts']} points, {av['reb']} rebounds and {av['ast']} assists over his last {n} games"
             + (f" on {av['fg_pct']}% shooting" if av.get("fg_pct") is not None else "") + "."
             + (f" That's well above his season average of {facts['season_avg']['pts']}." if "above_season" in facts.get("reasons", []) and facts.get("season_avg") else "")
             + f" Most recent: {games[0]['pts']} points {'at' if games[0]['at_vs'] == '@' else 'against'} {games[0]['opponent']} on {games[0]['date_short']}.")
-    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
 
 
-def _status_write(facts, key, recent):
+def _status_write(facts, key, recent, limit=CAPTION_MAX):
     p, k = facts["player"], facts["kind"]
     name, team = p["name"], _short(facts.get("team"))
     if k == "injury":
         status, detail = facts["status"], facts.get("detail")
-        what = f"{status}" + (f" ({detail.lower()})" if detail else "")
+        who = f"{name} ({detail.lower()})" if detail else name
         headline = _pick([f"{name} listed as {status}", f"Injury report: {name} is {status.lower()}"], key, recent)
-        desc = f"{name} is listed as {what} on the {team} injury report."
-        caption = f"{name} is listed as {what} on the {team} injury report."
+        desc = f"{name} is listed as {status.lower()}{' (' + detail.lower() + ')' if detail else ''} on the {team} injury report."
+        head = f"{who} is listed as {status.lower()} for the {team}."
         g = facts.get("last_game")
+        body = []
         if g:
             ln = g["line"]
-            line = f"{ln['pts']} PTS | {ln['reb']} REB | {ln['ast']} AST" + (f" | {ln['min']} MIN" if ln.get("min") is not None else "")
             desc += f" In his last game, against the {_short(g['opponent'])}, he had {ln['pts']} points, {ln['reb']} rebounds and {ln['ast']} assists."
-            caption += f"\n\nLast game vs {g['opponent']['abbr']}: {line}"
+            body = [f"Last game vs. {_short(g['opponent'])}:"] + _stat_lines({"line": ln}, ("pts", "reb", "ast", "min"))
         desc += " No timeline has been reported in Bluff's data."
-        return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+        caption = _fit(head, body, [], limit)
+        return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
     # return
     if facts.get("stage") == "confirmed":
-        ln, opp = facts["line"], _short(facts["opponent"])
+        ln = facts["line"]
         missed = facts.get("missed_games")
         after = f"after missing {missed} games" if missed else f"after being listed as out since {facts.get('out_since_label')}"
         headline = _pick([f"{name} is back: {ln['pts']} points in his return", f"{name} returns {after}"], key, recent)
-        desc = f"{name} returned {after} and had {ln['pts']} points, {ln['reb']} rebounds and {ln['ast']} assists in {ln['min']} minutes against the {opp}."
+        desc = f"{name} returned {after} and had {ln['pts']} points, {ln['reb']} rebounds and {ln['ast']} assists in {ln['min']} minutes against the {_short(facts['opponent'])}."
         score = _score_text(facts)
         if score:
             desc += f" The {team} {'won' if facts['result'] == 'W' else 'lost'} {score}."
-        caption = f"{name} is back {after}.\n\n{ln['pts']} PTS | {ln['reb']} REB | {ln['ast']} AST | {ln['min']} MIN vs {facts['opponent']['abbr']}"
-        return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+        caption = _fit(f"{name} returned {after} in the {_result_phrase(facts)}:",
+                       _stat_lines(facts, ("pts", "reb", "ast", "fg", "min")), [], limit)
+        return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
     since = facts.get("out_since_label")
     headline = f"{name} is off the {team} injury report"
     desc = (f"{name}, listed as out{' since ' + since if since else ''}, no longer appears on the {team} injury report. "
             "Bluff will confirm his return once he plays.")
-    caption = f"{name} no longer appears on the {team} injury report{' (out since ' + since + ')' if since else ''}."
-    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+    caption = f"{name} is no longer on the {team} injury report{' (listed out since ' + since + ')' if since else ''}."
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
 
 
-def _move_write(facts, key, recent):
+def _move_write(facts, key, recent, limit=CAPTION_MAX):
     p = facts["player"]
     name, to, frm = p["name"], _short(facts["to_team"]), _short(facts["from_team"])
     headline = _pick([f"{name} is now on the {to} roster", f"{name} moves from the {frm} to the {to}"], key, recent)
@@ -167,36 +274,67 @@ def _move_write(facts, key, recent):
         desc += f" He's averaging {avg['pts']} points this season."
     if facts.get("jersey_changed") and p.get("jersey"):
         desc += f" He's listed at #{p['jersey']}."
-    caption = f"{name} is now on the {to} roster, moving from the {frm}."
+    context = []
     if avg.get("pts") is not None:
-        caption += f"\n\n{avg['pts']} PPG this season"
-    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+        context.append(f"{avg['pts']} PPG this season.")
+    caption = _fit(f"{name} is now on the {to} roster, moving from the {frm}.", [], context, limit)
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
 
 
-def template_write(facts, key="", recent=()):
+def _injury_report_write(facts, key, recent, limit=CAPTION_MAX):
+    """A slate's injury report, team by team, in the order of the games."""
+    label = facts["date_short"]
+
+    def build(teams, title):
+        blocks = []
+        for t in teams:
+            rows = [f"{x['name']} - {x['status']}" for x in t["players"]] or ["None"]
+            blocks.append(f"{t['abbr']}:\n" + "\n".join(rows))
+        return f"{title} {label}\n\n" + "\n\n".join(blocks)
+
+    caption = build(facts["teams"], "Injuries")
+    if x_length(caption) > limit:
+        # Too long for one post: keep the players who matter most, and say it's the key ones.
+        floor = facts.get("min_ppg_when_short", 8)
+        teams = [{"abbr": t["abbr"], "players": [x for x in t["players"] if (x.get("ppg") or 0) >= floor]} for t in facts["teams"]]
+        teams = [t for t in teams if t["players"]]
+        while teams and x_length(build(teams, "Key injuries")) > limit:
+            weakest = min(((ti, pi) for ti, t in enumerate(teams) for pi, _ in enumerate(t["players"])),
+                          key=lambda ij: teams[ij[0]]["players"][ij[1]].get("ppg") or 0)
+            teams[weakest[0]]["players"].pop(weakest[1])
+            teams = [t for t in teams if t["players"]]
+        caption = build(teams, "Key injuries")
+    headline = f"Injury report for {label}: {facts['listed']} players listed"
+    desc = f"Players on the injury report for the {label} slate, by team, from the teams' official injury listings."
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
+
+
+def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
     k = facts.get("kind")
     if str(k).startswith("news_"):
         draft = dict(facts.get("template_draft") or {})
         if not draft:
             raise ValueError("news story without a template draft")
         return _with_credit({"headline": draft["headline"], "description": draft.get("description", ""),
-                             "caption": draft["caption"], "hashtags": list(draft.get("hashtags") or [])}, facts)
+                             "caption": draft["caption"], "hashtags": []}, facts)
+    if k == "injury_report":
+        return _injury_report_write(facts, key, recent, limit)
     if k == "stretch":
-        return _stretch_write(facts, key, recent)
+        return _stretch_write(facts, key, recent, limit)
     if k in ("injury", "return"):
-        return _with_credit(_status_write(facts, key, recent), facts)
+        return _with_credit(_status_write(facts, key, recent, limit), facts)
     if k == "roster_move":
-        return _with_credit(_move_write(facts, key, recent), facts)
+        return _with_credit(_move_write(facts, key, recent, limit), facts)
     if k == "night":
         leaders = facts["leaders"]
         top = leaders[0]
-        rows = [f"{r['name']} ({r['team']}): {r['pts']} PTS" for r in leaders]
+        rows = [f"{r['name']} ({r['team']}) - {r['pts']} PTS" for r in leaders]
         headline = _pick([f"{top['name']} leads the night with {top['pts']}",
                           f"Tonight's top scorers: {top['name']} sets the pace",
                           f"{top['pts']} from {top['name']} tops a {facts['games']}-game night"], key, recent)
-        description = f"The top scorers from {facts['games']} games. " + "; ".join(rows) + "."
-        caption = "Tonight's top scorers\n\n" + "\n".join(rows)
-        return {"headline": headline, "description": description, "caption": caption, "hashtags": ["#NBA"]}
+        description = f"The top scorers from {facts['games']} games. " + "; ".join(r.replace(" - ", ": ") for r in rows) + "."
+        title = f"Top scorers{' ' + facts['date_label'] if facts.get('date_label') else ''} ({facts['games']} games):"
+        return {"headline": headline, "description": description, "caption": _fit(title, rows, [], limit), "hashtags": []}
 
     if facts.get("player"):
         p, ln = facts["player"], facts["line"]
@@ -235,11 +373,13 @@ def template_write(facts, key="", recent=()):
         if high:
             lead += f" It's his highest-scoring game of the season (previous best: {high['previous_best']})."
         context = f" The {team} {'won' if result == 'win' else 'lost'} {score} against the {opp}." if score else ""
-        caption_lines = [headline + ".", "", f"{pts} PTS" + "".join(f" | {ln[x]} {x.upper()}" for x in ("reb", "ast") if ln.get(x))]
-        if score:
-            caption_lines.append(f"{team} {'def.' if result == 'win' else 'fall to'} {opp}, {score}")
-        return {"headline": headline, "description": lead + context, "caption": "\n".join(caption_lines),
-                "hashtags": ["#NBA"]}
+        # Two openings, chosen per story so the feed doesn't read like one template.
+        if _pick(["a", "b"], key + ":open") == "a" or not score:
+            head, final = f"{name} in {_result_phrase(facts)}:", ""
+        else:
+            head, final = f"{name} vs. the {opp}:", _final(facts)
+        caption = _fit(head, _stat_lines(facts, ORDER.get(k, DEFAULT_ORDER)), _player_context(facts), limit, final)
+        return {"headline": headline, "description": lead + context, "caption": caption, "hashtags": []}
 
     team, opp = _short(facts["team"]), _short(facts["opponent"])
     score = _score_text(facts)
@@ -248,50 +388,64 @@ def template_write(facts, key="", recent=()):
         headline = _pick([f"The {team} erase a {d}-point deficit", f"Down {d}, the {team} come all the way back",
                           f"{d}-point comeback: {team} stun the {opp}"], key, recent)
         lead = f"The {team} came back from {d} points down to beat the {opp}, {score}."
+        first = f"The {team} came back from {d} down to beat the {opp}."
     elif k == "streak":
         n = facts["streak"]
         headline = _pick([f"{n} straight: the {team} keep rolling", f"The {team} win their {n}th in a row",
                           f"Make it {n} in a row for the {team}"], key, recent)
         lead = f"The {team} beat the {opp} {score} for their {n}th straight win."
+        first = f"The {team} have won {n} straight."
     elif k == "blowout":
         m = facts["margin"]
         headline = _pick([f"The {team} rout the {opp} by {m}", f"{m}-point statement from the {team}",
                           f"No contest: {team} {score} {opp}"], key, recent)
         lead = f"The {team} beat the {opp} by {m}, {score}."
+        first = f"The {team} beat the {opp} by {m}."
     elif k == "offense":
         headline = _pick([f"The {team} drop {facts['score']['team']} on the {opp}", f"{facts['score']['team']} points: the {team} can't miss",
                           f"Offense on display: {team} {score}"], key, recent)
         lead = f"The {team} scored {facts['score']['team']} points in a {score} win over the {opp}."
+        first = f"The {team} put up {facts['score']['team']} points on the {opp}."
     else:
         headline = _pick([f"The {team} hold the {opp} to {facts['score']['opp']}", f"Lockdown: {opp} held to {facts['score']['opp']}",
                           f"Defense wins it: {team} {score}"], key, recent)
         lead = f"The {team} held the {opp} to {facts['score']['opp']} points in a {score} win."
-    return {"headline": headline, "description": lead, "caption": f"{headline}.\n\nFinal: {team} {score} {opp}", "hashtags": ["#NBA"]}
+        first = f"The {team} held the {opp} to {facts['score']['opp']} points."
+    return {"headline": headline, "description": lead, "caption": _fit(first, [_final(facts)], [], limit), "hashtags": []}
 
 
 # ---------------------------------------------------------
 # AI writers (server-side HTTP; no SDKs needed)
 # ---------------------------------------------------------
 
-NEWS_STYLE = """You write NBA news updates for Bluff in its own voice: clear, direct, no hype.
-You are rewriting ONE reporter's post (source_text) into Bluff's own words. Rules:
+NEWS_STYLE = """You write NBA news posts for Bluff's X account in its own voice: short, direct, no hype, text only.
+You are rewriting ONE reporter's post (source_text) in Bluff's words. Rules:
+- Lead with the news itself in one or two plain sentences ("<Player> (<body part>) is out ..."); keep it short.
+  Add a second short line of context only if source_text contains it.
 - State only what the report states. Don't add context, history, contract figures, reactions or predictions.
 - Keep the report's exact certainty: if it says a deal is being finalized, don't call it done; if a player is
   "expected to" return, don't say he will. Never present something as completed unless the report does.
-- Don't copy any run of 5 or more words from the report; restructure the sentences.
-- No quotes, no "said", no links, at most one emoji, at most 2 hashtags.
+- Don't copy any run of 5 or more words from the report, EXCEPT a direct quote that appears inside quotation marks
+  in source_text: you may quote it word for word, in quotation marks, attributed to the person the report names.
+  Never create or alter a quote.
+- No emoji, no hashtags, no links, no "said"/"told".
 - The caption MUST end with this credit line exactly: {credit}"""
 
 
-def _prompt(facts, recent):
+def _prompt(facts, recent, limit=CAPTION_MAX):
     avoid = "\n".join(f"- {h}" for h in recent[:12]) or "(none)"
     if facts.get("source_text"):
         credit = _credit(facts)
         slim = {k: v for k, v in facts.items() if k not in ("template_draft", "headline")}
-        return (f"{NEWS_STYLE.format(credit=credit)}\n\nFACTS (JSON; source_text is the report):\n{json.dumps(slim, ensure_ascii=False)}\n\n"
-                f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT}")
+        follow = ""
+        if facts.get("follow_up"):
+            follow = (f"\n\nThis is a FOLLOW-UP to Bluff's earlier post \"{facts['follow_up']['headline']}\" (earlier_reports holds what "
+                      "was already reported). It will appear as a reply under that post: lead with what's new in source_text, "
+                      "start the headline with \"Update:\", and don't repeat the earlier news beyond a few words of context.")
+        return (f"{NEWS_STYLE.format(credit=credit)}{follow}\n\nFACTS (JSON; source_text is the report):\n{json.dumps(slim, ensure_ascii=False)}\n\n"
+                f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT.format(limit=limit)}")
     return (f"{STYLE}\n\nFACTS (JSON, the only things you may state):\n{json.dumps(facts, ensure_ascii=False)}\n\n"
-            f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT}")
+            f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT.format(limit=limit)}")
 
 
 def _json_from(text):
@@ -301,25 +455,25 @@ def _json_from(text):
     return json.loads(m.group(0))
 
 
-def anthropic_write(facts, recent=(), timeout=30):
+def anthropic_write(facts, recent=(), timeout=30, limit=CAPTION_MAX):
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     model = os.getenv("SPORTSROOM_ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
     r = requests.post("https://api.anthropic.com/v1/messages", timeout=timeout,
                       headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                      json={"model": model, "max_tokens": 600, "temperature": 0.7,
-                            "messages": [{"role": "user", "content": _prompt(facts, recent)}]})
+                      json={"model": model, "max_tokens": 1500, "temperature": 0.7,
+                            "messages": [{"role": "user", "content": _prompt(facts, recent, limit)}]})
     r.raise_for_status()
     text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
     return _json_from(text), f"anthropic:{model}"
 
 
-def openai_write(facts, recent=(), timeout=30):
+def openai_write(facts, recent=(), timeout=30, limit=CAPTION_MAX):
     key = os.getenv("OPENAI_API_KEY", "").strip()
     model = os.getenv("SPORTSROOM_OPENAI_MODEL", "gpt-4.1-mini").strip()
     r = requests.post("https://api.openai.com/v1/chat/completions", timeout=timeout,
                       headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                       json={"model": model, "temperature": 0.7, "response_format": {"type": "json_object"},
-                            "messages": [{"role": "user", "content": _prompt(facts, recent)}]})
+                            "messages": [{"role": "user", "content": _prompt(facts, recent, limit)}]})
     r.raise_for_status()
     return _json_from(r.json()["choices"][0]["message"]["content"]), f"openai:{model}"
 
@@ -400,7 +554,22 @@ def _known_names():
         return [], []
 
 
-def check(draft, facts, known=None):
+STAT_LABELS = re.compile(r"\b3(?:PT|PM|PA|P%?)\b")     # "3PT" is a label, not a number to verify
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
+QUOTED = re.compile(r"[\"“]([^\"“”]{3,})[\"”]")
+
+
+def verified_quotes(text, facts):
+    """Quoted passages in text, and whether each appears word for word in the credited report."""
+    src = re.sub(r"\s+", " ", (facts.get("source_text") or "")).lower()
+    out = []
+    for m in QUOTED.finditer(text):
+        q = re.sub(r"\s+", " ", m.group(1)).strip().lower()
+        out.append((m.group(1), bool(src) and q in src))
+    return out
+
+
+def check(draft, facts, known=None, limit=CAPTION_MAX):
     """Problems with a draft, or [] if it may be used."""
     problems = []
     if not isinstance(draft, dict):
@@ -416,12 +585,17 @@ def check(draft, facts, known=None):
     if not isinstance(tags, list) or len(tags) > 3 or any(not re.fullmatch(r"#[A-Za-z0-9_]{1,30}", str(t)) for t in tags):
         problems.append("hashtags must be 0-3 simple tags")
     full_caption = caption_with_tags(cap, tags)
-    if not cap or x_length(full_caption) > CAPTION_MAX:
-        problems.append(f"caption must be 1-{CAPTION_MAX} characters on X (with hashtags)")
+    if not cap or x_length(full_caption) > limit:
+        problems.append(f"caption must be 1-{limit} characters on X (with hashtags)")
     text = " \n ".join([head, desc, cap])
     fact_lower = json.dumps(facts, ensure_ascii=False).lower()
+    quotes = verified_quotes(text, facts)
+    if any(not ok for _, ok in quotes):
+        problems.append("contains a quote that isn't word for word in the credited report")
+    unquoted = QUOTED.sub(" ", text) if quotes and all(ok for _, ok in quotes) else text
     for rx, what in BANNED:
-        hits = rx.findall(text) if rx.groups == 0 else [m.group(0) for m in rx.finditer(text)]
+        scan = unquoted if what in ("quotes", "injury talk", "record or history claims", "award claims") else text
+        hits = rx.findall(scan) if rx.groups == 0 else [m.group(0) for m in rx.finditer(scan)]
         if what in ("injury talk", "record or history claims") and hits and all(h.lower() in fact_lower for h in hits) \
                 and (what == "injury talk" or facts.get("source_text")):
             continue                    # the word is in the verified facts / the credited report itself
@@ -433,7 +607,7 @@ def check(draft, facts, known=None):
     elif facts.get("source", {}).get("handle") and _credit(facts).lower() not in cap.lower():
         problems.append("caption is missing the source credit")
     allowed = allowed_numbers(facts)
-    for n in re.findall(r"\d+(?:\.\d+)?", text):
+    for n in re.findall(r"\d+(?:\.\d+)?", STAT_LABELS.sub(" ", text)):
         if n not in allowed:
             problems.append(f"number {n} isn't in the facts")
     players, teams = known if known is not None else _known_names()
@@ -445,8 +619,8 @@ def check(draft, facts, known=None):
         for label in {t.get("name"), t.get("short")}:
             if label and re.search(rf"\b{re.escape(label)}\b", text) and label.lower() not in fact_text:
                 problems.append(f"mentions the {label}, who aren't in the facts")
-    if sum(1 for ch in text if ord(ch) > 0x2600) > 2:
-        problems.append("too many emoji")
+    if EMOJI.search(text):
+        problems.append("contains emoji (Bluff posts don't use them)")
     try:
         from moderation import _profanity
         if _profanity and _profanity.contains_profanity(text):
@@ -467,24 +641,24 @@ def x_length(text):
     return sum(2 if ord(ch) > 0x10FF else 1 for ch in text)
 
 
-def write(facts, setting="auto", key="", recent=(), known=None):
+def write(facts, setting="auto", key="", recent=(), known=None, limit=CAPTION_MAX):
     """Write a story. Returns (draft, writer_label, notes). Never returns an unchecked AI draft."""
     name = chosen_writer(setting)
     notes = []
     if name in AI:
         for attempt in range(2):
             try:
-                draft, label = AI[name](facts, recent)
+                draft, label = AI[name](facts, recent, limit=limit)
+                draft["hashtags"] = []          # no forced hashtags; an admin can add one by hand
             except Exception as error:   # noqa: BLE001  network, quota, bad JSON
                 notes.append(f"{name} failed: {str(error)[:160]}")
                 break
-            problems = check(draft, facts, known)
+            problems = check(draft, facts, known, limit)
             if not problems:
-                draft["hashtags"] = list(draft.get("hashtags") or [])
                 return _clean(draft), label, notes
             notes.append(f"{name} draft rejected ({attempt + 1}): " + "; ".join(problems[:4]))
-    draft = template_write(facts, key, recent)
-    problems = check(draft, facts, known)
+    draft = template_write(facts, key, recent, limit)
+    problems = check(draft, facts, known, limit)
     if problems:                        # shouldn't happen; surfaced so it's never silent
         notes.append("template check: " + "; ".join(problems))
     return _clean(draft), "template", notes

@@ -240,9 +240,12 @@ def template_draft(facts):
         elif re.search(r"\bhir(?:e|es|ed|ing)\b|\bnamed\b", src, re.I):
             line = f"The {team} have a new hire on the bench or in the front office."
             head = f"{team} make a hire"
+        elif re.search(r"\bsearch\b|\bcandidates?\b|\bfinalists?\b|\binterview", src, re.I):
+            line = f"The {team} coaching search is taking shape."
+            head = f"{team} coaching search"
         else:
             line = f"Coaching and front office news from the {team}."
-            head = f"{team} coaching search update"
+            head = f"{team} coaching news"
     elif cat == "signing":
         head = f"Contract news: {name}"
         line = f"Contract news for {name}" + (f" and the {_short(facts.get('team'))}" if facts.get("team") else "") + "."
@@ -255,7 +258,10 @@ def template_draft(facts):
     else:
         head = f"News: {name}"
         line = f"News on {name}."
-    return {"headline": head[:80], "description": line, "caption": line, "hashtags": ["#NBA"]}
+    if facts.get("follow_up"):
+        head = "Update: " + head
+        line = "Update: " + line[0].lower() + line[1:] if not line.startswith("The ") else "Update: " + line
+    return {"headline": head[:80], "description": line, "caption": line, "hashtags": []}
 
 
 def _words(text):
@@ -278,6 +284,9 @@ def draft_problems(head, desc, cap, facts):
     problems = []
     src = facts.get("source_text") or ""
     body = " ".join([head, desc, cap])
+    from sportsroom import writer
+    if all(ok for _, ok in writer.verified_quotes(body, facts)):
+        body = writer.QUOTED.sub(" ", body)          # a verified, quoted line is attribution, not copying
     copied = copied_phrase(body, src)
     if copied:
         problems.append(f"copies the report's wording (\"{copied}\")")
@@ -298,6 +307,18 @@ def draft_problems(head, desc, cap, facts):
 # ---------------------------------------------------------
 # Processing one post
 # ---------------------------------------------------------
+
+STOP = set("""the a an and or of to in on for with at by from as is are was were be been has have had will would this that these
+those after before about into over his her their its he she they them it sources source tell tells told per via says said espn app
+breaking update more also than just""".split())
+
+
+def novelty(new_text, earlier_text):
+    """How many meaningful words the new report adds to what was already reported."""
+    def words(t):
+        return {w for w in _words(t) if len(w) > 3 and w not in STOP}
+    return len(words(new_text) - words(earlier_text))
+
 
 def _parse_time(value):
     try:
@@ -362,8 +383,9 @@ def process(db, source, post, directory, cfg, now=None):
         return item
     # Same underlying event? Merge into the existing story instead of a second draft.
     window = now - timedelta(hours=N["merge_hours"])
+    follow_window = now - timedelta(days=N["follow_up_days"])
     earlier = db.scalars(select(NewsItem).where(NewsItem.event_key == item.event_key, NewsItem.story_id.is_not(None),
-                                                NewsItem.detected_at >= window, NewsItem.id != item.id).order_by(NewsItem.id.desc())).first()
+                                                NewsItem.detected_at >= follow_window, NewsItem.id != item.id).order_by(NewsItem.id.desc())).first()
     story = db.get(Story, earlier.story_id) if earlier else None
     if story is None:
         # Same event earlier in this batch, not drafted yet: fold this report into that pending event.
@@ -390,18 +412,21 @@ def process(db, source, post, directory, cfg, now=None):
         merge_into(db, story, item, facts, earlier)
         db.flush()
         return item
-    if story is not None and story.status == "published" and earlier and earlier.stage == stage:
-        item.status, item.reason, item.story_id = "merged", f"Same news as published story #{story.id}.", story.id
-        db.flush()
-        return item
+    if story is not None and story.status == "published":
+        told = json.loads(story.facts_json or "{}").get("source_text") or story.description or ""
+        if novelty(post["text"], told + " " + story.caption) < N["follow_up_min_new_words"]:
+            item.status, item.reason, item.story_id = "merged", f"Nothing new beyond published story #{story.id}.", story.id
+            db.flush()
+            return item
+        facts["follow_up"] = {"story_id": story.id, "headline": story.headline, "x_post_id": story.x_post_id, "x_url": story.x_url}
+        facts["earlier_reports"] = told
+        facts["template_draft"] = template_draft(facts)
+        facts["headline"] = facts["template_draft"]["headline"]
     # A new event for the drafter (unique key per post, so it's drafted once).
     ev = StoryEvent(dedupe_key=f"news:{source.platform}:{post['id']}", kind=facts["kind"], score=item.relevance, game_id=None,
                     player_id=player["id"] if player else None, team_abbr=(team or {}).get("abbr"), facts_json=json.dumps(facts),
                     status="new")
-    if story is not None and story.status == "published":
-        facts["_review"] = [{"text": f"Follow-up to published story #{story.id}: the report's status changed ({earlier.stage} → {stage}).",
-                             "blocking": False}]
-        ev.facts_json = json.dumps(facts)
+
     db.add(ev)
     item.status, item.reason = "queued", None
     db.flush()

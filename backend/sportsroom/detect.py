@@ -129,6 +129,45 @@ def _season_high(ctx, player_id, game_id, pts):
     return {"is_high": pts > best, "previous_best": int(best)}
 
 
+def _team_highs(box, team_abbr, player_id):
+    """{"pts": "team-high", "ast": "T-team-high"} for the stats where he led his team in this box score."""
+    mates = box["teams"].get(team_abbr) or []
+    out = {}
+    for k in ("pts", "reb", "ast", "stl", "blk"):
+        mine = next(((p["line"].get(k) or 0) for p in mates if p["id"] == player_id), 0)
+        if not mine:
+            continue
+        others = [(p["line"].get(k) or 0) for p in mates if p["id"] != player_id]
+        best_other = max(others) if others else 0
+        if mine > best_other:
+            out[k] = "team-high"
+        elif mine == best_other:
+            out[k] = "T-team-high"
+    return out
+
+
+def _season_counts(ctx, player_id, game_id, triple, pts):
+    """How many triple-doubles / 40-point games he has this season, counting tonight. Only when the cached
+    game log already includes tonight and covers every game he's played (otherwise no count is claimed)."""
+    found = ctx.game_log(player_id)
+    if not found or not (triple or (pts or 0) >= 40):
+        return None
+    games, gp = found
+    games = [g for g in games if not g.get("postseason")]
+    if not games or str(games[0].get("event_id")) != str(game_id) or not gp or len(games) < int(gp):
+        return None
+    def tens(g):
+        st = g.get("stats") or {}
+        return sum(1 for k in ("pts", "reb", "ast", "stl", "blk") if (st.get(k) or 0) >= 10)
+    out = {}
+    if triple:
+        out["triple_doubles"] = sum(1 for g in games if tens(g) >= 3)
+    if (pts or 0) >= 40:
+        out["forty"] = sum(1 for g in games if ((g.get("stats") or {}).get("pts") or 0) >= 40)
+        out["forty_mark"] = 40
+    return out or None
+
+
 # ---------------------------------------------------------
 # Detectors
 # ---------------------------------------------------------
@@ -186,6 +225,8 @@ def player_events(box, ctx, cfg):
                                "gp": int(avg["gp"]) if avg.get("gp") else None} if avg else None,
                 "season_high": high if high and high["is_high"] else None,
                 "triple_double": tens >= 3,
+                "team_highs": _team_highs(box, team_abbr, p["id"]),
+                "season_counts": None if box["postseason"] else _season_counts(ctx, p["id"], box["game_id"], tens >= 3, pts),
             })
             out.append({"dedupe_key": f"perf:{box['game_id']}:{p['id']}", "kind": kind, "score": int(score),
                         "game_id": box["game_id"], "player_id": p["id"], "team_abbr": team_abbr, "facts": facts})
@@ -364,6 +405,6 @@ def scan_live(db, cfg):
     ctx = live_context()
     events = detect(boxes, ctx, cfg, all_final)
     from sportsroom import detect_more
-    events += detect_more.extra_events(db, boxes, ctx, cfg)
+    events += detect_more.extra_events(db, boxes, ctx, cfg, games=games)
     events.sort(key=lambda e: -e["score"])
     return record(db, events, cfg)

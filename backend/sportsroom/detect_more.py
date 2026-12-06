@@ -238,6 +238,57 @@ def missed_games_counter(ctx):
     return count
 
 
+def injury_report_event(games, rosters, ctx, cfg, now=None):
+    """One roundup per game day, a few hours before the first tip: every team on the slate, in game order,
+    with the players its injury report lists. Skipped when any of those teams' rosters isn't loaded, so the
+    report is never silently incomplete."""
+    R = cfg["injury_report"]
+    if not R["enabled"]:
+        return []
+    now = now or utcnow()
+    today = now.replace(tzinfo=ZoneInfo("UTC")).astimezone(ET).strftime("%Y-%m-%d")
+    slate = []
+    for g in games or []:
+        start = g.get("scheduled_start")
+        if not start or game_date(start) != today:
+            continue
+        try:
+            when = datetime.fromisoformat(str(start).replace("Z", "+00:00")).astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+        except ValueError:
+            continue
+        slate.append((when, g))
+    if not slate:
+        return []
+    slate.sort(key=lambda x: x[0])
+    first = slate[0][0]
+    if not (now <= first <= now + timedelta(hours=R["hours_before_first_game"])):
+        return []                       # too early (statuses still moving) or the slate already started
+    teams = []
+    for _, g in slate:
+        for abbr in (g.get("visitor_abbreviation"), g.get("home_abbreviation")):
+            if not abbr or any(t["abbr"] == abbr for t in teams):
+                continue
+            roster = rosters.get(abbr)
+            if not roster:
+                return []
+            listed = []
+            for p in roster.get("players") or []:
+                inj = p.get("injury") or {}
+                if inj.get("status") in LISTED:
+                    ppg, _ = _ppg(ctx, p["id"])
+                    listed.append({"id": p["id"], "name": p["name"], "status": inj["status"], "detail": inj.get("detail"), "ppg": _r1(ppg)})
+            listed.sort(key=lambda x: (LISTED.index(x["status"]), -(x["ppg"] or 0)))
+            teams.append({"abbr": abbr, "players": listed})
+    if not any(t["players"] for t in teams):
+        return []
+    d = datetime.strptime(today, "%Y-%m-%d")
+    facts = {"kind": "injury_report", "final": True, "date": now.isoformat() + "Z", "date_short": f"{d.month}/{d.day}",
+             "teams": teams, "games": len(slate), "min_ppg_when_short": R["min_ppg_when_short"],
+             "listed": sum(len(t["players"]) for t in teams), "titles": ["Injuries", "Key injuries"]}
+    return [{"dedupe_key": f"injury_report:{today}", "kind": "injury_report", "score": 90, "game_id": None,
+             "player_id": None, "team_abbr": None, "facts": facts}]
+
+
 def live_rosters():
     import nba_data
     out = {}
@@ -248,7 +299,7 @@ def live_rosters():
     return out
 
 
-def extra_events(db, boxes, ctx, cfg, rosters=None):
+def extra_events(db, boxes, ctx, cfg, rosters=None, games=None):
     """All the new kinds for this scan; keeps the roster snapshot up to date."""
     week = utcnow() - timedelta(days=cfg["stretch"]["cooldown_days"])
     recent = set(db.scalars(select(StoryEvent.player_id).where(StoryEvent.kind == "stretch", StoryEvent.detected_at >= week)).all())
@@ -259,4 +310,5 @@ def extra_events(db, boxes, ctx, cfg, rosters=None):
         more, snap = roster_events(rosters, previous, boxes, ctx, cfg, missed_counter=missed_games_counter(ctx))
         config.put_setting(db, "roster_state", snap)
         events += more
+        events += injury_report_event(games, rosters, ctx, cfg)
     return events

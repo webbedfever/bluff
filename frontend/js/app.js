@@ -79,6 +79,25 @@ window.BluffTime = {
       : `${capitalize(route === "matchup" ? "2K Matchups" : route === "notifications" ? "Inbox" : route)} — Bluff`;
 
     document.title = title;
+    trackPage(section, detail, isDetail);
+  }
+
+  /* ---------- Google Analytics: one page_view per route (see index.html) ----------
+     The URL sent is rebuilt from known route names only, so tokens in email links (#verify:<token>,
+     ?query strings) never reach Analytics, and private ids (groups, people, Studio) are collapsed. */
+  const PUBLIC_DETAIL = ["scores", "teams", "players", "compare", "stories"];
+  let lastTracked = null;
+  function trackPage(section, detail, isDetail) {
+    if (typeof window.gtag !== "function") return;
+    const name = (section || "home").split(":")[0].replace(/[^a-z0-9-]/gi, "") || "home";
+    const known = ROUTES.includes(name) || Object.prototype.hasOwnProperty.call(DETAIL_VIEWS, name);
+    let path = "/" + (known ? name : "other");
+    if (isDetail) path += PUBLIC_DETAIL.includes(name) ? "/" + encodeURIComponent(detail) : "/detail";
+    if (path === lastTracked) return;          // same screen again: no duplicate page_view
+    lastTracked = path;
+    const pageLocation = location.origin + path;
+    window.gtag("set", { page_location: pageLocation, page_title: document.title });
+    window.gtag("event", "page_view", { page_location: pageLocation, page_title: document.title });
   }
 
   function capitalize(value) {

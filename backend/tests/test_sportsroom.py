@@ -1,20 +1,18 @@
-"""Sportsroom: detection, fact-checked writing, posters, the Content Studio workflow,
+"""Sportsroom: detection, fact-checked writing (text-only posts), the Content Studio workflow,
 X publishing (success, failure, unknown outcome, no duplicates) and the public Top Stories feed."""
 
-import io
 import json
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
 from sqlalchemy import select
 
 import db as db_module
 from accounts import router as accounts_router
 from models import Story, StoryEvent, StoryPublish
 from rate_limit import limiter
-from sportsroom import api, config, detect, poster, service, writer, xclient
+from sportsroom import api, config, detect, service, writer, xclient
 from tests.test_groups import user
 
 TEAMS = {"LAL": {"abbr": "LAL", "name": "Los Angeles Lakers", "short": "Lakers", "color": "552583", "alt_color": "fdb927"},
@@ -127,23 +125,26 @@ def test_invented_claims_are_caught(bad, problem):
 
 def test_a_bad_ai_draft_falls_back_to_the_template(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    monkeypatch.setitem(writer.AI, "anthropic", lambda f, r: ({"headline": "Luka 50!", "description": "", "caption": "Luka scores 50", "hashtags": []}, "anthropic:x"))
+    monkeypatch.setitem(writer.AI, "anthropic", lambda f, r, **kw: ({"headline": "Luka 50!", "description": "", "caption": "Luka scores 50", "hashtags": []}, "anthropic:x"))
     draft, label, notes = writer.write(FACTS, "auto", "k", known=KNOWN)
     assert label == "template" and len(notes) == 2 and "number 50" in notes[0]
     good = {"headline": "Luka Doncic posts 45-12-11", "description": "A triple-double in a 129-123 win.",
             "caption": "Luka Doncic: 45 points, 12 rebounds, 11 assists.", "hashtags": ["#NBA"]}
-    monkeypatch.setitem(writer.AI, "anthropic", lambda f, r: (dict(good), "anthropic:x"))
+    monkeypatch.setitem(writer.AI, "anthropic", lambda f, r, **kw: (dict(good), "anthropic:x"))
     draft, label, notes = writer.write(FACTS, "auto", "k", known=KNOWN)
-    assert label == "anthropic:x" and draft["headline"] == good["headline"]
+    assert label == "anthropic:x" and draft["headline"] == good["headline"] and draft["hashtags"] == []   # no forced hashtags
 
 
-def test_posters_render_real_text_at_post_size():
+def test_posts_are_text_only_statlines_with_no_hashtags_or_emoji():
     for facts in (FACTS, detect.team_events(box("402", ("TOR", 139), ("ORL", 87)), ctx(), config.DEFAULTS)[0]["facts"]):
-        data, template, version = poster.render(facts)
-        img = Image.open(io.BytesIO(data))
-        assert img.size == (1600, 900) and img.format == "JPEG" and len(data) < 5 * 1024 * 1024 and len(version) == 16
-    square, _, _ = poster.render(FACTS, fmt="square")
-    assert Image.open(io.BytesIO(square)).size == (1080, 1080)
+        draft = writer.template_write(facts, "k")
+        assert draft["hashtags"] == [] and not writer.EMOJI.search(draft["caption"])
+        assert writer.check(draft, facts, KNOWN) == [] and writer.x_length(draft["caption"]) <= writer.CAPTION_MAX
+    three = {**FACTS, "kind": "scoring", "line": {**FACTS["line"], "fg3m": 5, "fg3a": 8}}
+    d = writer.template_write(three, "k")
+    assert "5-8 3PT" in d["caption"] and writer.check(d, three, KNOWN) == []          # "3PT" is a label, not a stat
+    lines = writer.template_write(FACTS, "k")["caption"].split("\n")
+    assert "45 PTS" in lines[2] and any(l == "12 REB" or l.startswith("12 REB") for l in lines)   # one stat per line
 
 
 # ---------- The Content Studio over HTTP ----------
@@ -183,13 +184,10 @@ def test_only_admins_reach_the_studio_and_drafts_stay_private(client, outbox):
     assert client.get("/api/studio/stories", headers=fan).status_code == 403
     assert client.get("/api/studio/stories").status_code == 401
     drafts = client.get("/api/studio/stories?status=draft", headers=boss).json()["stories"]
-    assert len(drafts) == 2 and all(d["poster"] and not d["problems"] for d in drafts)
+    assert len(drafts) == 2 and all(not d["problems"] and not d.get("poster") for d in drafts)
     sid = drafts[0]["id"]
     assert client.get("/api/stories").json()["stories"] == []
     assert client.get(f"/api/stories/{sid}").status_code == 404
-    version = client.get(f"/api/studio/stories/{sid}", headers=boss).json()["poster"].split("/")[-1]
-    assert client.get(f"/api/stories/{sid}/poster/{version}").status_code == 404     # draft posters aren't public
-    assert client.get(f"/api/studio/stories/{sid}/poster/{version}", headers=boss).headers["content-type"] == "image/jpeg"
     assert client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=fan).status_code == 403
 
 
@@ -208,47 +206,40 @@ def test_edit_regenerate_and_approval_rules(client, outbox):
     boss = user(TestClient(client.app), outbox, "Admin")
     drafted()
     s = client.get("/api/studio/stories?status=draft", headers=boss).json()["stories"][0]
-    sid, poster0 = s["id"], s["poster"]
+    sid = s["id"]
     r = client.patch(f"/api/studio/stories/{sid}", json={"caption": "Luka Doncic: 45 points, 12 rebounds, 11 assists. Lakers win 129-123."}, headers=boss)
-    assert r.status_code == 200 and r.json()["poster"] == poster0          # caption edits don't touch the poster
+    assert r.status_code == 200
     assert client.patch(f"/api/studio/stories/{sid}", json={"caption": "Read more at https://bluff.gg"}, headers=boss).status_code == 422
     assert client.patch(f"/api/studio/stories/{sid}", json={"caption": "Read more at bluff.gg"}, headers=boss).status_code == 422
     assert client.patch(f"/api/studio/stories/{sid}", json={"caption": "x" * 281}, headers=boss).status_code == 422
-    text_before = client.get(f"/api/studio/stories/{sid}", headers=boss).json()["caption"]
-    r = client.post(f"/api/studio/stories/{sid}/regenerate", json={"what": "poster"}, headers=boss).json()
-    assert r["poster"] != poster0 and r["caption"] == text_before         # a new poster keeps the words
-    r = client.patch(f"/api/studio/stories/{sid}", json={"poster_title": "Luka Magic"}, headers=boss).json()
-    assert r["poster_title"] == "Luka Magic"
+    assert client.post(f"/api/studio/stories/{sid}/regenerate", json={"what": "poster"}, headers=boss).status_code == 422   # no posters now
+    assert client.patch(f"/api/studio/stories/{sid}", json={"poster_title": "Luka Magic"}, headers=boss).status_code == 422
+    r = client.post(f"/api/studio/stories/{sid}/regenerate", json={"what": "text"}, headers=boss)
+    assert r.status_code == 200 and r.json()["status"] == "draft"
     assert client.post(f"/api/studio/stories/{sid}/decision", json={"action": "approve"}, headers=boss).json()["status"] == "approved"
     r = client.patch(f"/api/studio/stories/{sid}", json={"headline": "Luka Doncic posts 45, 12 and 11"}, headers=boss).json()
     assert r["status"] == "draft"                                       # edits after approval need a fresh approval
     bad = client.patch(f"/api/studio/stories/{sid}", json={"headline": "Luka Doncic scores 50"}, headers=boss)
     assert client.post(f"/api/studio/stories/{sid}/decision", json={"action": "approve"}, headers=boss).status_code == 422
     history = client.get(f"/api/studio/stories/{sid}", headers=boss).json()["history"]
-    assert {"edit", "regen_poster", "approve"} <= {h["action"] for h in history}
+    assert {"edit", "regen_text", "approve"} <= {h["action"] for h in history}
     assert any(h["field"] == "headline" and h["after"] == "Luka Doncic scores 50" for h in history)
 
 
 class FakeX:
     def __init__(self):
-        self.posts, self.uploads, self.fail_next = [], 0, None
+        self.posts, self.fail_next = [], None
 
     def install(self, monkeypatch):
         monkeypatch.setattr(xclient, "mode", lambda db=None: "oauth1")
         monkeypatch.setenv("X_ACCOUNT_HANDLE", "BluffSports")
-        monkeypatch.setattr(xclient, "upload_image", self.upload)
         monkeypatch.setattr(xclient, "create_post", self.create)
 
-    def upload(self, db, data, mime="image/jpeg"):
-        assert data[:2] == b"\xff\xd8"
-        self.uploads += 1
-        return f"media{self.uploads}"
-
-    def create(self, db, text, media_id):
+    def create(self, db, text, reply_to=None):
         if self.fail_next:
             err, self.fail_next = self.fail_next, None
             raise err
-        self.posts.append((text, media_id))
+        self.posts.append((text, reply_to))
         return str(1800000000000000000 + len(self.posts))
 
 
@@ -270,15 +261,16 @@ def test_publishing_to_x_and_top_stories(client, outbox, monkeypatch):
     assert client.post(f"/api/studio/stories/{draft_id}/publish", json={}, headers=boss).status_code == 409  # not approved
     r = client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=boss)
     assert r.status_code == 200 and r.json()["status"] == "published" and r.json()["x_url"].startswith("https://x.com/BluffSports/status/")
-    text, media = fake.posts[0]
-    assert media == "media1" and "http" not in text and "#NBA" in text
+    text, reply_to = fake.posts[0]
+    assert reply_to is None and "http" not in text and "#" not in text and "45 PTS" in text      # text only, no hashtags
+    assert not hasattr(xclient, "upload_image")                                                     # no media path left
     assert client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=boss).status_code == 409   # no second post
     assert len(fake.posts) == 1
     feed = client.get("/api/stories").json()["stories"]
-    assert [s["id"] for s in feed] == [sid] and feed[0]["poster"].endswith(".jpg") and feed[0]["x_url"]
+    assert [s["id"] for s in feed] == [sid] and feed[0]["poster"] is None and feed[0]["x_url"]
     page = client.get(f"/api/stories/{feed[0]['slug']}").json()
     assert page["headline"] and any(row["label"] == "Points" and row["value"] == 45 for row in page["stats"])
-    assert client.get(feed[0]["poster"]).headers["cache-control"].startswith("public")
+    assert page["post_text"] == text                                         # the site shows the post itself
     with db_module.SessionLocal() as db:
         a = db.scalar(select(StoryPublish).where(StoryPublish.story_id == sid))
         assert a.status == "sent" and a.post_id and a.user_id
@@ -329,9 +321,9 @@ def test_manual_story_feature_and_reject(client, outbox, monkeypatch):
     boss = user(TestClient(client.app), outbox, "Admin")
     fake = FakeX()
     fake.install(monkeypatch)
-    m = client.post("/api/studio/stories", json={"headline": "Bluff Sportsroom is live", "caption": "Stories, posters and stats from Bluff.",
-                                                 "hashtags": "NBA", "poster_title": "Announcement"}, headers=boss)
-    assert m.status_code == 201 and m.json()["hashtags"] == "#NBA" and m.json()["poster"]
+    m = client.post("/api/studio/stories", json={"headline": "Bluff Sportsroom is live", "caption": "Stories and stats from Bluff.",
+                                                 "hashtags": "NBA"}, headers=boss)
+    assert m.status_code == 201 and m.json()["hashtags"] == "#NBA"
     mid = m.json()["id"]
     sid = approved_story(client, boss)
     client.post(f"/api/studio/stories/{mid}/decision", json={"action": "approve"}, headers=boss)
@@ -348,20 +340,13 @@ def test_manual_story_feature_and_reject(client, outbox, monkeypatch):
     assert client.delete(f"/api/studio/stories/{sid}", headers=boss).status_code == 409        # published: archive instead
 
 
-def test_licensed_photo_needs_rights_and_credit(client, outbox):
+def test_photo_and_poster_routes_are_gone(client, outbox):
     boss = user(TestClient(client.app), outbox, "Admin")
     drafted()
     sid = client.get("/api/studio/stories?status=draft", headers=boss).json()["stories"][0]["id"]
-    buf = io.BytesIO()
-    Image.new("RGB", (900, 1200), (90, 60, 140)).save(buf, "JPEG")
-    no = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(), headers={**boss, "X-Photo-Credit": "Jane Doe / Agency"})
-    assert no.status_code == 422
-    unsure = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(),
-                        headers={**boss, "X-Photo-Credit": "Jane Doe / Agency", "X-Rights-Confirmed": "yes"})
-    assert unsure.status_code == 422 and "uniform" in unsure.json()["detail"]      # player stories: confirm team + number too
-    ok = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(),
-                    headers={**boss, "X-Photo-Credit": "Jane Doe / Agency", "X-Rights-Confirmed": "yes", "X-Identity-Confirmed": "yes"})
-    assert ok.status_code == 200 and ok.json()["has_photo"] and ok.json()["photo_credit"] == "Jane Doe / Agency"
+    assert client.put(f"/api/studio/stories/{sid}/photo", content=b"x", headers=boss).status_code in (404, 405)
+    assert client.get("/api/studio/photos", headers=boss).status_code in (404, 405)
+    assert client.get(f"/api/studio/stories/{sid}/poster/abc.jpg", headers=boss).status_code == 404
 
 
 def test_oauth1_signature_matches_xs_documented_example(monkeypatch):

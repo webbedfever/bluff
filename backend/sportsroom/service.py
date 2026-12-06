@@ -1,4 +1,4 @@
-"""The Sportsroom workflow: event -> draft (text + poster) -> edits -> approval -> X -> Top Stories.
+"""The Sportsroom workflow: event -> draft (text only) -> edits -> approval -> X -> Top Stories.
 
 Statuses: draft · approved · publishing · published · failed · rejected. Archived is a flag on
 published stories (archived_at) so their record and X link survive. Only `published`,
@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 
 from models import Story, StoryEvent, StoryPublish, StoryRevision, utcnow
-from sportsroom import config, photos, detect, poster, writer, xclient
+from sportsroom import config, detect, writer, xclient
 
-EDITABLE = ("headline", "description", "caption", "hashtags", "poster_title", "photo_credit")
+EDITABLE = ("headline", "description", "caption", "hashtags")
 PUBLIC = "published"
 STUCK_PUBLISHING = timedelta(minutes=5)
 
@@ -77,35 +77,6 @@ def _apply_text(story, draft):
     story.hashtags = " ".join(draft.get("hashtags") or [])
 
 
-def render_poster(db, story, new_background=False):
-    facts = json.loads(story.facts_json or "{}")
-    facts.setdefault("date_label", date_label(facts.get("date")))
-    if story.kind == "manual":
-        facts = {**facts, "kind": "manual", "headline": story.headline}
-    cfg = config.load(db)
-    bg = story.poster_bg
-    notes = []
-    if cfg.get("ai_backgrounds") and (new_background or bg is None):
-        try:
-            team = facts.get("team") or {}
-            p, s, _ = poster.team_palette(team)
-            bg = poster.ai_background(poster.SIZES[story.poster_format or "landscape"], p, s, story.kind)
-            story.poster_bg = bg
-        except Exception as error:   # noqa: BLE001  designed background instead, never a failed draft
-            notes.append(f"AI background unavailable ({str(error)[:120]}); used the designed background.")
-            bg = None
-    elif not cfg.get("ai_backgrounds"):
-        bg = None
-    fmt = story.poster_format or "landscape"
-    try:
-        data, template, version = poster.render(facts, story.poster_title, story.poster_style, fmt, bg, story.photo, story.photo_credit)
-    except poster.PosterUnavailable as error:
-        notes.append(str(error))        # the draft is kept; "New design" works once Pillow is installed
-        return notes
-    story.poster, story.poster_template, story.poster_version = data, template, version
-    return notes
-
-
 def create_from_event(db, event, cfg=None):
     """One event -> one draft story. Idempotent: an event that already has a story is left alone."""
     cfg = cfg or config.load(db)
@@ -115,11 +86,10 @@ def create_from_event(db, event, cfg=None):
         return None
     facts = json.loads(event.facts_json)
     facts["date_label"] = date_label(facts.get("date"))
-    draft, label, notes = writer.write(facts, cfg.get("writer", "auto"), event.dedupe_key, recent_headlines(db))
+    draft, label, notes = writer.write(facts, cfg.get("writer", "auto"), event.dedupe_key, recent_headlines(db),
+                                       limit=writer.caption_limit(cfg))
     story = Story(slug=f"tmp-{secrets.token_hex(6)}", kind=event.kind, status="draft", data_state="final" if facts.get("final") else "live",
-                  facts_json=json.dumps(facts), refs_json=json.dumps(_refs(facts)), event_id=event.id, writer=label,
-                  poster_style=secrets.token_hex(3), poster_title=poster.default_title(facts))
-    story.poster_format = cfg.get("poster_format") or "portrait"
+                  facts_json=json.dumps(facts), refs_json=json.dumps(_refs(facts)), event_id=event.id, writer=label)
     review = facts.pop("_review", []) if "_review" in facts else []
     if facts.get("source"):
         src = facts["source"]
@@ -127,17 +97,22 @@ def create_from_event(db, event, cfg=None):
                                         + list(facts.get("extra_sources") or []))
         review.append({"text": "Built from a reporter's post: compare every sentence with the original (shown below) before approving.",
                        "blocking": False})
+        if facts.get("follow_up"):
+            fu = facts["follow_up"]
+            story.follow_up_of = fu["story_id"]
+            story.x_thread_mode = cfg["news"].get("follow_up_mode") or "reply"
+            review.append({"text": f"Follow-up to published story #{fu['story_id']} (\"{fu['headline']}\"). "
+                                   + ("It will post as a reply under Bluff's earlier X post." if fu.get("x_post_id")
+                                      else "The earlier story isn't on X, so this posts on its own."), "blocking": False})
         if label == "template":
             review.append({"text": "Written by the cautious template (no AI key or the AI draft failed its checks): "
                                    "consider rewriting it in fuller sentences.", "blocking": False})
     story.review_json = json.dumps(review)
     story.facts_json = json.dumps(facts)
     _apply_text(story, draft)
-    attach_library_photo(db, story, facts)
     db.add(story)
     db.flush()
     story.slug = _slug(story.headline, story.id)
-    notes += render_poster(db, story)
     event.status, event.story_id = "drafted", story.id
     if facts.get("source", {}).get("post_id"):
         from models import NewsItem
@@ -148,15 +123,13 @@ def create_from_event(db, event, cfg=None):
     return story
 
 
-def create_manual(db, user, headline, description, caption, hashtags, poster_title, kind="manual"):
+def create_manual(db, user, headline, description, caption, hashtags, kind="manual"):
     story = Story(slug=f"tmp-{secrets.token_hex(6)}", kind=kind, status="draft", data_state="final", headline=headline.strip(),
                   description=description.strip(), caption=caption.strip(), hashtags=hashtags.strip(), facts_json=json.dumps({"kind": "manual"}),
-                  refs_json=json.dumps({"players": [], "teams": []}), writer="manual", created_by=user.id,
-                  poster_style=secrets.token_hex(3), poster_title=(poster_title or "Bluff Sportsroom").strip())
+                  refs_json=json.dumps({"players": [], "teams": []}), writer="manual", created_by=user.id)
     db.add(story)
     db.flush()
     story.slug = _slug(story.headline, story.id)
-    render_poster(db, story)
     log(db, story.id, "create", user.id)
     return story
 
@@ -208,23 +181,12 @@ def regenerate_text(db, story, user):
     facts = json.loads(story.facts_json)
     before = {k: getattr(story, k) for k in ("headline", "description", "caption", "hashtags")}
     cfg = config.load(db)
-    draft, label, notes = writer.write(facts, cfg.get("writer", "auto"), f"{story.id}:{secrets.token_hex(3)}", recent_headlines(db))
+    draft, label, notes = writer.write(facts, cfg.get("writer", "auto"), f"{story.id}:{secrets.token_hex(3)}", recent_headlines(db),
+                                       limit=writer.caption_limit(cfg))
     _apply_text(story, draft)
     story.writer = label
     _back_to_draft(db, story, user)
     log(db, story.id, "regen_text", user.id, None, json.dumps(before), json.dumps({k: getattr(story, k) for k in before}))
-    return notes
-
-
-def regenerate_poster(db, story, user, new_style=True, new_background=False):
-    if story.status not in ("draft", "approved", "failed"):
-        raise StudioError("Only unpublished stories can get a new poster.")
-    if new_style:
-        story.poster_style = secrets.token_hex(3)
-    attach_library_photo(db, story)          # picks up new library photos, drops ones that stopped fitting
-    notes = render_poster(db, story, new_background)
-    _back_to_draft(db, story, user)
-    log(db, story.id, "regen_poster", user.id, None, None, story.poster_version)
     return notes
 
 
@@ -239,7 +201,6 @@ def _back_to_draft(db, story, user):
 def edit(db, story, user, changes):
     if story.status not in ("draft", "approved", "failed"):
         raise StudioError("Published stories can't be edited here.")
-    poster_changed = False
     for field in EDITABLE:
         if field not in changes or changes[field] is None:
             continue
@@ -251,49 +212,17 @@ def edit(db, story, user, changes):
             if len(tags) > 3 or any(not re.fullmatch(r"#[A-Za-z0-9_]{1,30}", t) for t in tags):
                 raise StudioError("Up to 3 hashtags, letters and numbers only.", 422)
             value = " ".join(tags)
-        if field == "poster_title" and len(value) > 40:
-            raise StudioError("Poster titles are up to 40 characters.", 422)
         old = getattr(story, field) or ""
         if old != value:
             setattr(story, field, value)
             log(db, story.id, "edit", user.id, field, old, value)
-            poster_changed |= field in ("poster_title",) or (field == "headline" and story.kind == "manual")
     full = writer.caption_with_tags(story.caption, story.hashtags.split())
-    if writer.x_length(full) > writer.CAPTION_MAX:
-        raise StudioError(f"With hashtags the post is {writer.x_length(full)} characters; X allows {writer.CAPTION_MAX}.", 422)
+    limit = writer.caption_limit(config.load(db))
+    if writer.x_length(full) > limit:
+        raise StudioError(f"With hashtags the post is {writer.x_length(full)} characters; the limit is {limit}.", 422)
     if writer.LINK.search(full):
         raise StudioError("Links aren't allowed in X captions (a post with a link costs $0.20 instead of $0.015).", 422)
-    if poster_changed:
-        render_poster(db, story)
     _back_to_draft(db, story, user)
-
-
-def attach_library_photo(db, story, facts=None):
-    """Use the best licensed library photo that still matches the story (team + jersey), else none.
-    A photo an admin uploaded for this one story is kept as is."""
-    if story.photo is not None and story.photo_id is None:
-        return
-    facts = facts if facts is not None else json.loads(story.facts_json or "{}")
-    photo, note = photos.pick(db, facts)
-    story.photo = photo.data if photo else None
-    story.photo_id = photo.id if photo else None
-    story.photo_credit = photo.credit if photo else None
-    story.photo_note = note[:240]
-
-
-def set_photo(db, story, user, data, credit):
-    """A photo Bluff is licensed to use. Rights are the admin's confirmation, recorded with the credit."""
-    if story.status not in ("draft", "approved", "failed"):
-        raise StudioError("Only unpublished stories can change their photo.")
-    story.photo = data
-    story.photo_credit = credit
-    story.photo_id = None
-    story.photo_note = "Uploaded for this story; you confirmed the license and that the uniform is right." if data else None
-    if data is None:
-        attach_library_photo(db, story)
-    render_poster(db, story)
-    _back_to_draft(db, story, user)
-    log(db, story.id, "photo", user.id, "photo_credit", None, credit if data else "(removed)")
 
 
 def decide(db, story, user, action, reason=None):
@@ -301,8 +230,6 @@ def decide(db, story, user, action, reason=None):
     if action == "approve":
         if story.status != "draft":
             raise StudioError("Only drafts can be approved.")
-        if not story.poster:
-            raise StudioError("This story needs a poster before it can be approved.")
         problems = quality_problems(story, db)
         if problems:
             raise StudioError("Fix before approving: " + "; ".join(problems), 422)
@@ -351,11 +278,6 @@ def delete(db, story, user):
 
 def quality_problems(story, db=None):
     problems = []
-    facts = json.loads(story.facts_json or "{}")
-    if db is not None:
-        photo_problem = photos.recheck(db, story, facts)
-        if photo_problem:
-            problems.append(f"photo: {photo_problem}")
     for flag in json.loads(story.review_json or "[]"):
         if flag.get("blocking") and not flag.get("resolved"):
             problems.append(f"review: {flag['text']}")
@@ -364,13 +286,14 @@ def quality_problems(story, db=None):
     full = writer.caption_with_tags(story.caption, (story.hashtags or "").split())
     if not story.caption.strip():
         problems.append("no caption")
-    elif writer.x_length(full) > writer.CAPTION_MAX:
+    limit = writer.caption_limit(config.load(db)) if db is not None else writer.CAPTION_MAX
+    if story.caption.strip() and writer.x_length(full) > limit:
         problems.append("caption too long for X")
     if story.kind != "manual":
         facts = json.loads(story.facts_json or "{}")
         draft = {"headline": story.headline, "description": story.description, "caption": story.caption,
                  "hashtags": (story.hashtags or "").split()}
-        problems += [f"text check: {p}" for p in writer.check(draft, facts)]
+        problems += [f"text check: {p}" for p in writer.check(draft, facts, limit=limit)]
     if story.data_state != "final" and "live" not in (story.headline + story.caption).lower():
         problems.append("built on live numbers but doesn't say it's live")
     return problems
@@ -379,6 +302,26 @@ def quality_problems(story, db=None):
 # ---------------------------------------------------------
 # Publishing to X
 # ---------------------------------------------------------
+
+def thread_parent(db, story):
+    """The X post a follow-up replies under, or None (standalone)."""
+    if not story.follow_up_of or story.x_thread_mode != "reply":
+        return None
+    parent = db.get(Story, story.follow_up_of)
+    return parent.x_post_id if parent is not None and parent.status == "published" else None
+
+
+def set_thread_mode(db, story, user, mode):
+    if mode not in ("reply", "standalone"):
+        raise StudioError("Choose reply or standalone.", 422)
+    if not story.follow_up_of:
+        raise StudioError("Only follow-up stories can be threaded.", 409)
+    if story.status not in ("draft", "approved", "failed"):
+        raise StudioError("This story is already published.", 409)
+    if story.x_thread_mode != mode:
+        log(db, story.id, "edit", user.id, "x_thread_mode", story.x_thread_mode, mode)
+        story.x_thread_mode = mode
+
 
 def publish(db, story_id, user, confirm_retry=False):
     """Approved story -> X. Never marks a story published unless X returned a post id.
@@ -425,10 +368,7 @@ def publish(db, story_id, user, confirm_retry=False):
     db.commit()
     text = writer.caption_with_tags(story.caption, (story.hashtags or "").split())
     try:
-        media_id = xclient.upload_image(db, story.poster)
-        attempt.media_id = media_id
-        db.commit()
-        post_id = xclient.create_post(db, text, media_id)
+        post_id = xclient.create_post(db, text, reply_to=thread_parent(db, story))   # text only, no media
     except xclient.XError as error:
         attempt.status = "failed" if error.definite else "unknown"
         attempt.error = str(error)[:1000]
@@ -478,11 +418,18 @@ def _mark_published(story, user, post_id, url):
 # ---------------------------------------------------------
 
 def poster_url(story):
+    """Only stories published before Bluff went text-only have a poster; it stays on their pages."""
     return f"/api/stories/{story.id}/poster/{story.poster_version}.jpg" if story.poster_version else None
 
 
-def admin_poster_url(story):
-    return f"/api/studio/stories/{story.id}/poster/{story.poster_version}.jpg" if story.poster_version else None
+def _follow_up_info(db, story):
+    if not story.follow_up_of:
+        return None
+    parent = db.get(Story, story.follow_up_of)
+    if parent is None:
+        return None
+    return {"id": parent.id, "headline": parent.headline, "slug": parent.slug, "x_url": parent.x_url,
+            "x_post_id": parent.x_post_id, "status": parent.status}
 
 
 def public_payload(story, full=False):
@@ -491,10 +438,12 @@ def public_payload(story, full=False):
     out = {"id": story.id, "slug": story.slug, "kind": story.kind, "headline": story.headline,
            "excerpt": (story.description or "")[:220], "poster": poster_url(story), "players": refs.get("players", []),
            "teams": refs.get("teams", []), "published_at": _iso(story.published_at), "featured": story.featured_at is not None,
-           "x_url": story.x_url, "category": CATEGORY.get(story.kind, "Sportsroom")}
+           "x_url": story.x_url, "category": CATEGORY.get(story.kind, "Sportsroom"),
+           # Posts are text only now: the site shows the post itself where older stories showed a poster.
+           "post_text": writer.caption_with_tags(story.caption, (story.hashtags or "").split()) if story.status == PUBLIC else None}
     if full:
         out.update(description=story.description, game_id=refs.get("game_id"), stats=_public_stats(facts),
-                   photo_credit=story.photo_credit, data_state=story.data_state,
+                   photo_credit=story.photo_credit if story.poster_version else None, data_state=story.data_state,
                    # Credit and link only: the reporter's own wording is never republished.
                    sources=[{"reporter": x.get("reporter"), "handle": x.get("handle"), "url": x.get("url"),
                              "published_at": x.get("published_at")} for x in json.loads(story.sources_json or "[]")])
@@ -506,7 +455,7 @@ CATEGORY = {"triple_double": "Player performance", "scoring": "Player performanc
             "streak": "Team result", "blowout": "Team result", "offense": "Team result", "defense": "Team result",
             "night": "League", "manual": "Sportsroom", "stretch": "Player performance", "injury": "Injury update",
             "return": "Availability", "roster_move": "Transaction", "news_injury": "Injury update", "news_return": "Availability",
-            "news_transaction": "Transaction", "news_signing": "Transaction", "news_coaching": "Coaching", "news_other": "News"}
+            "news_transaction": "Transaction", "news_signing": "Transaction", "news_coaching": "Coaching", "injury_report": "Injury report", "news_other": "News"}
 
 
 def _public_stats(facts):
@@ -543,6 +492,8 @@ def _public_stats(facts):
         rows.append({"label": "Games missed", "value": facts["missed_games"]})
     if facts.get("from_team") and facts.get("to_team"):
         rows.append({"label": "Move", "value": f"{facts['from_team'].get('abbr')} → {facts['to_team'].get('abbr')}"})
+    for t in facts.get("teams") or [] if facts.get("kind") == "injury_report" else []:
+        rows.append({"label": t["abbr"], "value": ", ".join(f"{x['name']} ({x['status']})" for x in t["players"]) or "None"})
     for r in facts.get("leaders") or []:
         rows.append({"label": f"{r['name']} ({r['team']})", "value": f"{r['pts']} PTS"})
     return rows
@@ -550,12 +501,11 @@ def _public_stats(facts):
 
 def admin_payload(db, story, with_history=False):
     out = public_payload(story, full=True)
-    out.update(status=story.status, caption=story.caption, hashtags=story.hashtags, poster=admin_poster_url(story),
-               poster_title=story.poster_title, poster_template=story.poster_template, writer=story.writer,
+    out.update(status=story.status, caption=story.caption, hashtags=story.hashtags, writer=story.writer,
                facts=json.loads(story.facts_json or "{}"), created_at=_iso(story.created_at), updated_at=_iso(story.updated_at),
                approved_at=_iso(story.approved_at), rejected_at=_iso(story.rejected_at), reject_reason=story.reject_reason,
-               archived=story.archived_at is not None, has_photo=story.photo is not None,
-               photo_id=story.photo_id, photo_note=story.photo_note, poster_format=story.poster_format,
+               archived=story.archived_at is not None,
+               follow_up=_follow_up_info(db, story), x_thread_mode=story.x_thread_mode,
                source_items=json.loads(story.sources_json or "[]"), review=json.loads(story.review_json or "[]"),
                post_text=writer.caption_with_tags(story.caption, (story.hashtags or "").split()),
                post_length=writer.x_length(writer.caption_with_tags(story.caption, (story.hashtags or "").split())),

@@ -861,6 +861,7 @@ class Story(Base):
     refs_json: Mapped[str] = mapped_column(Text, default="{}")              # players, teams, game (Bluff ids)
     event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     writer: Mapped[str] = mapped_column(String(60), default="template")
+    # Legacy image columns (posts are text-only since Dec 2026): kept so older published stories keep their poster.
     poster: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     poster_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     poster_template: Mapped[str | None] = mapped_column(String(30), nullable=True)
@@ -869,11 +870,13 @@ class Story(Base):
     poster_bg: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # an AI background, reused on re-render
     photo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # licensed photo an admin uploaded
     photo_credit: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    photo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)         # PlayerPhoto used (library), if any
-    photo_note: Mapped[str | None] = mapped_column(String(240), nullable=True)   # why a photo was / wasn't used
-    poster_format: Mapped[str] = mapped_column(String(12), default="landscape", server_default=sa_text("'landscape'"))  # landscape · square · portrait
+    photo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    photo_note: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    poster_format: Mapped[str] = mapped_column(String(12), default="landscape", server_default=sa_text("'landscape'"))
     sources_json: Mapped[str] = mapped_column(Text, default="[]", server_default=sa_text("'[]'"))               # news reports this story is built on
     review_json: Mapped[str] = mapped_column(Text, default="[]", server_default=sa_text("'[]'"))                # flags an admin must look at
+    follow_up_of: Mapped[int | None] = mapped_column(Integer, nullable=True)     # earlier published story this updates
+    x_thread_mode: Mapped[str] = mapped_column(String(12), default="reply", server_default=sa_text("'reply'"))  # reply · standalone
     featured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)   # None = the Sportsroom
     approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -916,7 +919,7 @@ class StoryRevision(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     story_id: Mapped[int] = mapped_column(Integer, index=True)
     user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    action: Mapped[str] = mapped_column(String(20))       # create · edit · regen_text · regen_poster · approve · reject …
+    action: Mapped[str] = mapped_column(String(20))       # create · edit · regen_text · approve · reject … (regen_poster: older stories)
     field: Mapped[str | None] = mapped_column(String(20), nullable=True)
     before: Mapped[str | None] = mapped_column(Text, nullable=True)
     after: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -931,36 +934,6 @@ class SportsroomSetting(Base):
     key: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-
-
-class PlayerPhoto(Base):
-    """A photo Bluff has the right to publish, with what it shows (team, jersey) so it's only used
-    while that is still true. Never filled from the open web: an admin uploads it after confirming
-    the license, or a licensed provider's API supplies it (with its license terms)."""
-
-    __tablename__ = "player_photos"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    subject: Mapped[str] = mapped_column(String(8), default="player")           # player · team
-    player_id: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
-    player_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    team_abbr: Mapped[str] = mapped_column(String(5), index=True)              # the uniform in the photo
-    jersey: Mapped[str | None] = mapped_column(String(4), nullable=True)        # the number on the uniform
-    season: Mapped[str | None] = mapped_column(String(9), nullable=True)        # e.g. 2026-27
-    taken_on: Mapped[str | None] = mapped_column(String(10), nullable=True)     # YYYY-MM-DD if known
-    credit: Mapped[str] = mapped_column(String(160))
-    source: Mapped[str] = mapped_column(String(40), default="upload")           # upload · <provider>
-    source_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)  # provider asset id / license id
-    license_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
-    rights_confirmed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    rights_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary)
-    width: Mapped[int] = mapped_column(Integer, default=0)
-    height: Mapped[int] = mapped_column(Integer, default=0)
-    check_status: Mapped[str] = mapped_column(String(12), default="unchecked")  # unchecked · match · mismatch · overridden
-    check_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
-    active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class NewsSource(Base):

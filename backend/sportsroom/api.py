@@ -4,7 +4,6 @@
 /api/stories...  Public Top Stories feed and story pages: published, un-archived stories only.
 """
 
-import io
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -12,12 +11,11 @@ from pydantic import Field
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-import headshots
 from accounts import StrictModel, admin_user
 from db import get_db
-from models import NewsItem, NewsSource, PlayerPhoto, Story, StoryEvent, User
+from models import NewsItem, NewsSource, Story, StoryEvent, User
 from rate_limit import enforce
-from sportsroom import config, news, photos, service, writer, xclient
+from sportsroom import config, news, service, writer, xclient
 
 router = APIRouter(prefix="/api", tags=["sportsroom"])
 
@@ -126,21 +124,11 @@ def studio_story(story_id: int, user: User = Depends(admin_user), db: Session = 
     return service.admin_payload(db, _story_or_404(db, story_id), with_history=True)
 
 
-@router.get("/studio/stories/{story_id}/poster/{version}.jpg")
-def studio_poster(story_id: int, version: str, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    story = _story_or_404(db, story_id)
-    if not story.poster:
-        raise HTTPException(status_code=404, detail="No poster yet.")
-    return Response(story.poster, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
-
-
 class EditBody(StrictModel):
     headline: str | None = Field(default=None, max_length=140)
     description: str | None = Field(default=None, max_length=1200)
-    caption: str | None = Field(default=None, max_length=600)
+    caption: str | None = Field(default=None, max_length=25000)      # X Premium allows long posts; the limit is checked per setting
     hashtags: str | None = Field(default=None, max_length=200)
-    poster_title: str | None = Field(default=None, max_length=60)
-    photo_credit: str | None = Field(default=None, max_length=160)
 
 
 @router.patch("/studio/stories/{story_id}")
@@ -152,18 +140,14 @@ def edit_story(story_id: int, body: EditBody, user: User = Depends(admin_user), 
 
 
 class RegenBody(StrictModel):
-    what: str = Field(pattern="^(text|poster)$")
-    new_background: bool = False
+    what: str = Field(default="text", pattern="^text$")
 
 
 @router.post("/studio/stories/{story_id}/regenerate")
 def regenerate(story_id: int, body: RegenBody, request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
     enforce(request, "studio-regen", limit=40, window_seconds=600, extra=user.id)
     story = _story_or_404(db, story_id)
-    if body.what == "text":
-        notes = _run(lambda: service.regenerate_text(db, story, user))
-    else:
-        notes = _run(lambda: service.regenerate_poster(db, story, user, True, body.new_background))
+    notes = _run(lambda: service.regenerate_text(db, story, user))
     db.commit()
     return {**service.admin_payload(db, story, with_history=True), "notes": notes or []}
 
@@ -187,45 +171,6 @@ def delete_story(story_id: int, user: User = Depends(admin_user), db: Session = 
     _run(lambda: service.delete(db, story, user))
     db.commit()
     return Response(status_code=204)
-
-
-@router.put("/studio/stories/{story_id}/photo")
-async def upload_photo(story_id: int, request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    """A photo Bluff holds a license for. Send X-Photo-Credit and X-Rights-Confirmed: yes."""
-    enforce(request, "studio-photo", limit=20, window_seconds=3600, extra=user.id)
-    if request.headers.get("x-rights-confirmed", "").lower() != "yes":
-        raise HTTPException(status_code=422, detail="Confirm Bluff has the rights to use this photo.")
-    peek = _story_or_404(db, story_id)
-    if json.loads(peek.facts_json or "{}").get("player") and request.headers.get("x-identity-confirmed", "").lower() != "yes":
-        raise HTTPException(status_code=422, detail="Confirm the photo shows this player in his current team's uniform and number.")
-    credit = request.headers.get("x-photo-credit", "").strip()[:160]
-    if len(credit) < 2:
-        raise HTTPException(status_code=422, detail="Add the photo credit (photographer / agency).")
-    raw = await headshots._read_limited(request)
-    from PIL import Image
-    try:
-        img = Image.open(io.BytesIO(raw))
-        img.verify()
-        img = Image.open(io.BytesIO(raw)).convert("RGB")
-    except Exception:
-        raise HTTPException(status_code=422, detail="That file isn't a picture Bluff can use (JPG, PNG or WebP).")
-    if min(img.size) < 400:
-        raise HTTPException(status_code=422, detail="Use a photo at least 400 pixels on each side.")
-    img.thumbnail((2400, 2400))
-    out = io.BytesIO()
-    img.save(out, "JPEG", quality=92)
-    story = _story_or_404(db, story_id)
-    _run(lambda: service.set_photo(db, story, user, out.getvalue(), credit))
-    db.commit()
-    return service.admin_payload(db, story, with_history=True)
-
-
-@router.delete("/studio/stories/{story_id}/photo")
-def remove_photo(story_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    story = _story_or_404(db, story_id)
-    _run(lambda: service.set_photo(db, story, user, None, None))
-    db.commit()
-    return service.admin_payload(db, story, with_history=True)
 
 
 class PublishBody(StrictModel):
@@ -255,14 +200,13 @@ def record_post(story_id: int, body: RecordBody, user: User = Depends(admin_user
 class ManualBody(StrictModel):
     headline: str = Field(min_length=1, max_length=90)
     description: str = Field(default="", max_length=1200)
-    caption: str = Field(min_length=1, max_length=600)
+    caption: str = Field(min_length=1, max_length=25000)
     hashtags: str = Field(default="", max_length=200)
-    poster_title: str = Field(default="Bluff Sportsroom", max_length=40)
 
 
 @router.post("/studio/stories", status_code=201)
 def create_manual(body: ManualBody, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    story = _run(lambda: service.create_manual(db, user, body.headline, body.description, "", "", body.poster_title))
+    story = _run(lambda: service.create_manual(db, user, body.headline, body.description, "", ""))
     _run(lambda: service.edit(db, story, user, {"caption": body.caption, "hashtags": body.hashtags}))
     db.commit()
     return service.admin_payload(db, story, with_history=True)
@@ -367,121 +311,6 @@ def public_poster(story_id: int, version: str, db: Session = Depends(get_db)):
 
 
 # =========================================================
-# Photo library (licensed photos only)
-# =========================================================
-
-@router.get("/studio/players")
-def studio_players(q: str = "", user: User = Depends(admin_user)):
-    """Roster lookup for the photo form: id, name, current team and number from Bluff's data."""
-    import nba_data
-    q = q.strip().lower()
-    if len(q) < 2:
-        return {"players": []}
-    out = []
-    for team in nba_data.teams():
-        for p in (nba_data.get(f"roster:{team['abbr']}") or {}).get("players") or []:
-            if q in p["name"].lower():
-                out.append({"id": p["id"], "name": p["name"], "team": team["abbr"], "jersey": p.get("jersey")})
-    out.sort(key=lambda p: (not p["name"].lower().startswith(q), p["name"]))
-    return {"players": out[:12]}
-
-
-@router.get("/studio/photos")
-def list_photos(player_id: str | None = None, team: str | None = None, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    query = select(PlayerPhoto).order_by(PlayerPhoto.id.desc()).limit(200)
-    if player_id:
-        query = query.where(PlayerPhoto.player_id == player_id)
-    if team:
-        query = query.where(PlayerPhoto.team_abbr == team.upper())
-    return {"photos": [photos.payload(p) for p in db.scalars(query).all()]}
-
-
-@router.get("/studio/photos/{photo_id}.jpg")
-def photo_file(photo_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    photo = db.get(PlayerPhoto, photo_id)
-    if photo is None:
-        raise HTTPException(status_code=404, detail="Photo not found.")
-    return Response(photo.data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
-
-
-async def _read_photo(request, limit=15 * 1024 * 1024):
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit:
-        raise HTTPException(status_code=413, detail="That photo is over 15 MB.")
-    chunks, size = [], 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            raise HTTPException(status_code=413, detail="That photo is over 15 MB.")
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-@router.post("/studio/photos", status_code=201)
-async def add_photo(request: Request, subject: str = "player", team: str = "", player_id: str | None = None, jersey: str | None = None,
-                    season: str | None = None, taken_on: str | None = None, license_note: str | None = None,
-                    user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    """Body: the image. Headers: X-Rights-Confirmed: yes, X-Photo-Credit. Query: what the photo shows."""
-    enforce(request, "studio-photo", limit=60, window_seconds=3600, extra=user.id)
-    if request.headers.get("x-rights-confirmed", "").lower() != "yes":
-        raise HTTPException(status_code=422, detail="Confirm Bluff holds a license to publish this photo on the site and on X.")
-    raw = await _read_photo(request)
-    import nba_data
-    from starlette.concurrency import run_in_threadpool
-    cfg = config.load(db)
-    teams = {t["abbr"] for t in nba_data.teams()} or None
-    try:
-        photo = await run_in_threadpool(lambda: photos.add(
-            db, user, raw, subject=subject, team_abbr=team, credit=request.headers.get("x-photo-credit", ""),
-            player_id=player_id, jersey=jersey, season=season or None, taken_on=taken_on or None, license_note=license_note,
-            known_teams=teams, check_uniform=bool(cfg.get("photo_vision"))))
-    except photos.PhotoError as error:
-        raise HTTPException(status_code=422, detail=str(error))
-    db.commit()
-    return photos.payload(photo)
-
-
-class PhotoEdit(StrictModel):
-    active: bool | None = None
-    override_check: bool | None = None
-    credit: str | None = Field(default=None, min_length=2, max_length=160)
-    license_note: str | None = Field(default=None, max_length=300)
-
-
-@router.patch("/studio/photos/{photo_id}")
-def edit_photo(photo_id: int, body: PhotoEdit, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    photo = db.get(PlayerPhoto, photo_id)
-    if photo is None:
-        raise HTTPException(status_code=404, detail="Photo not found.")
-    if body.active is not None:
-        photo.active = body.active
-    if body.override_check:
-        if photo.check_status != "mismatch":
-            raise HTTPException(status_code=409, detail="Only a photo the uniform check flagged needs an override.")
-        photo.check_status = "overridden"
-        photo.check_note = f"Checked by an admin ({(photo.check_note or '')[:200]})"
-    if body.credit is not None:
-        photo.credit = body.credit.strip()
-    if body.license_note is not None:
-        photo.license_note = body.license_note.strip() or None
-    db.commit()
-    return photos.payload(photo)
-
-
-@router.delete("/studio/photos/{photo_id}")
-def delete_photo(photo_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
-    photo = db.get(PlayerPhoto, photo_id)
-    if photo is None:
-        raise HTTPException(status_code=404, detail="Photo not found.")
-    in_use = db.scalar(select(func.count()).select_from(Story).where(Story.photo_id == photo_id, Story.status.in_(("draft", "approved", "failed"))))
-    if in_use:
-        raise HTTPException(status_code=409, detail=f"{in_use} unpublished stor{'y uses' if in_use == 1 else 'ies use'} this photo. Switch it off instead, then re-render them.")
-    db.delete(photo)
-    db.commit()
-    return {"deleted": photo_id}
-
-
-# =========================================================
 # News sources
 # =========================================================
 
@@ -554,5 +383,20 @@ def resolve_flag(story_id: int, index: int, user: User = Depends(admin_user), db
     flags[index]["resolved_by"] = user.id
     story.review_json = json.dumps(flags)
     service.log(db, story.id, "review_resolved", user.id, "review", None, flags[index]["text"][:200])
+    db.commit()
+    return service.admin_payload(db, story, with_history=True)
+
+
+class ThreadBody(StrictModel):
+    mode: str = Field(pattern=r"^(reply|standalone)$")
+
+
+@router.post("/studio/stories/{story_id}/thread")
+def set_thread(story_id: int, body: ThreadBody, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    story = _story_or_404(db, story_id)
+    try:
+        service.set_thread_mode(db, story, user, body.mode)
+    except service.StudioError as error:
+        raise HTTPException(status_code=error.status, detail=str(error))
     db.commit()
     return service.admin_payload(db, story, with_history=True)

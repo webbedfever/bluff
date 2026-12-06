@@ -1,11 +1,11 @@
-"""Posting to X (official API v2): upload one image, create one post. Nothing else
-(no replies, reposts, likes or follows).
+"""Posting to X (official API v2): text-only posts, optionally as a reply under one of Bluff's own
+earlier posts (follow-ups). No images, reposts, likes or follows.
 
 Authentication (backend only):
   OAuth 2.0 user context, the only option for X apps created on or after Dec 1, 2026:
     X_CLIENT_ID and X_CLIENT_SECRET on the server, then an admin clicks "Connect X account" in
-    the Content Studio once (Authorization Code + PKCE, scopes below). X's token generator in the
-    developer console can't grant media.write, which image uploads need, so the sign-in is required.
+    the Content Studio once (Authorization Code + PKCE, scopes below). The developer console's token
+    generator doesn't give the refresh token Bluff needs, so the sign-in is used.
     Tokens are kept in the database (never sent to a browser) and refreshed automatically;
     X rotates the refresh token on every refresh and the newest one is saved each time.
     (X_OAUTH2_REFRESH_TOKEN still works as a fallback for a token obtained elsewhere.)
@@ -14,7 +14,7 @@ Authentication (backend only):
 Optional: X_ACCOUNT_HANDLE (without @) for post links.
 
 Pricing checked Dec 2026 (pay-per-use): a post is $0.015; a post containing a URL is $0.20,
-so Bluff never puts links in captions. X lists no separate charge for the image upload.
+so Bluff never puts links in captions.
 """
 
 import base64
@@ -45,7 +45,7 @@ class XError(Exception):
         self.status = status
 
 
-SCOPES = "tweet.read tweet.write users.read media.write offline.access"
+SCOPES = "tweet.read tweet.write users.read offline.access"   # text-only posts: no media.write
 AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
 CONNECT_WINDOW = 600          # seconds an admin has to finish the X sign-in
 
@@ -69,10 +69,8 @@ def status(db=None):
     m = mode(db)
     saved = _saved(db)
     handle = os.getenv("X_ACCOUNT_HANDLE", "").strip().lstrip("@")
-    scopes = (saved.get("scope") or "").split()
     return {"connected": m is not None, "auth": m, "handle": handle or None,
             "account": saved.get("username"), "connected_at": saved.get("connected_at"),
-            "images": m == "oauth1" or "media.write" in scopes if saved.get("scope") else m == "oauth1" or None,
             "can_connect": bool(os.getenv("X_CLIENT_ID", "").strip()),
             "handle_mismatch": bool(handle and saved.get("username") and saved["username"].lower() != handle.lower()),
             "news_reader": bool(os.getenv("X_BEARER_TOKEN", "").strip())}
@@ -239,28 +237,16 @@ def _problem(r):
 
 # ---------- The two calls Bluff makes ----------
 
-def upload_image(db, data, mime="image/jpeg"):
-    url = f"{API}/2/media/upload"
-    try:
-        r = requests.post(url, headers=_auth(db, "POST", url), timeout=TIMEOUT,
-                          files={"media": ("poster.jpg", data, mime)}, data={"media_category": "tweet_image"})
-    except requests.RequestException as error:
-        # Nothing is public until the post is created, so an unknown upload is safe to retry.
-        raise XError(f"Couldn't upload the poster to X: {error}") from error
-    if r.status_code >= 300:
-        raise XError(f"X refused the poster upload ({r.status_code}): {_problem(r)}", status=r.status_code)
-    media = (r.json() or {}).get("data") or {}
-    media_id = media.get("id") or media.get("media_id_string")
-    if not media_id:
-        raise XError("X didn't return a media id for the poster.")
-    return str(media_id)
-
-
-def create_post(db, text, media_id):
+def create_post(db, text, reply_to=None):
+    """A text-only post. reply_to: post id to thread under (quote posts need X's Enterprise plan, so
+    Bluff threads follow-ups instead)."""
     url = f"{API}/2/tweets"
+    body = {"text": text}
+    if reply_to:
+        body["reply"] = {"in_reply_to_tweet_id": str(reply_to)}
     try:
         r = requests.post(url, headers={**_auth(db, "POST", url), "Content-Type": "application/json"}, timeout=TIMEOUT,
-                          data=json.dumps({"text": text, "media": {"media_ids": [media_id]}}))
+                          data=json.dumps(body))
     except requests.Timeout as error:
         raise XError("X didn't answer in time. The post may or may not exist.", definite=False) from error
     except requests.ConnectionError as error:

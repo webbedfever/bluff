@@ -32,10 +32,10 @@ DEFAULTS = {
     },
     "night": {"enabled": True, "top": 3, "min_games": 3},
     "writer": "auto",             # auto · anthropic · openai · template
-    "ai_backgrounds": False,      # AI-made abstract poster backgrounds (paid, optional)
-    "x_post_hashtags": True,
-    "poster_format": "portrait",  # new stories: portrait (photo-led, 1080x1350) · landscape · square
-    "photo_vision": False,        # read the uniform on uploaded photos with OpenAI (needs OPENAI_API_KEY; ~$0.001/photo)
+    "x_long_posts": False,        # Bluff's X account has Premium: posts may run past 280 characters
+    "injury_report": {            # one "Injuries M/D" roundup per game day, from the teams' injury reports
+        "enabled": True, "hours_before_first_game": 4, "min_ppg_when_short": 8,
+    },
     "stretch": {                  # multi-game recaps
         "enabled": True, "games": 6, "min_avg_pts": 27, "min_over_season": 6, "thirty_run": 3, "cooldown_days": 7,
     },
@@ -45,6 +45,7 @@ DEFAULTS = {
     "news": {                     # reporter feeds (X API); every item goes through admin approval
         "enabled": False, "min_relevance": 60, "credit": "Per @{handle}", "min_ppg_for_injury": 8,
         "merge_hours": 48, "monthly_read_cap": 2000, "block_words": [],
+        "follow_up_days": 7, "follow_up_min_new_words": 5, "follow_up_mode": "reply",  # reply (thread under Bluff's post) · standalone
     },
 }
 

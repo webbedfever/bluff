@@ -25,6 +25,26 @@
     })();
   </script>
 
+  <!-- Google Analytics 4 (direct Google tag, no Tag Manager container). Only on the live site, so local
+       development and tests send nothing. Automatic page views are off: Bluff's pages are #routes, and
+       js/app.js sends exactly one page_view per route with a clean URL (no tokens from email links). -->
+  <script>
+    (function () {
+      var host = location.hostname;
+      if (!/(^|\.)bluffsports\.app$/.test(host) && host !== "bluff-e0dp.onrender.com") return;
+      if (window.gtag) return;                      // never installed twice
+      var id = "G-EGZ9070ZH6";
+      window.dataLayer = window.dataLayer || [];
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag("js", new Date());
+      window.gtag("config", id, { send_page_view: false, page_location: location.origin + "/" });
+      var s = document.createElement("script");
+      s.async = true;
+      s.src = "https://www.googletagmanager.com/gtag/js?id=" + id;
+      document.head.appendChild(s);
+    })();
+  </script>
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link

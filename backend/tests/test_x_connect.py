@@ -1,7 +1,7 @@
-"""Connecting Bluff's X account (OAuth 2.0 + PKCE) and publishing a story with its poster.
+"""Connecting Bluff's X account (OAuth 2.0 + PKCE) and publishing a story as a text-only post.
 
 X itself is faked at the HTTP layer, so this exercises the real token exchange, refresh-token
-rotation, media upload (Bearer token, media.write) and the post that carries the image.
+rotation, and text-only posts (no media upload, no media.write scope).
 """
 
 import base64
@@ -36,7 +36,7 @@ class Resp:
 
 
 class FakeXHTTP:
-    """Just enough of api.x.com to sign in, refresh, upload an image and post."""
+    """Just enough of api.x.com to sign in, refresh and post. Any media upload is a test failure."""
 
     def __init__(self):
         self.verifier_ok = None
@@ -75,12 +75,7 @@ class FakeXHTTP:
         if token not in self.valid_access:
             return Resp(401, {"title": "Unauthorized"})
         if url.endswith("/2/media/upload"):
-            if "media.write" not in self.scope.split():
-                return Resp(403, {"title": "Forbidden", "detail": "missing media.write"})
-            name, blob, mime = files["media"]
-            assert blob[:2] == b"\xff\xd8" and mime == "image/jpeg"   # the poster JPEG itself
-            self.uploads.append(len(blob))
-            return Resp(200, {"data": {"id": f"m{len(self.uploads)}"}})
+            raise AssertionError("Bluff posts are text-only: nothing may be uploaded")
         if url.endswith("/2/tweets"):
             json = json or __import__("json").loads(data)
             self.posts.append(json)
@@ -119,7 +114,7 @@ def connect(client, boss, fake, code="good-code"):
     return client.get("/api/studio/x/callback", params={"code": code, "state": q["state"][0]}, follow_redirects=False), q["state"][0]
 
 
-def test_connect_then_publish_with_the_poster_attached(client, outbox, fakex):  # noqa: F811
+def test_connect_then_publish_a_text_only_post(client, outbox, fakex):  # noqa: F811
     boss = user(TestClient(client.app), outbox, "Admin")
     plain = user(TestClient(client.app), outbox, "Fan")
     assert client.post("/api/studio/x/connect", headers=plain).status_code == 403          # admins only
@@ -130,7 +125,7 @@ def test_connect_then_publish_with_the_poster_attached(client, outbox, fakex):  
     assert r.status_code == 303 and r.headers["location"] == "https://bluffsports.app/#studio?x=connected&account=bluffsportsapp"
     status = client.get("/api/studio/x", headers=boss).json()
     assert status["connected"] and status["auth"] == "oauth2" and status["account"] == "bluffsportsapp"
-    assert status["images"] is True and status["handle_mismatch"] is False
+    assert "media.write" not in xclient.SCOPES and status["handle_mismatch"] is False
     assert "access" not in json.dumps(status) and "refresh" not in json.dumps(status)     # tokens never leave the server
     # The state is single use.
     again = client.get("/api/studio/x/callback", params={"code": "good-code", "state": state}, follow_redirects=False)
@@ -140,7 +135,7 @@ def test_connect_then_publish_with_the_poster_attached(client, outbox, fakex):  
     r = client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=boss)
     assert r.status_code == 200 and r.json()["status"] == "published"
     assert r.json()["x_url"] == "https://x.com/bluffsportsapp/status/1001"
-    assert len(fakex.uploads) == 1 and fakex.posts[0]["media"] == {"media_ids": ["m1"]}
+    assert fakex.uploads == [] and "media" not in fakex.posts[0] and fakex.posts[0]["text"]
     assert "http" not in fakex.posts[0]["text"]
 
     # Two hours later the access token has expired: Bluff refreshes, saves the rotated token, and posts again.
@@ -155,7 +150,7 @@ def test_connect_then_publish_with_the_poster_attached(client, outbox, fakex):  
     with db_module.SessionLocal() as db:
         saved = config.get_setting(db, "x_oauth2")
         assert saved["refresh_token"] != old_refresh and saved["username"] == "bluffsportsapp"
-    assert len(fakex.posts) == 2 and fakex.posts[1]["media"] == {"media_ids": ["m2"]}
+    assert len(fakex.posts) == 2 and "media" not in fakex.posts[1]
 
     # Disconnect revokes and forgets; publishing then needs a new connection.
     assert client.post("/api/studio/x/disconnect", headers=boss).json()["connected"] is False
@@ -175,13 +170,3 @@ def test_bad_state_cancel_and_wrong_account(client, outbox, fakex):  # noqa: F81
     r, _ = connect(client, boss, fakex)
     status = client.get("/api/studio/x", headers=boss).json()
     assert status["connected"] and status["handle_mismatch"] is True                  # flagged in the Studio
-
-
-def test_a_sign_in_without_media_write_is_flagged(client, outbox, fakex):  # noqa: F811
-    boss = user(TestClient(client.app), outbox, "Admin")
-    fakex.scope = "tweet.read tweet.write users.read offline.access"
-    connect(client, boss, fakex)
-    assert client.get("/api/studio/x", headers=boss).json()["images"] is False
-    sid = approved_story(client, boss)
-    r = client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=boss)
-    assert r.status_code != 200 and not fakex.posts                                  # no image-less post goes out

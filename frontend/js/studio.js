@@ -1,7 +1,7 @@
 /* Bluff — Content Studio (#studio, #studio/<id>), admins only.
  *
- * Review what the Sportsroom drafted, edit it, approve it, publish it to X, and manage
- * what's live in Top Stories. Every rule is enforced by the server; this page just asks.
+ * Review what the Sportsroom drafted, edit it, approve it, publish it to X (text-only posts),
+ * and manage what's live in Top Stories. Every rule is enforced by the server; this page just asks.
  * Nothing is ever published without pressing Publish to X and confirming.
  */
 (function () {
@@ -13,18 +13,18 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const ago = (iso) => { const t = Date.parse(iso); if (Number.isNaN(t)) return ""; const m = Math.round((Date.now() - t) / 60000);
     return m < 60 ? `${Math.max(1, m)}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : new Date(t).toLocaleDateString([], { month: "short", day: "numeric" }); };
+  const postMax = () => (st.overview && st.overview.config && st.overview.config.x_long_posts ? 25000 : 280);   // X Premium: long posts
   const xLen = (text) => [...text].reduce((n, ch) => n + (ch.codePointAt(0) > 0x10ff ? 2 : 1), 0);
 
   const TABS = [["draft", "Pending"], ["approved", "Approved"], ["published", "Published"], ["failed", "Failed"],
-    ["rejected", "Rejected"], ["archived", "Archived"], ["events", "Detected"], ["news", "News"], ["photos", "Photos"]];
+    ["rejected", "Rejected"], ["archived", "Archived"], ["events", "Detected"], ["news", "News"]];
   const KIND = { triple_double: "Triple-double", scoring: "Scoring", breakout: "Breakout", efficient: "Efficiency", big_double: "Double-double",
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
-    news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News" };
+    news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News", injury_report: "Injury report" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,
-    notice: null, form: null, showSettings: false, showX: false, news: null, photos: null, pick: null, picks: [], creating: false, preview: "x", xNotice: null };
-  const posters = new Map();      // admin poster URL -> blob URL (admin posters need the sign-in token)
+    notice: null, form: null, showSettings: false, showX: false, news: null, creating: false, preview: "x", xNotice: null };
 
   function toast(msg) { if (auth() && auth().toast) auth().toast(msg); }
 
@@ -33,42 +33,40 @@
     catch (e) { throw new Error(e.message || "Something went wrong."); }
   }
 
-  async function posterSrc(url) {
-    if (!url) return "";
-    if (posters.has(url)) return posters.get(url);
-    const r = await fetch(auth().API_BASE + url, { headers: { Authorization: `Bearer ${auth().token}` }, cache: "no-store" });
-    if (!r.ok) return "";
-    const blob = URL.createObjectURL(await r.blob());
-    posters.set(url, blob);
-    return blob;
-  }
-
-  async function fillPosters() {
-    for (const el of root.querySelectorAll("img[data-poster]")) {
-      const src = await posterSrc(el.dataset.poster);
-      if (src && el.isConnected) el.src = src;
-    }
-  }
-
   /* ---------- Loading ---------- */
   async function loadOverview() {
     try { st.overview = await call("/api/studio/overview"); } catch (e) { st.error = e.message; }
   }
 
-  async function loadList() {
-    st.list = null; st.events = null; st.news = null; st.photos = null; render();
+  // Refreshing keeps what's on screen until the new data arrives (no flash of "Loading…", no collapsing
+  // page); only a tab switch clears the list, and the list area keeps a minimum height while it loads.
+  let listSeq = 0;
+  async function loadList({ fresh = false } = {}) {
+    const seq = ++listSeq;
+    const tab = st.tab;
+    if (fresh) { st.list = null; st.events = null; st.news = null; render(); }
+    let list = st.list, events = st.events, news = st.news, error = "";
     try {
-      if (st.tab === "events") st.events = (await call("/api/studio/events")).events;
-      else if (st.tab === "news") st.news = await call("/api/studio/news");
-      else if (st.tab === "photos") st.photos = (await call("/api/studio/photos")).photos;
-      else st.list = (await call(`/api/studio/stories?status=${st.tab}`)).stories;
-    } catch (e) { st.error = e.message; }
+      if (tab === "events") events = (await call("/api/studio/events")).events;
+      else if (tab === "news") news = await call("/api/studio/news");
+      else list = (await call(`/api/studio/stories?status=${tab}`)).stories;
+    } catch (e) { error = e.message; }
+    if (seq !== listSeq || tab !== st.tab || st.id) return;     // a newer load or another view took over
+    Object.assign(st, { list, events, news, error });
     render();
   }
 
-  async function loadStory() {
-    try { st.story = await call(`/api/studio/stories/${st.id}`); st.form = null; st.error = ""; }
-    catch (e) { st.error = e.message; st.story = null; }
+  async function loadStory({ keepEdits = false } = {}) {
+    const id = st.id;
+    let story, error = "";
+    try { story = await call(`/api/studio/stories/${id}`); } catch (e) { error = e.message; }
+    if (st.id !== id) return;
+    st.error = error;
+    if (story) {
+      // Don't throw away what the admin is typing when the same story is re-fetched in the background.
+      if (!(keepEdits && st.form && st.story && st.story.id === story.id && Object.keys(changed()).length)) st.form = null;
+      st.story = story;
+    } else if (!keepEdits) st.story = null;
     render();
   }
 
@@ -81,7 +79,7 @@
       <div><h1 class="page-title">Content Studio</h1>
         <p class="page-lede">The Sportsroom finds stories in Bluff's NBA data and drafts them. Nothing goes out until you approve it and press Publish.</p></div>
       <div class="sr-status">
-        <button class="sr-pill sr-pill--btn ${x && x.connected ? (x.images === false || x.handle_mismatch ? "is-warn" : "is-ok") : "is-off"}" type="button" data-sr="x-panel" title="X account">${x && x.connected ? `X connected${x.account || x.handle ? ` · @${esc(x.account || x.handle)}` : ""}` : "Connect X"}</button>
+        <button class="sr-pill sr-pill--btn ${x && x.connected ? (x.handle_mismatch ? "is-warn" : "is-ok") : "is-off"}" type="button" data-sr="x-panel" title="X account">${x && x.connected ? `X connected${x.account || x.handle ? ` · @${esc(x.account || x.handle)}` : ""}` : "Connect X"}</button>
         <span class="sr-pill">Writer: ${esc(w ? (w.using === "template" ? "Bluff templates (free)" : w.using === "anthropic" ? "Claude" : "OpenAI") : "…")}</span>
         <button class="btn btn--ghost btn--sm" type="button" data-sr="scan" ${st.busy ? "disabled" : ""}>Scan for stories</button>
         <button class="btn btn--ghost btn--sm" type="button" data-sr="settings">Settings</button>
@@ -100,7 +98,6 @@
 
   function card(s) {
     return `<li><a class="sr-card" href="#studio/${s.id}">
-      <span class="sr-card__img">${s.poster ? `<img data-poster="${esc(s.poster)}" alt="">` : ""}</span>
       <span class="sr-card__body">
         <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.featured ? `<span class="sr-pill is-ok">Featured</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
         <b>${esc(s.headline)}</b>
@@ -109,7 +106,7 @@
   }
 
   function eventsHTML() {
-    if (!st.events) return `<p class="g-muted">Loading…</p>`;
+    if (!st.events) return `<p class="g-muted sr-loading">Loading…</p>`;
     if (!st.events.length) return `<p class="g-muted">Nothing detected yet. The Sportsroom checks finished games every 10 minutes.</p>`;
     return `<table class="sr-events"><thead><tr><th>Score</th><th>Event</th><th>Who</th><th>Line</th><th>Status</th><th></th></tr></thead><tbody>
       ${st.events.map((e) => `<tr><td><b>${e.score}</b></td><td>${esc(KIND[e.kind] || e.kind)}<small>${esc(e.date)}</small></td><td>${esc(e.who || "")}</td>
@@ -131,7 +128,6 @@
       <div class="sr-settings__grid">
         <label class="sr-field"><span>Writer</span><select data-cfg="writer">${["auto", "anthropic", "openai", "template"].map((v) => `<option value="${v}" ${c.writer === v ? "selected" : ""}>${{ auto: "Auto (AI if a key is set)", anthropic: "Claude", openai: "OpenAI", template: "Templates only (free)" }[v]}</option>`).join("")}</select></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="enabled" ${c.enabled ? "checked" : ""}><span>Look for stories automatically</span></label>
-        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="ai_backgrounds" ${c.ai_backgrounds ? "checked" : ""}><span>AI poster backgrounds (paid, needs OPENAI_API_KEY)</span></label>
         ${num("daily_cap", "Drafts per day", "The best stories win")}
         ${num("min_score", "Priority needed for a draft", "Higher = pickier")}
         ${num("player.scoring_abs", "Points that are always a story")}
@@ -139,12 +135,12 @@
         ${num("player.breakout_min", "Breakout: at least this many points")}
         ${num("team.blowout_margin", "Blowout margin")}
         ${num("team.comeback_deficit", "Comeback deficit")}
-        <label class="sr-field"><span>Poster shape for new stories</span><select data-cfg="poster_format">${[["portrait", "Portrait 1080×1350 (photo-led)"], ["landscape", "Landscape 1600×900"], ["square", "Square 1080×1080"]].map(([v, l]) => `<option value="${v}" ${c.poster_format === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="x_long_posts" ${c.x_long_posts ? "checked" : ""}><span>Bluff's X account has Premium (posts longer than 280 characters)</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="injury_report.enabled" ${c.injury_report.enabled ? "checked" : ""}><span>Daily injury report before the first game</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="stretch.enabled" ${c.stretch.enabled ? "checked" : ""}><span>Multi-game recaps</span></label>
         ${num("stretch.min_avg_pts", "Recap: points per game over the stretch")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="availability.enabled" ${c.availability.enabled ? "checked" : ""}><span>Injury, return and roster-move stories</span></label>
         ${num("availability.min_ppg", "Injury/return stories: player scores at least (PPG)")}
-        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="photo_vision" ${c.photo_vision ? "checked" : ""}><span>Read the uniform on new photos (OpenAI, ~$0.001 each)</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="news.enabled" ${c.news.enabled ? "checked" : ""}><span>News sources (X API, ~$0.005 per post read)</span></label>
         ${num("news.min_relevance", "News: relevance needed for a draft")}
         ${num("news.monthly_read_cap", "News: most posts read per month", "Reading stops here (cost control)")}
@@ -158,10 +154,9 @@
       <div class="g-panel__head"><h2 class="g-panel__title">New story</h2><button class="g-linkbtn" type="button" data-sr="new">Close</button></div>
       <form data-sr-form="new" class="sr-form">
         <label class="sr-field"><span>Headline</span><input class="acct-input" name="headline" maxlength="90" required></label>
-        <label class="sr-field"><span>Poster title (the banner on the poster)</span><input class="acct-input" name="poster_title" maxlength="40" value="Bluff Sportsroom"></label>
         <label class="sr-field"><span>Description (website)</span><textarea class="acct-input" name="description" rows="3" maxlength="1200"></textarea></label>
-        <label class="sr-field"><span>X caption</span><textarea class="acct-input" name="caption" rows="4" maxlength="600" required></textarea></label>
-        <label class="sr-field"><span>Hashtags</span><input class="acct-input" name="hashtags" value="#NBA"></label>
+        <label class="sr-field"><span>X post (text only)</span><textarea class="acct-input" name="caption" rows="5" required></textarea></label>
+        <label class="sr-field"><span>Hashtags (optional)</span><input class="acct-input" name="hashtags" value=""></label>
         <p class="acct-hint">Manual stories aren't fact-checked against Bluff's data, so double-check every number before you approve.</p>
         <div class="btn-row"><button class="btn btn--accent" type="submit">Create draft</button></div>
       </form></section>`;
@@ -171,13 +166,13 @@
     const x = (st.overview && st.overview.x) || {};
     const note = st.xNotice ? `<p class="${st.xNotice.tone === "error" ? "form-error" : "acct-ok"}">${esc(st.xNotice.text)}</p>` : "";
     let body;
-    if (x.auth === "oauth1") body = `<p>Bluff posts with the OAuth 1.0a keys in the server environment${x.handle ? ` as <b>@${esc(x.handle)}</b>` : ""}. Images are supported.</p>`;
+    if (x.auth === "oauth1") body = `<p>Bluff posts with the OAuth 1.0a keys in the server environment${x.handle ? ` as <b>@${esc(x.handle)}</b>` : ""}.</p>`;
     else if (x.connected) body = `<p>Posting as <b>@${esc(x.account || x.handle || "?")}</b>${x.connected_at ? ` · connected ${esc(ago(x.connected_at))}` : ""}.
-        ${x.images === false ? `<br><b>Images aren't allowed</b> by this sign-in (media.write is missing). Reconnect to fix it.` : " Posts include the poster image."}</p>
+        Posts are text only.</p>
         ${x.handle_mismatch ? `<p class="form-error">This is not @${esc(x.handle)} (X_ACCOUNT_HANDLE). Disconnect and sign in to X as @${esc(x.handle)}.</p>` : ""}
         <div class="btn-row"><button class="btn btn--ghost btn--sm" type="button" data-sr="x-connect">Reconnect</button>
         <button class="btn btn--ghost btn--sm" type="button" data-sr="x-disconnect">Disconnect</button></div>`;
-    else if (x.can_connect) body = `<p>Sign in to X once as <b>@${esc(x.handle || "your Bluff account")}</b> and approve Bluff. Bluff then posts approved stories with their posters. The sign-in stays on the server and refreshes itself.</p>
+    else if (x.can_connect) body = `<p>Sign in to X once as <b>@${esc(x.handle || "your Bluff account")}</b> and approve Bluff. Bluff then posts the stories you approve, as text. The sign-in stays on the server and refreshes itself.</p>
         <p class="acct-hint">Before you start, make sure you're signed in to X as the Bluff account (not your personal one) in this browser.</p>
         <div class="btn-row"><button class="btn btn--accent btn--sm" type="button" data-sr="x-connect">Connect X account</button></div>`;
     else body = `<p>Add <code>X_CLIENT_ID</code> and <code>X_CLIENT_SECRET</code> to the backend environment (Render → bluff-api → Environment), then come back here to connect.</p>`;
@@ -191,7 +186,7 @@
 
   function newsHTML() {
     const n = st.news;
-    if (!n) return `<p class="g-muted">Loading…</p>`;
+    if (!n) return `<p class="g-muted sr-loading">Loading…</p>`;
     const off = !n.enabled ? `<p class="sr-notice">News sources are off. Turn them on in Settings (they need <code>X_BEARER_TOKEN</code>; reading costs about $0.005 per post).</p>` : "";
     const nokey = n.enabled && !n.reader ? `<p class="sr-notice is-error">Add <code>X_BEARER_TOKEN</code> to the backend environment to read sources.</p>` : "";
     const sources = n.sources.map((x) => `<li class="sr-source"><label class="sr-field--check"><input type="checkbox" data-sr-source="${x.id}" ${x.enabled ? "checked" : ""}>
@@ -212,43 +207,10 @@
       <table class="sr-events sr-news"><thead><tr><th>Decision</th><th>Post</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 
-  function photosHTML() {
-    const list = st.photos;
-    const pick = st.pick;
-    const form = `<section class="g-panel"><h2 class="g-panel__title">Add a licensed photo</h2>
-      <form class="sr-form sr-photo-form" data-sr-form="photo">
-        <div class="sr-settings__grid">
-          <label class="sr-field"><span>Player</span><input class="acct-input" name="who" autocomplete="off" placeholder="Search Bluff's rosters" data-sr-search value="${esc(pick ? pick.name : "")}">
-            ${st.picks.length && !pick ? `<span class="sr-picks">${st.picks.map((p, i) => `<button type="button" class="g-linkbtn" data-sr="pick" data-v="${i}">${esc(p.name)} · ${esc(p.team)} #${esc(p.jersey || "?")}</button>`).join("")}</span>` : ""}
-            ${pick ? `<small>Bluff's roster: ${esc(pick.team)} #${esc(pick.jersey || "?")}</small>` : ""}</label>
-          <label class="sr-field"><span>Uniform in the photo (team)</span><input class="acct-input" name="team" maxlength="4" required value="${esc(pick ? pick.team : "")}"></label>
-          <label class="sr-field"><span>Jersey number in the photo</span><input class="acct-input" name="jersey" maxlength="3" required value="${esc(pick ? pick.jersey || "" : "")}"></label>
-          <label class="sr-field"><span>Season</span><input class="acct-input" name="season" placeholder="2026-27"></label>
-          <label class="sr-field"><span>Date taken</span><input class="acct-input" name="taken_on" type="date"></label>
-          <label class="sr-field"><span>Credit (as the license requires)</span><input class="acct-input" name="credit" required placeholder="Photographer / Agency"></label>
-          <label class="sr-field"><span>License note</span><input class="acct-input" name="license_note" placeholder="Agency, license id, what it covers"></label>
-          <label class="sr-field"><span>Photo (at least 700×1000)</span><input class="acct-input" name="file" type="file" accept="image/jpeg,image/png,image/webp" required></label>
-        </div>
-        <label class="sr-field sr-field--check"><input type="checkbox" name="rights" required><span>Bluff holds a license to publish this photo on the website and on Bluff's X account.</span></label>
-        <div class="btn-row"><button class="btn btn--accent btn--sm" type="submit" ${st.busy ? "disabled" : ""}>Add to library</button></div>
-        <p class="acct-hint">Only photos Bluff has licensed. Publicly reachable pictures (ESPN, NBA.com, team sites, Google) are not licensed. A photo is used only while its team and number match Bluff's roster and box-score data.</p>
-      </form></section>`;
-    if (!list) return form + `<p class="g-muted">Loading…</p>`;
-    const cards = list.map((p) => `<li class="sr-photo${p.active ? "" : " is-off"}"><img data-poster="${esc(p.url)}" alt="">
-      <span><b>${esc(p.player_name || p.team)}</b> <small>${esc(p.team)}${p.jersey ? ` #${esc(p.jersey)}` : ""}${p.season ? ` · ${esc(p.season)}` : ""}</small>
-      <small>${esc(p.credit)}</small>
-      ${p.note ? `<small class="sr-warn">${esc(p.note)}</small>` : ""}
-      ${p.check_status === "mismatch" ? `<small class="form-error">Uniform check: ${esc(p.check_note)} <button class="g-linkbtn" type="button" data-sr="photo-override" data-id="${p.id}">I checked it, it's right</button></small>`
-        : p.check_status === "match" ? `<small class="g-muted">${esc(p.check_note)}</small>` : ""}
-      <span class="btn-row"><button class="g-linkbtn" type="button" data-sr="photo-toggle" data-id="${p.id}" data-v="${p.active ? "0" : "1"}">${p.active ? "Switch off" : "Switch on"}</button>
-        <button class="g-linkbtn sr-danger" type="button" data-sr="photo-delete" data-id="${p.id}">Delete</button></span></span></li>`).join("");
-    return form + (list.length ? `<ul class="sr-photos">${cards}</ul>` : `<p class="g-muted sr-empty">No photos yet. Posters use Bluff's designed graphics until you add licensed ones.</p>`);
-  }
-
   function listHTML() {
     return `${header()}${st.showX ? xPanelHTML() : ""}${st.showSettings ? settingsHTML() : ""}${st.creating ? newHTML() : ""}${tabs()}
       ${st.error ? `<p class="form-error">${esc(st.error)}</p>` : ""}
-      ${st.tab === "events" ? eventsHTML() : st.tab === "news" ? newsHTML() : st.tab === "photos" ? photosHTML() : !st.list ? `<p class="g-muted">Loading…</p>` : st.list.length ? `<ul class="sr-grid">${st.list.map(card).join("")}</ul>`
+      ${st.tab === "events" ? eventsHTML() : st.tab === "news" ? newsHTML() : !st.list ? `<p class="g-muted sr-loading">Loading…</p>` : st.list.length ? `<ul class="sr-grid">${st.list.map(card).join("")}</ul>`
         : `<p class="g-muted sr-empty">${{ draft: "No drafts waiting. Scan for stories, or write one.", approved: "Nothing approved and waiting.", published: "Nothing published yet.",
           failed: "No failed publishes.", rejected: "Nothing rejected.", archived: "Nothing archived." }[st.tab]}</p>`}`;
   }
@@ -263,14 +225,14 @@
     const text = f.caption + (tags.length ? `\n\n${tags.join(" ")}` : "");
     return `<div class="sr-x">
       <div class="sr-x__head"><span class="sr-x__avatar">b</span><span><b>Bluff</b> <small>@${esc((st.overview && st.overview.x && st.overview.x.handle) || "bluff")} · now</small></span></div>
+      ${s.follow_up && s.x_thread_mode === "reply" && s.follow_up.x_post_id ? `<p class="sr-x__reply">Replying to @${esc((st.overview && st.overview.x && st.overview.x.handle) || "bluff")} · under “${esc(s.follow_up.headline)}”</p>` : ""}
       <p class="sr-x__text">${esc(text).replace(/(#\w+)/g, '<span class="sr-x__tag">$1</span>')}</p>
-      ${s.poster ? `<img class="sr-x__img" data-poster="${esc(s.poster)}" alt="">` : ""}
-      <div class="sr-x__foot">${counter(text, 280)} <span>${xLen(text) <= 280 ? "Fits in one post" : "Too long for X"}</span></div></div>`;
+      <div class="sr-x__foot">${counter(text, postMax())} <span>${xLen(text) <= postMax() ? "Text-only post · fits" : "Too long for X"}</span></div></div>`;
   }
 
   function homePreview(s, f) {
     return `<div class="sr-homeprev"><article class="feature feature--story">
-      <span class="feature__media feature__media--poster">${s.poster ? `<img data-poster="${esc(s.poster)}" alt="">` : ""}</span>
+      <span class="feature__media feature__media--post"><span class="post-card">${esc(f.caption)}</span></span>
       <div class="feature__body"><span class="story-tag">${esc(s.category)}</span><h3 class="feature__title">${esc(f.headline)}</h3>
         <p class="feature__excerpt">${esc((f.description || "").slice(0, 220))}</p><span class="story-meta">Just now</span></div></article></div>`;
   }
@@ -282,6 +244,21 @@
       ${rows ? `<table class="sr-facts">${rows}</table>` : `<p class="g-muted g-small">Manual story: no source data.</p>`}
       ${refs ? `<p class="sr-refs">${refs}</p>` : ""}
       <p class="acct-hint">${(s.source_items || []).length ? "Built on the credited report above and Bluff's rosters." : ["injury", "return", "roster_move"].includes(s.kind) ? "Built on Bluff's roster and injury-report data." : s.data_state === "final" ? "Built on final box scores." : "Built on live numbers."} Written by ${esc(s.writer)}. Every number in an AI draft is checked against this data.</p></section>`;
+  }
+
+  function followUpHTML(s) {
+    const f = s.follow_up;
+    if (!f) return "";
+    const editable = ["draft", "approved", "failed"].includes(s.status);
+    const onX = !!f.x_post_id;
+    return `<section class="g-panel"><h2 class="g-panel__title">Follow-up</h2>
+      <p>Updates <a href="#studio/${f.id}">“${esc(f.headline)}”</a>${f.x_url ? ` · <a href="${esc(f.x_url)}" target="_blank" rel="noopener noreferrer">Bluff's post on X</a>` : ""}.</p>
+      ${onX ? `<div class="sr-seg" role="radiogroup" aria-label="How to post on X">
+          <label class="sr-field--check"><input type="radio" name="thread" value="reply" data-sr-thread ${s.x_thread_mode === "reply" ? "checked" : ""} ${editable ? "" : "disabled"}><span>Reply under the earlier post (keeps the story in one thread)</span></label>
+          <label class="sr-field--check"><input type="radio" name="thread" value="standalone" data-sr-thread ${s.x_thread_mode === "standalone" ? "checked" : ""} ${editable ? "" : "disabled"}><span>Post on its own</span></label></div>
+        <p class="acct-hint">X only allows quote posts through its API on the Enterprise plan. To quote instead: approve this story, quote Bluff's earlier post yourself on X with this text, then paste your post's link here so Bluff records it as published.</p>
+        ${s.status === "approved" ? `<form class="acct-inline" data-sr-form="record"><input class="acct-input" name="url" placeholder="https://x.com/…/status/…" aria-label="Link to your quote post"><button class="btn btn--ghost btn--sm" type="submit">I quoted it: save the link</button></form>` : ""}`
+        : `<p class="acct-hint">The earlier story wasn't posted to X, so this one posts on its own.</p>`}</section>`;
   }
 
   function sourcesHTML(s) {
@@ -318,7 +295,7 @@
   function editorHTML() {
     const s = st.story;
     if (!s) return `<a class="g-back" href="#studio">‹ Content Studio</a><p class="g-muted">${esc(st.error || "Loading…")}</p>`;
-    const f = st.form || (st.form = { headline: s.headline, description: s.description, caption: s.caption, hashtags: s.hashtags, poster_title: s.poster_title || "" });
+    const f = st.form || (st.form = { headline: s.headline, description: s.description, caption: s.caption, hashtags: s.hashtags });
     const editable = ["draft", "approved", "failed"].includes(s.status);
     const dis = editable ? "" : "disabled";
     const check = s.needs_check ? `<div class="sr-alert"><b>A publish attempt may have reached X.</b> Open the Bluff account and look for this post before doing anything else.
@@ -334,21 +311,11 @@
         ${r.blocking && !r.resolved ? "<b>Must review:</b> " : ""}${esc(r.text)}${r.resolved ? " <small>(reviewed)</small>" : editable ? ` <button class="g-linkbtn" type="button" data-sr="resolve" data-v="${i}">Mark reviewed</button>` : ""}</li>`).join("")}</ul>` : ""}
       <div class="sr-edit">
         <div class="sr-edit__main">
-          <figure class="sr-poster">${s.poster ? `<img data-poster="${esc(s.poster)}" alt="Poster">` : `<span class="g-muted">No poster yet</span>`}</figure>
-          <div class="sr-poster__tools">
-            <label class="sr-field sr-field--inline"><span>Poster title</span><input class="acct-input" data-f="poster_title" maxlength="40" value="${esc(f.poster_title)}" ${dis}></label>
-            ${editable ? `<button class="btn btn--ghost btn--sm" type="button" data-sr="regen-poster">New poster design</button>
-            ${st.overview && st.overview.config.ai_backgrounds ? `<button class="btn btn--ghost btn--sm" type="button" data-sr="regen-bg">New AI background</button>` : ""}
-            <label class="btn btn--ghost btn--sm sr-upload">Licensed photo…<input type="file" accept="image/jpeg,image/png,image/webp" data-sr-file="photo"></label>
-            ${s.has_photo ? `<button class="g-linkbtn" type="button" data-sr="remove-photo">Remove photo</button>` : ""}` : ""}
-          </div>
-          ${s.has_photo ? `<p class="acct-hint">Photo: ${esc(s.photo_credit || "")}</p>` : `<p class="acct-hint">Posters use team colors and Bluff's design, never ESPN or NBA photos or logos. Add a photo only if Bluff holds a license for it.</p>`}
-          ${s.photo_note ? `<p class="acct-hint">${esc(s.photo_note)}</p>` : ""}
           <div class="sr-form">
             <label class="sr-field"><span>Headline ${counter(f.headline, 90)}</span><input class="acct-input" data-f="headline" maxlength="90" value="${esc(f.headline)}" ${dis}></label>
             <label class="sr-field"><span>Description (website)</span><textarea class="acct-input" data-f="description" rows="4" ${dis}>${esc(f.description)}</textarea></label>
-            <label class="sr-field"><span>X caption <small class="g-muted">No links: a post with a link costs $0.20 instead of $0.015</small></span><textarea class="acct-input" data-f="caption" rows="5" ${dis}>${esc(f.caption)}</textarea></label>
-            <label class="sr-field"><span>Hashtags</span><input class="acct-input" data-f="hashtags" value="${esc(f.hashtags)}" ${dis}></label>
+            <label class="sr-field"><span>X post <small class="g-muted">Text only. No links: a post with a link costs $0.20 instead of $0.015</small></span><textarea class="acct-input sr-caption" data-f="caption" rows="9" ${dis}>${esc(f.caption)}</textarea></label>
+            <label class="sr-field"><span>Hashtags <small class="g-muted">Optional, off by default</small></span><input class="acct-input" data-f="hashtags" value="${esc(f.hashtags)}" ${dis}></label>
           </div>
           <div class="btn-row sr-actions">${actionsHTML(s)}${editable && s.kind !== "manual" ? `<button class="btn btn--ghost" type="button" data-sr="regen-text" ${st.busy ? "disabled" : ""}>Rewrite text</button>` : ""}</div>
           ${s.attempts.length ? `<section class="sr-attempts"><h3>Publishing attempts</h3><ul>${s.attempts.map((a) => `<li><b>${esc(a.status)}</b> · ${esc(ago(a.started_at))}${a.post_url ? ` · <a href="${esc(a.post_url)}" target="_blank" rel="noopener noreferrer">post</a>` : ""}${a.error ? `<small>${esc(a.error)}</small>` : ""}</li>`).join("")}</ul></section>` : ""}
@@ -356,6 +323,7 @@
         <aside class="sr-edit__side">
           <div class="segmented segmented--sm sr-prev-tabs" role="tablist">${[["x", "X preview"], ["home", "Homepage preview"]].map(([k, l]) => `<button class="segmented__btn" role="tab" type="button" aria-selected="${st.preview === k}" data-sr="preview" data-v="${k}">${l}</button>`).join("")}</div>
           <div data-preview>${st.preview === "x" ? xPreview(s, f) : homePreview(s, f)}</div>
+          ${followUpHTML(s)}
           ${sourcesHTML(s)}
           ${factsHTML(s)}
           <details class="sr-history"><summary>History (${(s.history || []).length})</summary><ul>${(s.history || []).map((h) => `<li><b>${esc(h.action)}</b>${h.field ? ` · ${esc(h.field)}` : ""} · ${esc(ago(h.at))}${h.after && h.action === "edit" ? `<small>${esc(String(h.after).slice(0, 120))}</small>` : ""}</li>`).join("")}</ul></details>
@@ -365,61 +333,54 @@
 
   function render() {
     const a = auth();
-    if (!a || !a.signedIn) { root.innerHTML = `<h1 class="page-title">Content Studio</h1><p class="page-lede">Log in with an admin account.</p>`; return; }
-    if (!a.user || !a.user.is_admin) { root.innerHTML = `<h1 class="page-title">Content Studio</h1><p class="page-lede">This area is for Bluff admins.</p>`; return; }
-    const focus = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.f : null;
-    const caret = focus ? document.activeElement.selectionStart : null;
-    root.innerHTML = st.id ? editorHTML() : listHTML();
-    if (focus) { const el = root.querySelector(`[data-f="${focus}"]`); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch (e) { /* ignore */ } } }
-    fillPosters();
+    if (!a || !a.signedIn) { lastHTML = ""; root.innerHTML = `<h1 class="page-title">Content Studio</h1><p class="page-lede">Log in with an admin account.</p>`; return; }
+    if (!a.user || !a.user.is_admin) { lastHTML = ""; root.innerHTML = `<h1 class="page-title">Content Studio</h1><p class="page-lede">This area is for Bluff admins.</p>`; return; }
+    const html = st.id ? editorHTML() : listHTML();
+    if (html === lastHTML) return;              // nothing changed: leave the DOM (and the caret, scroll, open panels) alone
+    lastHTML = html;
+    const active = document.activeElement && root.contains(document.activeElement) ? document.activeElement : null;
+    const focus = active ? active.dataset.f : null;
+    const caret = focus ? [active.selectionStart, active.selectionEnd, active.scrollTop] : null;
+    const openDetails = [...root.querySelectorAll("details[open]")].map((d) => d.className);
+    const y = window.scrollY;
+    root.innerHTML = html;
+    openDetails.forEach((c) => { const d = root.querySelector(`details.${c.split(" ")[0]}`); if (d) d.open = true; });
+    if (focus) { const el = root.querySelector(`[data-f="${focus}"]`); if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(caret[0], caret[1]); el.scrollTop = caret[2]; } catch (e) { /* ignore */ } } }
+    if (window.scrollY !== y) window.scrollTo(0, y);
   }
+  let lastHTML = "";
 
   function refreshPreview() {
     const box = root.querySelector("[data-preview]");
-    if (box && st.story) { box.innerHTML = st.preview === "x" ? xPreview(st.story, st.form) : homePreview(st.story, st.form); fillPosters(); }
+    if (box && st.story) box.innerHTML = st.preview === "x" ? xPreview(st.story, st.form) : homePreview(st.story, st.form);
     const head = root.querySelector('[data-f="headline"]');
     if (head) { const c = head.parentElement.querySelector(".sr-count"); if (c) c.outerHTML = counter(st.form.headline, 90); }
   }
 
   /* ---------- Actions ---------- */
+  // One render when the action ends. While it runs, only the buttons are disabled in place, so the page
+  // doesn't re-draw (and jump) twice for every click.
   async function act(fn, ok) {
-    st.busy = true; st.notice = null; render();
+    st.busy = true; st.notice = null;
+    root.querySelectorAll("button, input, textarea, select").forEach((el) => { if (!el.disabled) { el.disabled = true; el.dataset.busy = "1"; } });
     try { const r = await fn(); if (r && r.id) { st.story = r; st.form = null; } if (ok) st.notice = { tone: "ok", text: typeof ok === "function" ? ok(r) : ok }; }
     catch (e) { st.notice = { tone: "error", text: e.message }; }
     st.busy = false;
-    loadOverview();
+    lastHTML = "";
     render();
+    loadOverview().then(render);
   }
 
   function changed() {
     const s = st.story, f = st.form;
     const out = {};
-    ["headline", "description", "caption", "hashtags", "poster_title"].forEach((k) => { if ((f[k] || "") !== (s[k] || "")) out[k] = f[k]; });
+    ["headline", "description", "caption", "hashtags"].forEach((k) => { if ((f[k] || "") !== (s[k] || "")) out[k] = f[k]; });
     return out;
   }
 
   root.addEventListener("input", (e) => {
     const k = e.target.dataset.f;
     if (k && st.form) { st.form[k] = e.target.value; refreshPreview(); }
-  });
-
-  root.addEventListener("change", async (e) => {
-    if (e.target.dataset.srFile === "photo") {
-      const file = e.target.files[0];
-      if (!file) return;
-      const credit = prompt("Photo credit (photographer / agency):");
-      if (!credit) return;
-      if (!confirm("Confirm Bluff holds a license to use this photo on its website and social accounts.")) return;
-      const p = st.story && st.story.facts && st.story.facts.player;
-      if (p && !confirm(`Confirm the photo shows ${p.name} in the ${p.team} uniform${p.jersey ? `, #${p.jersey}` : ""} (his team and number in this story).`)) return;
-      await act(async () => {
-        const r = await fetch(`${auth().API_BASE}/api/studio/stories/${st.id}/photo`, { method: "PUT", body: file,
-          headers: { Authorization: `Bearer ${auth().token}`, "Content-Type": "application/octet-stream", "X-Photo-Credit": credit, "X-Rights-Confirmed": "yes", "X-Identity-Confirmed": "yes" } });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.detail || "The photo couldn't be used.");
-        return data;
-      }, "Photo added to the poster.");
-    }
   });
 
   root.addEventListener("submit", async (e) => {
@@ -439,45 +400,15 @@
     } else if (form.dataset.srForm === "source") {
       try { await call("/api/studio/news/sources", { method: "POST", body: { handle: data.handle, name: data.name } }); toast("Source added (switched off until you turn it on)."); loadList(); }
       catch (err) { toast(err.message); }
-    } else if (form.dataset.srForm === "photo") {
-      const file = form.querySelector('input[name="file"]').files[0];
-      if (!file) return;
-      if (!st.pick) { toast("Pick the player from Bluff's rosters first."); return; }
-      const q = new URLSearchParams({ subject: "player", player_id: st.pick.id, team: data.team.trim().toUpperCase(), jersey: data.jersey.trim(),
-        season: data.season.trim(), taken_on: data.taken_on, license_note: data.license_note.trim() });
-      st.busy = true; render();
-      try {
-        const r = await fetch(`${auth().API_BASE}/api/studio/photos?${q}`, { method: "POST", body: file,
-          headers: { Authorization: `Bearer ${auth().token}`, "Content-Type": "application/octet-stream", "X-Photo-Credit": data.credit, "X-Rights-Confirmed": data.rights ? "yes" : "no" } });
-        const out = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(out.detail || "The photo couldn't be added.");
-        toast(out.note ? `Added. ${out.note}` : "Added. New drafts of this player will use it.");
-        st.pick = null; st.picks = [];
-      } catch (err) { toast(err.message); }
-      st.busy = false;
-      loadList();
     }
   });
 
-  let searchTimer = null;
-  root.addEventListener("input", (e) => {
-    if (!e.target.matches("[data-sr-search]")) return;
-    st.pick = null;
-    const q = e.target.value.trim();
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(async () => {
-      try { st.picks = q.length < 2 ? [] : (await call(`/api/studio/players?q=${encodeURIComponent(q)}`)).players; } catch (err) { st.picks = []; }
-      const box = root.querySelector(".sr-photo-form");
-      if (box) {          // redraw only the list under the search box, keeping what's typed
-        const field = e.target.closest(".sr-field");
-        let list = field.querySelector(".sr-picks");
-        if (!list) { list = document.createElement("span"); list.className = "sr-picks"; field.appendChild(list); }
-        list.innerHTML = st.picks.map((p, i) => `<button type="button" class="g-linkbtn" data-sr="pick" data-v="${i}">${esc(p.name)} · ${esc(p.team)} #${esc(p.jersey || "?")}</button>`).join("");
-      }
-    }, 250);
-  });
-
   root.addEventListener("change", async (e) => {
+    if (e.target.matches("[data-sr-thread]")) {
+      await act(() => call(`/api/studio/stories/${st.id}/thread`, { method: "POST", body: { mode: e.target.value } }),
+        e.target.value === "reply" ? "Will post as a reply under the earlier post." : "Will post on its own.");
+      return;
+    }
     const sid = e.target.dataset.srSource;
     if (!sid) return;
     try { await call(`/api/studio/news/sources/${sid}`, { method: "PATCH", body: { enabled: e.target.checked } }); toast(e.target.checked ? "Source on." : "Source off."); }
@@ -490,26 +421,9 @@
     const what = el.dataset.sr;
     const id = st.id;
     const decision = (action, reason) => call(`/api/studio/stories/${id}/decision`, { method: "POST", body: { action, reason } });
-    if (what === "tab") { st.tab = el.dataset.v; loadList(); }
+    if (what === "tab") { if (st.tab !== el.dataset.v) { st.tab = el.dataset.v; loadList({ fresh: true }); } }
     else if (what === "settings") { st.showSettings = !st.showSettings; render(); }
-    else if (what === "pick") {
-      const form = root.querySelector(".sr-photo-form");
-      const keep = form ? Object.fromEntries(["season", "taken_on", "credit", "license_note"].map((k) => [k, form.querySelector(`[name="${k}"]`).value])) : {};
-      st.pick = st.picks[Number(el.dataset.v)]; st.picks = []; render();
-      const again = root.querySelector(".sr-photo-form");
-      if (again) Object.entries(keep).forEach(([k, v]) => { again.querySelector(`[name="${k}"]`).value = v; });
-    } else if (what === "news-poll") {
-      st.busy = true; render();
-      try { const r = await call("/api/studio/news/poll", { method: "POST" }); toast(`Read ${r.read} new post${r.read === 1 ? "" : "s"}, ${r.queued} worth a story, drafted ${r.drafted}.${r.errors.length ? " " + r.errors[0] : ""}`); }
-      catch (err) { toast(err.message); }
-      st.busy = false; await loadOverview(); loadList();
-    } else if (what === "photo-toggle" || what === "photo-override") {
-      const body = what === "photo-toggle" ? { active: el.dataset.v === "1" } : { override_check: true };
-      try { await call(`/api/studio/photos/${el.dataset.id}`, { method: "PATCH", body }); loadList(); } catch (err) { toast(err.message); }
-    } else if (what === "photo-delete") {
-      if (!confirm("Delete this photo from the library?")) return;
-      try { await call(`/api/studio/photos/${el.dataset.id}`, { method: "DELETE" }); toast("Deleted."); loadList(); } catch (err) { toast(err.message); }
-    } else if (what === "resolve") {
+    else if (what === "resolve") {
       await act(() => call(`/api/studio/stories/${id}/review/${el.dataset.v}/resolve`, { method: "POST" }), "Marked as reviewed.");
     }
     else if (what === "x-panel") { st.showX = !st.showX; if (!st.showX) st.xNotice = null; render(); }
@@ -547,10 +461,6 @@
     } else if (what === "regen-text") {
       if (Object.keys(changed()).length && !confirm("Rewriting replaces the headline, description and caption, including your unsaved edits. Continue?")) return;
       await act(() => call(`/api/studio/stories/${id}/regenerate`, { method: "POST", body: { what: "text" } }), (r) => r.notes && r.notes.length ? `Rewritten. ${r.notes.join(" ")}` : "Rewritten.");
-    } else if (what === "regen-poster" || what === "regen-bg") {
-      await act(() => call(`/api/studio/stories/${id}/regenerate`, { method: "POST", body: { what: "poster", new_background: what === "regen-bg" } }), (r) => r.notes && r.notes.length ? r.notes.join(" ") : "New poster ready.");
-    } else if (what === "remove-photo") {
-      await act(() => call(`/api/studio/stories/${id}/photo`, { method: "DELETE" }), "Photo removed.");
     } else if (what === "approve") {
       const body = changed();
       await act(async () => { if (Object.keys(body).length) await call(`/api/studio/stories/${id}`, { method: "PATCH", body }); return decision("approve"); }, "Approved. Publish it when you're ready.");
@@ -566,7 +476,7 @@
       catch (err) { st.notice = { tone: "error", text: err.message }; render(); }
     } else if (what === "publish" || what === "publish-confirm") {
       if (Object.keys(changed()).length) { st.notice = { tone: "error", text: "Save or undo your changes first (saving sends it back for approval)." }; render(); return; }
-      const msg = what === "publish-confirm" ? "You checked the Bluff account and this post is NOT there. Publish it now?" : "Post this story and poster to Bluff's X account now? It will also appear in Top Stories.";
+      const msg = what === "publish-confirm" ? "You checked the Bluff account and this post is NOT there. Publish it now?" : "Post this story to Bluff's X account now (text only)? It will also appear in Top Stories.";
       if (!confirm(msg)) return;
       await act(() => call(`/api/studio/stories/${id}/publish`, { method: "POST", body: { confirm_retry: what === "publish-confirm" } }), "Published to X and added to Top Stories.");
       if (window.BluffStories) window.BluffStories.loadHome(true);
@@ -581,13 +491,20 @@
     st.notice = null;
     if (query) {            // back from the X sign-in
       const q = new URLSearchParams(query);
-      if (q.get("x") === "connected") st.xNotice = { tone: "ok", text: `Connected${q.get("account") ? ` as @${q.get("account")}` : ""}. Approved stories can now be published with their posters.` };
+      if (q.get("x") === "connected") st.xNotice = { tone: "ok", text: `Connected${q.get("account") ? ` as @${q.get("account")}` : ""}. Approved stories can now be published to X.` };
       else if (q.get("x") === "error") st.xNotice = { tone: "error", text: q.get("msg") || "X sign-in didn't finish." };
       if (q.get("x")) st.showX = true;
       history.replaceState(null, "", "#studio");
     }
-    if (id) { if (String(st.id) !== id) { st.id = Number(id); st.story = null; st.form = null; } render(); loadStory(); }
-    else { st.id = null; st.story = null; render(); loadList(); }
+    if (id) {
+      const same = String(st.id) === id && st.story;
+      if (!same) { st.id = Number(id); st.story = null; st.form = null; }
+      render(); loadStory({ keepEdits: same });
+    } else {
+      const fresh = st.id !== null || !st.list;
+      st.id = null; st.story = null;
+      render(); loadList({ fresh });
+    }
     loadOverview().then(render);
   }
 
@@ -597,7 +514,18 @@
   }
 
   window.addEventListener("hashchange", onRoute);
-  window.addEventListener("bluff:auth", () => { syncMenu(); if ((location.hash || "").startsWith("#studio")) onRoute(); });
+  // bluff:auth fires on every account refresh (inbox polling, credits, tab focus). Only a real change of who is
+  // signed in (or of admin rights) should reload the Studio; anything else used to blank and redraw the whole page.
+  let who = null;
+  const whoNow = () => { const a = auth(); return a && a.user ? `${a.user.id}:${a.user.is_admin ? 1 : 0}` : "-"; };
+  window.addEventListener("bluff:auth", () => {
+    syncMenu();
+    const now = whoNow();
+    if (now === who) return;
+    who = now;
+    if ((location.hash || "").startsWith("#studio")) { lastHTML = ""; onRoute(); }
+  });
   syncMenu();
+  who = whoNow();
   onRoute();
 })();

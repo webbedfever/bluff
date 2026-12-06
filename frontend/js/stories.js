@@ -2,7 +2,7 @@
  *
  * Everything here comes from Bluff's own backend: stories the Content Studio published to X.
  * Drafts, rejected, failed and archived stories are never returned by /api/stories.
- * The poster is the same image that was posted to X.
+ * Posts are text only; older stories keep the poster that was posted with them.
  */
 (function () {
   "use strict";
@@ -19,7 +19,9 @@
   };
   const full = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? "" : new Date(t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
   const link = (s) => `#stories/${encodeURIComponent(s.slug)}`;
-  const img = (s, cls = "") => s.poster ? `<img class="${cls}" src="${esc(API() + s.poster)}" alt="${esc(s.headline)}" loading="lazy" decoding="async">` : "";
+  // Older stories have the poster that went out with them; newer posts are text only, so the post itself is shown.
+  const img = (s, cls = "") => s.poster ? `<img class="${cls}" src="${esc(API() + s.poster)}" alt="${esc(s.headline)}" loading="lazy" decoding="async">`
+    : s.post_text ? `<span class="post-card" aria-hidden="true">${esc(s.post_text)}</span>` : "";
   const who = (s) => [...(s.players || []).map((p) => p.name), ...(s.teams || [])].slice(0, 3).join(" · ");
 
   async function getJSON(path) {
@@ -113,7 +115,8 @@
           <h1 class="st-page__title">${esc(s.headline)}</h1>
           <p class="story-meta"><time datetime="${esc(s.published_at)}">${esc(full(s.published_at))}</time>${s.archived ? " · Archived" : ""}</p>
         </header>
-        <figure class="st-page__poster">${img(s)}${s.photo_credit ? `<figcaption>Photo: ${esc(s.photo_credit)}</figcaption>` : ""}</figure>
+        ${s.poster ? `<figure class="st-page__poster">${img(s)}${s.photo_credit ? `<figcaption>Photo: ${esc(s.photo_credit)}</figcaption>` : ""}</figure>`
+          : s.post_text ? `<figure class="st-page__post"><figcaption>The post on X</figcaption><p>${esc(s.post_text)}</p></figure>` : ""}
         <div class="st-page__grid">
           <div>
             <p class="st-page__desc">${esc(s.description)}</p>
