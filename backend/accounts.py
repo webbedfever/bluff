@@ -139,6 +139,14 @@ def iso(value):
     return value.isoformat() + "Z" if value else None
 
 
+def _profile_bits(db, user):
+    from models import UserProfile
+    row = db.get(UserProfile, user.id)
+    version = row.avatar_version if row else None
+    return {"display_name": row.display_name if row else None,
+            "avatar": f"/api/avatars/{user.id}/{version}" if version else None}
+
+
 def user_payload(db, user):
     available_at = credits.daily_reward_available_at(user)
     now = utcnow()
@@ -163,6 +171,7 @@ def user_payload(db, user):
             "last_claimed_at": iso(user.last_daily_reward_at),
         },
         "unread_notifications": unread or 0,
+        **_profile_bits(db, user),
         "is_admin": is_admin(user),
         "server_time": iso(now),
     }

@@ -443,6 +443,14 @@ def test_invalid_odds_are_rejected():
         settlement.profit_for(100, 50)
 
 
+def aged_final():
+    """Pretend the final box score was first seen two minutes ago (settlement waits 90 seconds)."""
+    from models import GameFinal
+    with db_module.SessionLocal() as db:
+        db.query(GameFinal).update({GameFinal.first_final_at: utcnow() - timedelta(seconds=120)})
+        db.commit()
+
+
 def final_summary(home_score, away_score, stats):
     athletes = [{"athlete": {"id": aid, "displayName": aid}, "stats": values} for aid, values in stats.items()]
     return {
@@ -487,6 +495,8 @@ def test_settlement_pays_winners_once(client, trio, fake):
     with db_module.SessionLocal() as db:
         db.execute(update(DraftPick).values(game_start=utcnow() - timedelta(hours=3)))
         db.commit()
+    assert settlement.settle_due(db_module.SessionLocal) == 0   # the final has to be seen for 90 seconds first
+    aged_final()
     assert settlement.settle_due(db_module.SessionLocal) == 6
     assert settlement.settle_due(db_module.SessionLocal) == 0   # nothing left; no double pay
 
@@ -539,6 +549,8 @@ def test_postponed_game_refunds_everyone(client, trio, fake):
         db.execute(update(DraftPick).values(game_start=utcnow() - timedelta(hours=3)))
         db.commit()
     fake.summary = {"header": {"competitions": [{"status": {"type": {"name": "STATUS_POSTPONED", "state": "post", "completed": False}}}]}}
+    settlement.settle_due(db_module.SessionLocal)
+    aged_final()
     assert settlement.settle_due(db_module.SessionLocal) == 1
     assert balance(client, headers) == 300
 

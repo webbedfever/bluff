@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy import false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base
@@ -100,6 +102,14 @@ class Notification(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Prevents the same reminder from being created twice.
     dedupe_key: Mapped[str | None] = mapped_column(String(120), unique=True, nullable=True)
+    # Added for the inbox (nullable, so older rows stay valid):
+    category: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    link: Mapped[str | None] = mapped_column(String(200), nullable=True)        # where tapping it goes (#hash)
+    actor_id: Mapped[str | None] = mapped_column(String(32), nullable=True)      # who it's from
+    action_kind: Mapped[str | None] = mapped_column(String(20), nullable=True)   # friend_request · group_invite
+    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action_status: Mapped[str | None] = mapped_column(String(12), nullable=True) # pending · accepted · declined · expired · canceled
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class CreditTransaction(Base):
@@ -460,6 +470,11 @@ class Follow(Base):
     kind: Mapped[str] = mapped_column(String(10))          # team · player
     target_id: Mapped[str] = mapped_column(String(20))     # team abbreviation or ESPN athlete id
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Following never turns alerts on by itself: alerts is a JSON list of the
+    # updates this person chose for this team or player (null = none).
+    alerts: Mapped[str | None] = mapped_column(Text, nullable=True)
+    visits: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_visit_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "kind", "target_id", name="uq_follow"),
@@ -556,3 +571,219 @@ class UserSetting(Base):
     )
     units: Mapped[str] = mapped_column(String(10), default="imperial")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Refuse every incoming friend request and group invitation.
+    block_requests: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # JSON {category: {"inbox": bool, "email": bool, "push": bool, "sms": bool}}; missing = defaults.
+    notify_prefs: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# =========================================================
+# Profiles, friends and invitations
+# =========================================================
+
+class UserProfile(Base):
+    """What a person chose to show others: a display name and a picture. Plus when they were last here."""
+
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    display_name: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    avatar: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    avatar_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PersonNickname(Base):
+    """A name one person gave another (a friend, a group member). Only the person who wrote it sees it."""
+
+    __tablename__ = "person_nicknames"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"))
+    nickname: Mapped[str] = mapped_column(String(24))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("owner_id", "target_id", name="uq_person_nickname"),)
+
+
+class FriendRequest(Base):
+    """
+    One friend request. pending_key is "<lower id>:<higher id>" while it's
+    pending and NULL afterwards, so the database itself refuses a second
+    pending request between the same two people (in either direction).
+    """
+
+    __tablename__ = "friend_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sender_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    recipient_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending")   # pending · accepted · declined · canceled
+    pending_key: Mapped[str | None] = mapped_column(String(70), unique=True, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Friendship(Base):
+    """Two friends, stored once with the lower id first."""
+
+    __tablename__ = "friendships"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_a: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    user_b: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("user_a", "user_b", name="uq_friendship"),)
+
+
+class GroupInvite(Base):
+    """An invitation to join a group. Joining happens only when the invitee accepts."""
+
+    __tablename__ = "group_invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(String(32), ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    inviter_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"))
+    invitee_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="pending")   # pending · accepted · declined · expired · canceled
+    pending_key: Mapped[str | None] = mapped_column(String(70), unique=True, nullable=True)   # "<group>:<invitee>"
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# =========================================================
+# Promo codes
+# =========================================================
+
+class PromoCode(Base):
+    """
+    A code like XMAS-2026, made by a developer. Only this exact code works.
+    reward_kind says what it gives ("credits", "premium_days", ...); new kinds
+    plug into promos.REWARDS without changing redemption.
+    """
+
+    __tablename__ = "promo_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(9), unique=True, index=True)   # stored uppercase, exactly XXXX-0000
+    reward_kind: Mapped[str] = mapped_column(String(30))
+    reward_value: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(String(120), default="")
+    # once_per_account (standard) · unlimited (developer testing code)
+    policy: Mapped[str] = mapped_column(String(20), default="once_per_account")
+    max_redemptions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    redemptions: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    rotating: Mapped[bool] = mapped_column(Boolean, default=False)            # the 3-day developer testing code
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PromoRedemption(Base):
+    """One use of a code by one account. (code, user, n) is unique, so a code can't be used twice by accident."""
+
+    __tablename__ = "promo_redemptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code_id: Mapped[int] = mapped_column(Integer, ForeignKey("promo_codes.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    n: Mapped[int] = mapped_column(Integer, default=1)                       # always 1 for once-per-account codes
+    redeemed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("code_id", "user_id", "n", name="uq_promo_redemption"),)
+
+
+class PremiumGrant(Base):
+    """Bluff Premium time given to an account (by a promo code for now). Nothing is gated on it yet."""
+
+    __tablename__ = "premium_grants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(60))
+    starts_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    ends_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+# =========================================================
+# Slips (predictions placed from the Predictions tab)
+# =========================================================
+
+class Slip(Base):
+    """
+    One confirmed slip: a stake and 1–8 legs that all have to hit. The stake is
+    taken when it's confirmed and is never refunded on request. After every leg
+    is graded from final, verified box scores, the slip waits for its owner to
+    Cash Out (won) or Dismiss (lost); after 48 hours that happens by itself.
+    """
+
+    __tablename__ = "slips"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    stake: Mapped[int] = mapped_column(Integer)
+    legs_count: Mapped[int] = mapped_column(Integer)
+    # pending · won · lost · void (every leg voided: the stake comes back when claimed)
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    payout: Mapped[int] = mapped_column(Integer, default=0)                   # credited on Cash Out
+    calc_json: Mapped[str | None] = mapped_column(Text, nullable=True)        # how the payout was worked out
+    client_key: Mapped[str | None] = mapped_column(String(40), nullable=True)  # stops a double-submitted confirm
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    claim_deadline: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    claim_kind: Mapped[str | None] = mapped_column(String(10), nullable=True)  # cashout · dismiss · auto
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "client_key", name="uq_slip_client_key"),)
+
+
+class SlipLeg(Base):
+    """One prediction on a slip, with the line and odds exactly as confirmed."""
+
+    __tablename__ = "slip_legs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slip_id: Mapped[int] = mapped_column(Integer, ForeignKey("slips.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(12))                             # prop · moneyline
+    espn_game_id: Mapped[str] = mapped_column(String(20), index=True)
+    home_abbr: Mapped[str] = mapped_column(String(5))
+    away_abbr: Mapped[str] = mapped_column(String(5))
+    outcome_key: Mapped[str] = mapped_column(String(120))
+    player_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    player_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    espn_athlete_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    team_abbr: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    market: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    side: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    line: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    odds: Mapped[int] = mapped_column(Integer)
+    sportsbook: Mapped[str] = mapped_column(String(30), default="DraftKings")
+    game_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="pending")        # pending · won · lost · push · void
+    actual_value: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        # One prediction per outcome per person, across all slips, so the same
+        # pick can't be stacked to inflate a reward.
+        UniqueConstraint("user_id", "espn_game_id", "outcome_key", name="uq_slip_leg_outcome"),
+    )
+
+
+class GameFinal(Base):
+    """When Bluff first saw a game's final box score. Slips settle 90 seconds after that, re-checked."""
+
+    __tablename__ = "game_finals"
+
+    espn_game_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    first_final_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

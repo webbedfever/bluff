@@ -165,7 +165,7 @@
 .sc-head::after { right: 0; background: var(--home); }
 .sc-team { display: flex; align-items: center; gap: var(--s-4); min-width: 0; }
 .sc-team--home { flex-direction: row-reverse; text-align: right; }
-.sc-team__logo { width: 96px; height: 96px; object-fit: contain; flex: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)); }
+.sc-team__logo { width: 96px; height: 96px; object-fit: contain; flex: none; filter: var(--logo-ring,) drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)); }
 .sc-team__name { display: grid; gap: 4px; min-width: 0; }
 .sc-team__name b { font-family: var(--font-display); font-size: 2rem; font-weight: 800; line-height: 1; text-transform: uppercase; }
 .sc-team__name span { color: var(--text-2); font-size: var(--fs-sm); }
@@ -271,7 +271,7 @@
 .sc-card.is-live { border-color: rgba(255, 59, 48, 0.45); }
 .sc-card__team { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
 .sc-card__team--home { flex-direction: row-reverse; text-align: right; }
-.sc-card__team img { width: 52px; height: 52px; object-fit: contain; flex: none; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5)); }
+.sc-card__team img { width: 52px; height: 52px; object-fit: contain; flex: none; filter: var(--logo-ring,) drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5)); }
 .sc-card__name { display: grid; gap: 2px; min-width: 0; }
 .sc-card__name b { overflow: hidden; font-family: var(--font-display); font-size: 1.35rem; font-weight: 800; line-height: 1; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
 .sc-card__name small { color: var(--text-2); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }

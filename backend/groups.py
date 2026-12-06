@@ -154,10 +154,17 @@ def require_member(db, group_id, user):
     return group
 
 
-def usernames(db, ids):
+def usernames(db, ids, viewer_id=None):
+    """
+    {user_id: name}. With a viewer, the name that viewer sees: their private
+    nickname for the person, else the person's display name, else the username.
+    """
     ids = {i for i in ids if i}
     if not ids:
         return {}
+    if viewer_id:
+        import social
+        return social.labels(db, viewer_id, ids)
     return dict(db.execute(select(User.id, User.username).where(User.id.in_(ids))).all())
 
 
@@ -589,7 +596,7 @@ def draft_payload(db, draft, viewer_id):
             DraftPick.outcome_key.is_not(None),
         )
     ).all()
-    names = usernames(db, set(order) | {p.user_id for p in picks} | {c[1] for c in claimed})
+    names = usernames(db, set(order) | {p.user_id for p in picks} | {c[1] for c in claimed}, viewer_id)
     total = total_picks(draft)
     active = draft.status == "active"
     current_user = picker_for(draft, draft.current_pick) if active and draft.current_pick <= total else None
@@ -627,6 +634,8 @@ def group_state(db, group, viewer):
     ).all()
     ids = [m[0] for m in members]
     online = hub.online_users(group.id) | {viewer.id}
+    import social
+    shown = social.people(db, viewer.id, ids)
     board = leaderboard(db, group.id, ids)
     ranks = standings(board, members)
 
@@ -652,7 +661,9 @@ def group_state(db, group, viewer):
                 "is_owner": group.owner_id == viewer.id},
         "members": [
             {
-                "user_id": uid, "username": username, "joined_at": iso(joined),
+                "user_id": uid, "username": shown[uid]["name"] if uid in shown else username, "handle": username,
+                "nickname": (shown.get(uid) or {}).get("nickname"), "avatar": (shown.get(uid) or {}).get("avatar"),
+                "joined_at": iso(joined),
                 "role": "Owner" if uid == group.owner_id else "Member",
                 "online": uid in online, **board.get(uid, {}),
                 "place": ranks[uid][0], "medal": ranks[uid][1],
@@ -735,7 +746,7 @@ def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)
         last_event = db.scalar(select(func.max(GroupEvent.created_at)).where(GroupEvent.group_id == group.id))
         my_join = next((joined for uid, _, joined in rows if uid == user.id), None)
         last_active = max([t for t in (last_event, my_join) if t is not None], default=None)
-        names = {uid: name for uid, name, _ in rows}
+        names = usernames(db, [uid for uid, _, _ in rows], user.id) or {uid: name for uid, name, _ in rows}
         draft = db.get(Draft, group.active_draft_id) if group.active_draft_id else None
         live = None
         if draft and draft.status == "active" and draft.current_pick <= total_picks(draft):
@@ -748,13 +759,13 @@ def my_groups(user: User = Depends(verified_user), db: Session = Depends(get_db)
         result.append({
             "id": group.id, "name": group.name, "code": group.code,
             "is_owner": group.owner_id == user.id,
-            "members": [{"user_id": uid, "username": name} for uid, name, _ in rows],
+            "members": [{"user_id": uid, "username": names.get(uid, name)} for uid, name, _ in rows],
             "member_count": len(rows), "max_members": MAX_GROUP_MEMBERS,
             "draft": live,
             # Ranked best first, with the same medal rules as the group leaderboard.
             "standings": sorted(
                 [
-                    {"user_id": uid, "username": name, "place": ranks[uid][0], "medal": ranks[uid][1],
+                    {"user_id": uid, "username": names.get(uid, name), "place": ranks[uid][0], "medal": ranks[uid][1],
                      **{k: board[uid][k] for k in ("net", "wins", "losses", "pending")}}
                     for uid, name, _ in rows
                 ],

@@ -2,6 +2,9 @@
 (function () {
   "use strict";
 
+  // "Eastern", "Eastern Conference", "East" → "east" (the API sends ESPN's "Eastern"/"Western").
+  const confKey = (c) => { const v = String(c || "").trim().toLowerCase(); return v.startsWith("east") ? "east" : v.startsWith("west") ? "west" : ""; };
+
   const root = document.getElementById("statsRoot");
   if (!root) return;
   const N = () => window.BluffNBA;
@@ -115,9 +118,9 @@
     const groups = [["Eastern Conference", "east"], ["Western Conference", "west"]];
     const toggle = [["all", "All teams"], ["east", "East"], ["west", "West"]].map(([v, l]) =>
       `<button class="segmented__btn" role="tab" type="button" aria-selected="${st.conference === v}" data-st="conf" data-v="${v}">${l}</button>`).join("");
-    const sections = groups.filter(([, key]) => st.conference === "all" || st.conference === key).map(([label]) => {
-      const teams = st.teams.filter((t) => t.conference === label).sort((a, b) => (a.conference_rank || 99) - (b.conference_rank || 99) || a.name.localeCompare(b.name));
-      const unknown = st.teams.filter((t) => !t.conference);
+    const sections = groups.filter(([, key]) => st.conference === "all" || st.conference === key).map(([label, key]) => {
+      const teams = st.teams.filter((t) => confKey(t.conference) === key).sort((a, b) => (a.conference_rank || 99) - (b.conference_rank || 99) || a.name.localeCompare(b.name));
+      const unknown = st.teams.filter((t) => !confKey(t.conference));
       return `<section class="conf"><h3 class="conf__title">${label}<small>${teams.length} teams</small></h3>
         <div class="team-grid">${teams.map(teamCard).join("")}</div>
         ${label === "Western Conference" && unknown.length ? `<div class="team-grid">${unknown.map(teamCard).join("")}</div>` : ""}</section>`;

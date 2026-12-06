@@ -241,7 +241,7 @@
       let divider = "";
       if (!p.starter && !benchStarted) { benchStarted = true; divider = `<tr class="sc-box__divider"><td colspan="${1 + MAIN_STATS.length + SHOOTING.length + extra.length}">Bench</td></tr>`; }
       const who = `<th scope="row" class="sc-box__player"><span class="sc-p">
-          <span class="pr-shot">${p.headshot || p.id ? `<img src="${esc(p.headshot || `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(p.id)}.png`)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : ""}</span>
+          <span class="pr-shot">${p.headshot || p.id ? `<img src="${esc(p.id && window.BluffNBA ? window.BluffNBA.headshot(p.id) : p.headshot || `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(p.id)}.png`)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : ""}</span>
           <span><b>${esc(p.name)}</b><small>${esc(p.position || "")}${p.jersey ? ` · #${esc(p.jersey)}` : ""}${p.starter ? " · Starter" : ""}${p.ejected ? " · Ejected" : ""}</small></span></span></th>`;
       if (p.dnp) {
         return `${divider}<tr class="is-dnp${opts.highlight === p.id ? " is-me" : ""}">${who}<td colspan="${MAIN_STATS.length + SHOOTING.length + extra.length}" class="sc-box__dnp">${esc(p.reason ? `DNP · ${p.reason.toLowerCase()}` : "Did not play")}</td></tr>`;

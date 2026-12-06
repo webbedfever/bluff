@@ -1,0 +1,144 @@
+"""
+One place that creates notifications.
+
+Two separate things live in Bluff:
+- the Inbox (Notification rows): what someone received; and
+- notification settings (UserSetting.notify_prefs): which categories they
+  want, and on which channels.
+
+Every notification goes through notify(). It checks the person's settings for
+that category: the Inbox copy is kept unless they turned the category off
+(friend requests and group invitations always reach the Inbox, because they
+need an answer), and an email goes out only if they turned email on for it.
+Push and SMS aren't available yet; the settings say so.
+"""
+
+import html
+import json
+import threading
+
+from sqlalchemy import select
+
+import email_service
+from models import Notification, User, UserSetting, utcnow
+
+# category: (label, group, default inbox, default email, can turn inbox off)
+CATEGORIES = {
+    "friend_requests": ("Friend requests", "People", True, False, False),
+    "group_invites": ("Group invitations", "People", True, False, False),
+    "slip_outcomes": ("Completed slip outcomes", "Predictions", True, False, True),
+    "game_start": ("Game start times", "Followed teams and players", True, False, True),
+    "quarter_scores": ("Quarter scores", "Followed teams and players", True, False, True),
+    "final_scores": ("Final scores", "Followed teams and players", True, False, True),
+    "impressive_statlines": ("Impressive statlines", "Followed teams and players", True, False, True),
+    "final_statlines": ("Final statlines", "Followed teams and players", True, False, True),
+    "injuries": ("Injury status changes", "Followed teams and players", True, False, True),
+    "player_news": ("Player news", "Followed teams and players", True, False, True),
+    "team_news": ("Team news", "Followed teams and players", True, False, True),
+    "account": ("Account and security", "Account", True, True, False),
+    "newsletters": ("Promotions and newsletters", "Account", False, False, True),
+}
+CHANNELS = {
+    "inbox": {"label": "Inbox", "available": True},
+    "email": {"label": "Email", "available": True},
+    "push": {"label": "Push", "available": False, "note": "Coming later"},
+    "sms": {"label": "SMS", "available": False, "note": "Coming later"},
+}
+# Alerts people can turn on for one followed team or player.
+TEAM_ALERTS = ("game_start", "quarter_scores", "final_scores", "team_news")
+PLAYER_ALERTS = ("game_start", "impressive_statlines", "final_statlines", "injuries", "player_news")
+
+
+def load_prefs(db, user_id):
+    row = db.get(UserSetting, user_id)
+    raw = {}
+    if row is not None and row.notify_prefs:
+        try:
+            raw = json.loads(row.notify_prefs) or {}
+        except ValueError:
+            raw = {}
+    prefs = {}
+    for key, (_label, _group, inbox, email, can_off) in CATEGORIES.items():
+        saved = raw.get(key) or {}
+        prefs[key] = {
+            "inbox": True if not can_off else bool(saved.get("inbox", inbox)),
+            "email": bool(saved.get("email", email)),
+            "push": False,
+            "sms": False,
+        }
+    return prefs
+
+
+def prefs_payload(db, user_id):
+    row = db.get(UserSetting, user_id)
+    return {
+        "categories": [{"key": k, "label": v[0], "group": v[1], "inbox_locked": not v[4]} for k, v in CATEGORIES.items()],
+        "channels": [{"key": k, **v} for k, v in CHANNELS.items()],
+        "prefs": load_prefs(db, user_id),
+        "block_requests": bool(row.block_requests) if row else False,
+    }
+
+
+def save_prefs(db, user_id, changes):
+    current = load_prefs(db, user_id)
+    for category, channels in (changes or {}).items():
+        if category not in CATEGORIES or not isinstance(channels, dict):
+            continue
+        for channel, value in channels.items():
+            if channel == "inbox" and CATEGORIES[category][4]:
+                current[category]["inbox"] = bool(value)
+            elif channel == "email":
+                current[category]["email"] = bool(value)
+    row = db.get(UserSetting, user_id)
+    if row is None:
+        row = UserSetting(user_id=user_id)
+        db.add(row)
+    row.notify_prefs = json.dumps({k: {"inbox": v["inbox"], "email": v["email"]} for k, v in current.items()})
+    row.updated_at = utcnow()
+    return current
+
+
+def _send_email_later(to, title, body, link):
+    url = email_service._link(email_service.frontend_url(), link.lstrip("#")) if link else email_service.frontend_url()
+    message = email_service.EmailMessage(
+        to=to, subject=f"Bluff: {title}",
+        text=f"{title}\n\n{body}\n\n{url}\n\nYou get these emails because you turned them on in Bluff's notification settings.",
+        html=email_service._wrap(title, [html.escape(body), "You get these emails because you turned them on in Bluff's notification settings."],
+                                 "Open Bluff", url),
+    )
+    threading.Thread(target=email_service.send_email, args=(message,), daemon=True).start()
+
+
+def notify(db, user_id, category, title, body="", *, link=None, actor_id=None, action_kind=None, action_id=None,
+           dedupe_key=None, kind=None):
+    """
+    Add one notification for one person (the caller commits). Returns the
+    Notification, or None if they turned this category off or it already exists.
+    """
+
+    prefs = load_prefs(db, user_id).get(category) or {"inbox": True, "email": False}
+    if dedupe_key and db.scalar(select(Notification.id).where(Notification.dedupe_key == dedupe_key)):
+        return None
+    row = None
+    if prefs["inbox"]:
+        row = Notification(user_id=user_id, kind=kind or category, category=category, title=title[:120], body=body or "",
+                           link=link, actor_id=actor_id, action_kind=action_kind, action_id=action_id,
+                           action_status="pending" if action_kind else None, dedupe_key=dedupe_key)
+        db.add(row)
+    if prefs["email"]:
+        user = db.get(User, user_id)
+        if user is not None and user.email_verified_at is not None:
+            _send_email_later(user.email, title, body, link)
+    return row
+
+
+def resolve_action(db, action_kind, action_id, status):
+    """Mark every notification about one request with its outcome (both the Inbox and the Friends tab read these)."""
+
+    from sqlalchemy import update
+
+    db.execute(
+        update(Notification)
+        .where(Notification.action_kind == action_kind, Notification.action_id == action_id)
+        .values(action_status=status, read_at=utcnow())
+    )

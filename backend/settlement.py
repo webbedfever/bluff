@@ -9,6 +9,14 @@ Bet settlement from ESPN's final box score.
 Each bet is settled with a conditional UPDATE (status must still be
 "pending") and its payout uses a unique idempotency key, both in one
 transaction, so running settlement twice, or after a crash, never pays twice.
+
+Nothing settles the moment a game looks over: Bluff first records when it saw
+the final box score (GameFinal) and settles only on a pass at least
+FINAL_DELAY (90 seconds) later, with the box score checked again, so late
+stat corrections from ESPN are picked up.
+
+Slip legs (slips.py) are graded here too, but pay nothing at this point: the
+slip's payout is credited when its owner presses Cash Out (or after 48 hours).
 """
 
 from datetime import timedelta
@@ -19,10 +27,12 @@ from sqlalchemy import select, update
 import credits
 import game_data
 from espn_provider import extract_espn_player_stats, normalize_abbreviation
-from models import DraftPick, GroupEvent, Notification, SoloBet, utcnow
+from models import DraftPick, GameFinal, GroupEvent, Notification, SlipLeg, SoloBet, utcnow
 
 # How long after tipoff before checking for a final score.
 SETTLE_AFTER = timedelta(minutes=100)
+# How long a final box score has to have been seen before anything settles on it.
+FINAL_DELAY = timedelta(seconds=90)
 MAX_GAMES_PER_RUN = 6
 
 
@@ -210,7 +220,9 @@ def settle_game(db, espn_game_id, summary):
         ).all()
         pending.extend((row, model, key_prefix) for row in rows)
 
-    if not pending:
+    legs = db.scalars(select(SlipLeg).where(SlipLeg.espn_game_id == str(espn_game_id), SlipLeg.status == "pending")).all()
+
+    if not pending and not legs:
         return 0
 
     stats = player_stats(summary) if outcome == "final" else {}
@@ -233,6 +245,21 @@ def settle_game(db, espn_game_id, summary):
                 tally = solo.setdefault(pick.user_id, {"count": 0, "returned": 0, "game": f"{pick.away_abbr} @ {pick.home_abbr}"})
                 tally["count"] += 1
                 tally["returned"] += _payout(pick.wager, pick.odds, status)
+
+    # Slip legs: graded now, paid when the slip is cashed out.
+    touched = set()
+    for leg in legs:
+        status, actual = ("void", None) if outcome == "canceled" else grade(leg, stats, scores)
+        changed = db.execute(
+            update(SlipLeg).where(SlipLeg.id == leg.id, SlipLeg.status == "pending")
+            .values(status=status, actual_value=actual, settled_at=utcnow())
+        ).rowcount
+        if changed == 1:
+            settled += 1
+            touched.add(leg.slip_id)
+    if touched:
+        import slips
+        slips.resolve_slips(db, touched)
 
     for group_id, count in groups.items():
         db.add(GroupEvent(
@@ -270,7 +297,7 @@ def due_games(db, now=None):
 
     now = now or utcnow()
     game_ids = []
-    for model, _prefix in BET_TABLES:
+    for model, _prefix in BET_TABLES + ((SlipLeg, "slip"),):
         rows = db.execute(
             select(model.espn_game_id)
             .where(
@@ -286,6 +313,32 @@ def due_games(db, now=None):
     return game_ids[:MAX_GAMES_PER_RUN]
 
 
+def final_seen_long_enough(db, game_id, now=None):
+    """Record the first time a game's final box score was seen; True once FINAL_DELAY has passed since."""
+
+    now = now or utcnow()
+    row = db.get(GameFinal, str(game_id))
+    if row is None:
+        db.add(GameFinal(espn_game_id=str(game_id), first_final_at=now))
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001  another pass recorded it first
+            db.rollback()
+        return False
+    return now - row.first_final_at >= FINAL_DELAY
+
+
+def slip_jobs(session_factory):
+    """Auto-claim slips 48 hours after they're ready, and send outcome notifications."""
+
+    import slips
+    with session_factory() as db:
+        claimed = slips.auto_claim_due(db)
+    with session_factory() as db:
+        slips.notify_ready(db)
+    return claimed
+
+
 def settle_due(session_factory, notify=None):
     """One settlement pass. Each game uses its own session and transaction."""
 
@@ -295,9 +348,11 @@ def settle_due(session_factory, notify=None):
 
     for game_id in game_ids:
         summary = game_data.game_summary(game_id)
-        if not summary:
+        if not summary or final_status(summary) is None:
             continue
         with session_factory() as db:
+            if not final_seen_long_enough(db, game_id):
+                continue   # checked again on the next pass
             try:
                 count = settle_game(db, game_id, summary)
             except Exception as error:  # noqa: BLE001  retried next pass
@@ -311,4 +366,8 @@ def settle_due(session_factory, notify=None):
                 for group_id in group_ids:
                     notify(group_id, "settled")
         total += count
+    try:
+        slip_jobs(session_factory)
+    except Exception as error:  # noqa: BLE001  retried next pass
+        print(f"Bluff: slip jobs failed: {error}")
     return total

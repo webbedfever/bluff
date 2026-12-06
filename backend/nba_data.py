@@ -27,9 +27,9 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import requests
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import Field
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1168,18 +1168,101 @@ def _follows_payload(db, user):
     nicknames = {n.player_id: n.nickname for n in db.scalars(select(PlayerNickname).where(PlayerNickname.user_id == user.id)).all()}
     items = []
     for f in follows:
+        meta = {"alerts": _alerts(f), "visits": f.visits or 0, "followed_at": iso(f.created_at),
+                "last_visit_at": iso(f.last_visit_at)}
         if f.kind == "team":
             team = team_by_abbr(f.target_id)
+            card = team_card(team) if team else {}
             items.append({"kind": "team", "id": f.target_id, "name": team["name"] if team else f.target_id,
-                          "short": team["short"] if team else f.target_id})
+                          "short": team["short"] if team else f.target_id, "record": card.get("record"),
+                          "conference": card.get("conference"), "conference_rank": card.get("conference_rank"), **meta})
         else:
             entry, team = roster_entry(f.target_id)
             league = league_row(f.target_id) or {}
             items.append({"kind": "player", "id": f.target_id,
                           "name": (entry or {}).get("name") or league.get("name") or f.target_id,
                           "team": team["abbr"] if team else league.get("team"),
-                          "nickname": nicknames.get(f.target_id)})
-    return {"follows": items, "nicknames": nicknames}
+                          "position": (entry or {}).get("position"),
+                          "line": {k: league.get(k) for k in ("pts", "reb", "ast")} if league else None,
+                          "nickname": nicknames.get(f.target_id), **meta})
+    return {"follows": items, "nicknames": nicknames,
+            "alert_options": {"team": list(TEAM_ALERT_KEYS), "player": list(PLAYER_ALERT_KEYS)}}
+
+
+TEAM_ALERT_KEYS = ("game_start", "quarter_scores", "final_scores", "team_news")
+PLAYER_ALERT_KEYS = ("game_start", "impressive_statlines", "final_statlines", "injuries", "player_news")
+
+
+def _alerts(follow):
+    try:
+        return [a for a in json.loads(follow.alerts or "[]") if isinstance(a, str)]
+    except ValueError:
+        return []
+
+
+class AlertsBody(BaseModel):
+    alerts: list[str] = Field(default_factory=list, max_length=10)
+
+
+class VisitBody(BaseModel):
+    kind: str = Field(pattern="^(team|player)$")
+    target_id: str = Field(min_length=1, max_length=20)
+
+
+def top_teams(db, user_id, limit=3):
+    """The followed teams someone visits most (then the most recently followed)."""
+    rows = db.scalars(select(Follow).where(Follow.user_id == user_id, Follow.kind == "team")).all()
+    rows.sort(key=lambda f: (-(f.visits or 0), -(f.last_visit_at or f.created_at).timestamp(), -f.created_at.timestamp()))
+    return rows[:limit], len(rows)
+
+
+@router.put("/follows/{kind}/{target_id}/alerts")
+def set_alerts(kind: str, target_id: str, body: AlertsBody, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Turn on only the updates someone picks for one followed team or player. Following alone sends nothing."""
+    allowed = TEAM_ALERT_KEYS if kind == "team" else PLAYER_ALERT_KEYS if kind == "player" else ()
+    target = target_id.upper() if kind == "team" else target_id
+    row = db.scalar(select(Follow).where(Follow.user_id == user.id, Follow.kind == kind, Follow.target_id == target))
+    if row is None:
+        raise HTTPException(status_code=409, detail="Follow first, then choose alerts.")
+    chosen = [a for a in dict.fromkeys(body.alerts) if a in allowed]
+    row.alerts = json.dumps(chosen) if chosen else None
+    db.commit()
+    return _follows_payload(db, user)
+
+
+@router.post("/follows/visit", status_code=204)
+def visit(body: VisitBody, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Counts visits to a followed team's or player's page (for the Home page's Your Teams card)."""
+    enforce(request, "follow-visit", limit=120, window_seconds=600, extra=user.id)
+    target = body.target_id.upper() if body.kind == "team" else body.target_id
+    db.execute(update(Follow).where(Follow.user_id == user.id, Follow.kind == body.kind, Follow.target_id == target)
+               .values(visits=Follow.visits + 1, last_visit_at=utcnow()))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/follows/top-teams")
+def my_top_teams(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows, total = top_teams(db, user.id)
+    out = []
+    for f in rows:
+        team = team_by_abbr(f.target_id)
+        if not team:
+            continue
+        card = team_card(team)
+        last = nxt = None
+        for game in team_schedule(team["abbr"]):
+            done = game.get("state") == "post" and game.get("completed", True)
+            if done:
+                last = game
+            elif nxt is None:
+                nxt = game
+        brief = lambda g: g and {k: g.get(k) for k in ("id", "date", "opponent", "at_home", "state", "detail",
+                                                         "home_score", "away_score", "result", "period", "clock")}
+        card["last_game"] = brief(last)
+        card["next_game"] = brief(nxt)
+        out.append(card)
+    return {"teams": out, "total": total}
 
 
 @router.get("/follows")

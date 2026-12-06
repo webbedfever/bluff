@@ -56,7 +56,7 @@ def standings():
     rows = []
     for i, t in enumerate(TEAMS):
         abbr = NORMAL.get(t[1], t[1])
-        rows.append({"conference": "Eastern Conference" if t[6] == "East" else "Western Conference",
+        rows.append({"conference": "Eastern" if t[6] == "East" else "Western",
                      "conference_rank": (i % 15) + 1, "team": {"abbreviation": abbr, "name": f"{t[2]} {t[3]}"},
                      "wins": 14, "losses": 8, "win_pct": 0.636})
     return rows

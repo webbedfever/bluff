@@ -137,6 +137,15 @@
     return data;
   }
 
+  async function setAlerts(kind, id, alerts) {
+    const a = auth();
+    const data = await a.api(`/api/follows/${kind}/${encodeURIComponent(id)}/alerts`, { method: "PUT", body: { alerts } });
+    apply(data);
+    return data;
+  }
+
+  const followFor = (kind, id) => follows.items.find((f) => f.kind === kind && String(f.id) === String(id)) || null;
+
   async function setNickname(playerId, nickname) {
     const a = auth();
     const data = nickname
@@ -163,7 +172,7 @@
       return `<a class="follow-pin" href="#players/${encodeURIComponent(f.id)}" title="${esc(f.name)}"><span class="follow-pin__shot"><img src="${headshotFor(f.id)}" alt="" loading="lazy" onerror="this.remove()"></span>${esc(label)}<small>${f.nickname ? "Nickname" : esc(f.team || "Player")}</small></a>`;
     }).join("");
     box.innerHTML = `<p class="sidebar__foot-title">Following</p><div class="follow-pins">${rows}</div>
-      ${follows.items.length > 10 ? `<a class="text-link" href="#account">See all ${follows.items.length}</a>` : ""}`;
+      ${follows.items.length > 10 ? `<a class="text-link" href="#following">See all ${follows.items.length}</a>` : `<a class="text-link" href="#following">Manage</a>`}`;
   }
 
   window.addEventListener("bluff:auth", (e) => {
@@ -231,7 +240,7 @@
   const shots = { enabled: false, versions: {}, urls: {}, listeners: new Set() };
   const SHOT_RE = /\/i\/headshots\/nba\/players\/full\/(\d+)\.png/;
 
-  function headshotFor(id) { return shots.urls[String(id)] || headshot(id); }
+  function headshotFor(id) { return shots.urls[String(id)] || sizedShot(encodeURIComponent(id), 160); }
   function hasCustomShot(id) { return Boolean(shots.urls[String(id)]); }
 
   function swapImg(img) {
@@ -261,6 +270,41 @@
     }
   });
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+
+  /* Sized headshots. ESPN's originals are 600×436 PNGs (about 200 KB each), and
+     most of Bluff shows them at 30–60 px. Each picture asks ESPN's resizer for
+     the size it's actually shown at times the screen's pixel density, rounded
+     up to a few shared sizes (so the browser cache is reused): sharp on 2×
+     screens, cleanly downscaled on 1× screens, and far lighter to load. Big
+     pictures keep the original. */
+  const SHOT_ID = /\/i\/headshots\/nba\/players\/full\/(\d+)\.png(?:&w=(\d+))?/;
+  const SHOT_SIZES = [96, 160, 240, 360];
+  function sizedShot(id, w) {
+    return `https://a.espncdn.com/combiner/i?img=/i/headshots/nba/players/full/${id}.png&w=${w}&h=${Math.round(w * 436 / 600)}&cquality=90`;
+  }
+  // Only ever upgrades (a picture shown bigger than its source gets a bigger one), so nothing loads twice for nothing.
+  function fitShot(img) {
+    if (img.dataset.officialSrc) return;                      // a custom headshot is showing
+    const src = img.getAttribute("src") || "";
+    if (!src.startsWith("https://a.espncdn.com/")) return;
+    const m = SHOT_ID.exec(src);
+    if (!m) return;
+    const have = m[2] ? Number(m[2]) : 600;
+    const shown = img.getBoundingClientRect().width;
+    if (!shown || have >= 600) return;
+    const need = shown * Math.min(window.devicePixelRatio || 1, 3);
+    if (need <= have) return;
+    const w = SHOT_SIZES.find((x) => x >= need);
+    img.setAttribute("src", w ? sizedShot(m[1], w) : headshot(m[1]));
+  }
+  let fitQueued = false;
+  function fitSoon() {
+    if (fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => { fitQueued = false; document.querySelectorAll('img[src^="https://a.espncdn.com/"]').forEach(fitShot); });
+  }
+  new MutationObserver(fitSoon).observe(document.documentElement, { subtree: true, childList: true });
+  window.addEventListener("hashchange", fitSoon);
 
   async function fetchShot(id) {
     const a = auth();
@@ -387,7 +431,7 @@
 
   window.BluffNBA = {
     esc, logo, hex, headshot: headshotFor, officialHeadshot: headshot, fmt, pct, ordinal, isNum, getJSON, trophy, rankBadge, teamStyle, timeAgo, updatedNote,
-    follows, loadFollows, isFollowing, setFollow, setNickname,
+    follows, loadFollows, isFollowing, setFollow, setNickname, setAlerts, followFor,
     units, height, weight, saveUnits, loadUnits, onUnits(fn) { units.listeners.add(fn); },
     shots, loadShots, uploadShot, revertShot, hasCustomShot, onShots(fn) { shots.listeners.add(fn); },
     compareSelection, setCompareSelection, compareButton, toast,

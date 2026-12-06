@@ -16,12 +16,14 @@
     : PRODUCTION_API_BASE;
 
   /* ---------- Hash routing between views ---------- */
-  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account"];
+  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account",
+    "notifications", "settings", "friends", "following"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
-  const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare" };
-  // Team and player pages live under the Stats tab.
-  const NAV_FOR = { teams: "stats", players: "stats", compare: "stats" };
+  const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare",
+    predictions: "predictions", users: "user" };
+  // Team and player pages live under the Stats tab; people's profiles under Friends.
+  const NAV_FOR = { teams: "stats", players: "stats", compare: "stats", users: "friends" };
 
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");
@@ -61,7 +63,7 @@
 
     const title = route === "home"
       ? "Bluff — NBA hub"
-      : `${capitalize(route === "matchup" ? "2K Matchups" : route)} — Bluff`;
+      : `${capitalize(route === "matchup" ? "2K Matchups" : route === "notifications" ? "Inbox" : route)} — Bluff`;
 
     document.title = title;
   }
