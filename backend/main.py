@@ -2116,8 +2116,8 @@ app.add_middleware(
         "http://localhost:5500",
         "http://127.0.0.1:5500",
         "https://bluff-e0dp.onrender.com",
-        "https://bluffsportsapp.com",
-        "https://www.bluffsportsapp.com",
+        "https://bluffsports.app",
+        "https://www.bluffsports.app",
     ],
     # Any local port, e.g. when VS Code Live Server moves to 5501.
     allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",

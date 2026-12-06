@@ -115,8 +115,8 @@ def frontend_url():
 # so a sign-up request can't make Bluff email a link to someone else's site.
 TRUSTED_ORIGINS = {
     "https://bluff-e0dp.onrender.com",
-    "https://bluffsportsapp.com",
-    "https://www.bluffsportsapp.com",
+    "https://bluffsports.app",
+    "https://www.bluffsports.app",
 }
 LOCAL_ORIGIN = re.compile(r"^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$")
 
