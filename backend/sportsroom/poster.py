@@ -33,7 +33,7 @@ def _need_pillow():
 HERE = Path(__file__).parent
 FONTS = HERE / "fonts"
 ASSETS = HERE / "assets"
-SIZES = {"landscape": (1600, 900), "square": (1080, 1080)}
+SIZES = {"landscape": (1600, 900), "square": (1080, 1080), "portrait": (1080, 1350)}
 AMBER = (255, 178, 26)
 INK = (10, 10, 12)
 
@@ -361,6 +361,9 @@ DEFAULT_TITLES = {
     "triple_double": "Triple-double", "scoring": "{pts}-point night", "breakout": "Breakout night", "efficient": "Efficiency",
     "big_double": "Double-double", "comeback": "Comeback", "streak": "Win streak", "blowout": "Statement win",
     "offense": "Offensive explosion", "defense": "Lockdown defense", "night": "Nightly leaders", "manual": "Bluff Sportsroom",
+    "stretch": "Last {n} games", "injury": "Injury update", "return": "Back in action", "roster_move": "Roster move",
+    "news_injury": "Injury news", "news_return": "Return news", "news_transaction": "Breaking: trade", "news_signing": "Signing",
+    "news_other": "NBA news",
 }
 
 
@@ -368,7 +371,11 @@ def default_title(facts):
     t = DEFAULT_TITLES.get(facts.get("kind"), "Bluff Sportsroom")
     if facts.get("season_high") and facts.get("kind") in ("scoring", "breakout"):
         t = "Season high"
-    return t.format(pts=(facts.get("line") or {}).get("pts", ""))
+    if facts.get("kind") == "news_transaction" and facts.get("stage") not in ("completed", "agreed"):
+        t = "Trade news"
+    if facts.get("kind") == "return" and facts.get("stage") != "confirmed":
+        t = "Return update"
+    return t.format(pts=(facts.get("line") or {}).get("pts", ""), n=facts.get("n", ""))
 
 
 def template_for(facts):
@@ -410,12 +417,18 @@ def manual_poster(facts, size, title, style, bg_bytes=None, photo_bytes=None):
 RENDER = {"player": player_poster, "team": team_poster, "leaders": night_poster, "manual": manual_poster}
 
 
-def render(facts, title=None, style="", fmt="landscape", bg_bytes=None, photo_bytes=None):
-    """-> (jpeg_bytes, template, version). Raises ValueError if the result looks wrong."""
+def render(facts, title=None, style="", fmt="landscape", bg_bytes=None, photo_bytes=None, credit=None):
+    """-> (jpeg_bytes, template, version). Raises ValueError if the result looks wrong.
+    "portrait" (1080×1350) is the photo-led layout; landscape/square are the original designed posters."""
     _need_pillow()
     size = SIZES.get(fmt, SIZES["landscape"])
-    kind = template_for(facts)
-    img = RENDER[kind](facts, size, title or default_title(facts), style or "a", bg_bytes, photo_bytes).convert("RGB")
+    if fmt == "portrait":
+        from sportsroom import poster_portrait
+        img, kind = poster_portrait.render(facts, title or default_title(facts), style, bg_bytes, photo_bytes, credit)
+        img, kind = img.convert("RGB"), f"portrait-{kind}"
+    else:
+        kind = template_for(facts)
+        img = RENDER[kind](facts, size, title or default_title(facts), style or "a", bg_bytes, photo_bytes).convert("RGB")
     if img.size != size or img.getbbox() is None:
         raise ValueError("The poster didn't render correctly.")
     # High-quality JPEG with full-resolution color (no chroma subsampling) keeps type crisp

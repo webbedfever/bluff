@@ -34,6 +34,18 @@ DEFAULTS = {
     "writer": "auto",             # auto · anthropic · openai · template
     "ai_backgrounds": False,      # AI-made abstract poster backgrounds (paid, optional)
     "x_post_hashtags": True,
+    "poster_format": "portrait",  # new stories: portrait (photo-led, 1080x1350) · landscape · square
+    "photo_vision": False,        # read the uniform on uploaded photos with OpenAI (needs OPENAI_API_KEY; ~$0.001/photo)
+    "stretch": {                  # multi-game recaps
+        "enabled": True, "games": 6, "min_avg_pts": 27, "min_over_season": 6, "thirty_run": 3, "cooldown_days": 7,
+    },
+    "availability": {             # injury / return / roster stories from Bluff's roster data
+        "enabled": True, "min_ppg": 15, "return_min_missed": 4, "injury_with_game": True,
+    },
+    "news": {                     # reporter feeds (X API); every item goes through admin approval
+        "enabled": False, "min_relevance": 60, "credit": "Per @{handle}", "min_ppg_for_injury": 8,
+        "merge_hours": 48, "monthly_read_cap": 2000, "block_words": [],
+    },
 }
 
 

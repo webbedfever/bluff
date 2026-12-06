@@ -19,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy import false
+from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base
@@ -868,6 +869,11 @@ class Story(Base):
     poster_bg: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # an AI background, reused on re-render
     photo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # licensed photo an admin uploaded
     photo_credit: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    photo_id: Mapped[int | None] = mapped_column(Integer, nullable=True)         # PlayerPhoto used (library), if any
+    photo_note: Mapped[str | None] = mapped_column(String(240), nullable=True)   # why a photo was / wasn't used
+    poster_format: Mapped[str] = mapped_column(String(12), default="landscape", server_default=sa_text("'landscape'"))  # landscape · square · portrait
+    sources_json: Mapped[str] = mapped_column(Text, default="[]", server_default=sa_text("'[]'"))               # news reports this story is built on
+    review_json: Mapped[str] = mapped_column(Text, default="[]", server_default=sa_text("'[]'"))                # flags an admin must look at
     featured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)   # None = the Sportsroom
     approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -925,3 +931,80 @@ class SportsroomSetting(Base):
     key: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PlayerPhoto(Base):
+    """A photo Bluff has the right to publish, with what it shows (team, jersey) so it's only used
+    while that is still true. Never filled from the open web: an admin uploads it after confirming
+    the license, or a licensed provider's API supplies it (with its license terms)."""
+
+    __tablename__ = "player_photos"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject: Mapped[str] = mapped_column(String(8), default="player")           # player · team
+    player_id: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    player_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    team_abbr: Mapped[str] = mapped_column(String(5), index=True)              # the uniform in the photo
+    jersey: Mapped[str | None] = mapped_column(String(4), nullable=True)        # the number on the uniform
+    season: Mapped[str | None] = mapped_column(String(9), nullable=True)        # e.g. 2026-27
+    taken_on: Mapped[str | None] = mapped_column(String(10), nullable=True)     # YYYY-MM-DD if known
+    credit: Mapped[str] = mapped_column(String(160))
+    source: Mapped[str] = mapped_column(String(40), default="upload")           # upload · <provider>
+    source_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)  # provider asset id / license id
+    license_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    rights_confirmed_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    rights_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    width: Mapped[int] = mapped_column(Integer, default=0)
+    height: Mapped[int] = mapped_column(Integer, default=0)
+    check_status: Mapped[str] = mapped_column(String(12), default="unchecked")  # unchecked · match · mismatch · overridden
+    check_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class NewsSource(Base):
+    """A reporter or outlet the Sportsroom follows through a legitimate API (X API to start)."""
+
+    __tablename__ = "news_sources"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(12), default="x")
+    handle: Mapped[str] = mapped_column(String(40))                             # without @
+    name: Mapped[str] = mapped_column(String(80))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    poll_minutes: Mapped[int] = mapped_column(Integer, default=10)
+    since_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    reads_this_month: Mapped[int] = mapped_column(Integer, default=0)            # posts X billed us for
+    reads_month: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("platform", "handle", name="uq_news_source"),)
+
+
+class NewsItem(Base):
+    """One post from a news source and what the Sportsroom decided about it."""
+
+    __tablename__ = "news_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("news_sources.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(40))                        # the post id on the platform
+    url: Mapped[str] = mapped_column(String(240))
+    reporter: Mapped[str] = mapped_column(String(80))
+    handle: Mapped[str] = mapped_column(String(40))
+    text: Mapped[str] = mapped_column(Text)                                     # kept for admin review only
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    category: Mapped[str] = mapped_column(String(20), default="other")          # injury · return · transaction · signing · promo · commentary · speculation · other
+    stage: Mapped[str | None] = mapped_column(String(20), nullable=True)        # completed · agreed · finalizing · expected · status
+    relevance: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="new")              # drafted · merged · filtered · skipped · error
+    reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    facts_json: Mapped[str] = mapped_column(Text, default="{}")
+    event_key: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    story_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (UniqueConstraint("source_id", "external_id", name="uq_news_item"),)

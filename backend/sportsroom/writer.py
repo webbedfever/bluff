@@ -76,8 +76,117 @@ def _pick(options, key, avoid=()):
 # Template writer (free, always available)
 # ---------------------------------------------------------
 
+def _credit(facts):
+    src = facts.get("source") or {}
+    if not src.get("handle"):
+        return ""
+    return str(facts.get("credit_format") or "Per @{handle}").format(handle=src["handle"], reporter=src.get("reporter") or "")
+
+
+def _with_credit(draft, facts):
+    credit = _credit(facts)
+    if credit and credit.lower() not in draft["caption"].lower():
+        draft["caption"] = draft["caption"].rstrip() + "\n\n" + credit
+    if credit and credit.lower() not in draft["description"].lower():
+        draft["description"] = draft["description"].rstrip() + f" ({credit}.)"
+    return draft
+
+
+def _stretch_write(facts, key, recent):
+    p, n, av = facts["player"], facts["n"], facts["averages"]
+    name = p["name"]
+    run = facts.get("thirty_run")
+    options = [f"{name} over his last {n}: {av['pts']} points a night", f"{name} is rolling: {av['pts']} PPG in his last {n}"]
+    if run:
+        options.insert(0, f"{name} has {run} straight {facts.get('run_threshold', 30)}-point games")
+    headline = _pick(options, key, recent)
+    rows = []
+    for g in facts["games"]:
+        row = f"{g['pts']} PTS - {g['reb']} REB - {g['ast']} AST"
+        rows.append(row + (f" - {g['fg_pct']}% FG" if g.get("fg_pct") is not None else ""))
+    note = ""
+    if run:
+        note = f"{run} straight {facts.get('run_threshold', 30)}-point games."
+    elif (facts.get("season_avg") or {}).get("pts") is not None:
+        note = f"Season average: {facts['season_avg']['pts']} PPG."
+    caption = f"{name} over the last {n} games:\n\n" + "\n".join(rows) + (f"\n\n{note}" if note else "")
+    if x_length(caption + "\n\n#NBA") > CAPTION_MAX:
+        caption = f"{name} over the last {n} games:\n\n" + "\n".join(r.split(" - ")[0] + " - " + r.split(" - ")[1] + " - " + r.split(" - ")[2] for r in rows) + (f"\n\n{note}" if note else "")
+    games = facts["games"]
+    desc = (f"{name} is averaging {av['pts']} points, {av['reb']} rebounds and {av['ast']} assists over his last {n} games"
+            + (f" on {av['fg_pct']}% shooting" if av.get("fg_pct") is not None else "") + "."
+            + (f" That's well above his season average of {facts['season_avg']['pts']}." if "above_season" in facts.get("reasons", []) and facts.get("season_avg") else "")
+            + f" Most recent: {games[0]['pts']} points {'at' if games[0]['at_vs'] == '@' else 'against'} {games[0]['opponent']} on {games[0]['date_short']}.")
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+
+
+def _status_write(facts, key, recent):
+    p, k = facts["player"], facts["kind"]
+    name, team = p["name"], _short(facts.get("team"))
+    if k == "injury":
+        status, detail = facts["status"], facts.get("detail")
+        what = f"{status}" + (f" ({detail.lower()})" if detail else "")
+        headline = _pick([f"{name} listed as {status}", f"Injury report: {name} is {status.lower()}"], key, recent)
+        desc = f"{name} is listed as {what} on the {team} injury report."
+        caption = f"{name} is listed as {what} on the {team} injury report."
+        g = facts.get("last_game")
+        if g:
+            ln = g["line"]
+            line = f"{ln['pts']} PTS | {ln['reb']} REB | {ln['ast']} AST" + (f" | {ln['min']} MIN" if ln.get("min") is not None else "")
+            desc += f" In his last game, against the {_short(g['opponent'])}, he had {ln['pts']} points, {ln['reb']} rebounds and {ln['ast']} assists."
+            caption += f"\n\nLast game vs {g['opponent']['abbr']}: {line}"
+        desc += " No timeline has been reported in Bluff's data."
+        return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+    # return
+    if facts.get("stage") == "confirmed":
+        ln, opp = facts["line"], _short(facts["opponent"])
+        missed = facts.get("missed_games")
+        after = f"after missing {missed} games" if missed else f"after being listed as out since {facts.get('out_since_label')}"
+        headline = _pick([f"{name} is back: {ln['pts']} points in his return", f"{name} returns {after}"], key, recent)
+        desc = f"{name} returned {after} and had {ln['pts']} points, {ln['reb']} rebounds and {ln['ast']} assists in {ln['min']} minutes against the {opp}."
+        score = _score_text(facts)
+        if score:
+            desc += f" The {team} {'won' if facts['result'] == 'W' else 'lost'} {score}."
+        caption = f"{name} is back {after}.\n\n{ln['pts']} PTS | {ln['reb']} REB | {ln['ast']} AST | {ln['min']} MIN vs {facts['opponent']['abbr']}"
+        return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+    since = facts.get("out_since_label")
+    headline = f"{name} is off the {team} injury report"
+    desc = (f"{name}, listed as out{' since ' + since if since else ''}, no longer appears on the {team} injury report. "
+            "Bluff will confirm his return once he plays.")
+    caption = f"{name} no longer appears on the {team} injury report{' (out since ' + since + ')' if since else ''}."
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+
+
+def _move_write(facts, key, recent):
+    p = facts["player"]
+    name, to, frm = p["name"], _short(facts["to_team"]), _short(facts["from_team"])
+    headline = _pick([f"{name} is now on the {to} roster", f"{name} moves from the {frm} to the {to}"], key, recent)
+    avg = facts.get("season_avg") or {}
+    desc = f"{name} now appears on the {_team_name(facts['to_team'])} roster after starting the season with the {frm}."
+    if avg.get("pts") is not None:
+        desc += f" He's averaging {avg['pts']} points this season."
+    if facts.get("jersey_changed") and p.get("jersey"):
+        desc += f" He's listed at #{p['jersey']}."
+    caption = f"{name} is now on the {to} roster, moving from the {frm}."
+    if avg.get("pts") is not None:
+        caption += f"\n\n{avg['pts']} PPG this season"
+    return {"headline": headline, "description": desc, "caption": caption, "hashtags": ["#NBA"]}
+
+
 def template_write(facts, key="", recent=()):
     k = facts.get("kind")
+    if str(k).startswith("news_"):
+        draft = dict(facts.get("template_draft") or {})
+        if not draft:
+            raise ValueError("news story without a template draft")
+        return _with_credit({"headline": draft["headline"], "description": draft.get("description", ""),
+                             "caption": draft["caption"], "hashtags": list(draft.get("hashtags") or [])}, facts)
+    if k == "stretch":
+        return _stretch_write(facts, key, recent)
+    if k in ("injury", "return"):
+        return _with_credit(_status_write(facts, key, recent), facts)
+    if k == "roster_move":
+        return _with_credit(_move_write(facts, key, recent), facts)
     if k == "night":
         leaders = facts["leaders"]
         top = leaders[0]
@@ -164,8 +273,23 @@ def template_write(facts, key="", recent=()):
 # AI writers (server-side HTTP; no SDKs needed)
 # ---------------------------------------------------------
 
+NEWS_STYLE = """You write NBA news updates for Bluff in its own voice: clear, direct, no hype.
+You are rewriting ONE reporter's post (source_text) into Bluff's own words. Rules:
+- State only what the report states. Don't add context, history, contract figures, reactions or predictions.
+- Keep the report's exact certainty: if it says a deal is being finalized, don't call it done; if a player is
+  "expected to" return, don't say he will. Never present something as completed unless the report does.
+- Don't copy any run of 5 or more words from the report; restructure the sentences.
+- No quotes, no "said", no links, at most one emoji, at most 2 hashtags.
+- The caption MUST end with this credit line exactly: {credit}"""
+
+
 def _prompt(facts, recent):
     avoid = "\n".join(f"- {h}" for h in recent[:12]) or "(none)"
+    if facts.get("source_text"):
+        credit = _credit(facts)
+        slim = {k: v for k, v in facts.items() if k not in ("template_draft", "headline")}
+        return (f"{NEWS_STYLE.format(credit=credit)}\n\nFACTS (JSON; source_text is the report):\n{json.dumps(slim, ensure_ascii=False)}\n\n"
+                f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT}")
     return (f"{STYLE}\n\nFACTS (JSON, the only things you may state):\n{json.dumps(facts, ensure_ascii=False)}\n\n"
             f"Recent Bluff headlines, don't repeat their wording:\n{avoid}\n\n{FORMAT}")
 
@@ -295,9 +419,19 @@ def check(draft, facts, known=None):
     if not cap or x_length(full_caption) > CAPTION_MAX:
         problems.append(f"caption must be 1-{CAPTION_MAX} characters on X (with hashtags)")
     text = " \n ".join([head, desc, cap])
+    fact_lower = json.dumps(facts, ensure_ascii=False).lower()
     for rx, what in BANNED:
-        if rx.search(text):
+        hits = rx.findall(text) if rx.groups == 0 else [m.group(0) for m in rx.finditer(text)]
+        if what in ("injury talk", "record or history claims") and hits and all(h.lower() in fact_lower for h in hits) \
+                and (what == "injury talk" or facts.get("source_text")):
+            continue                    # the word is in the verified facts / the credited report itself
+        if hits:
             problems.append(f"contains {what}")
+    if facts.get("source_text"):
+        from sportsroom import news
+        problems += news.draft_problems(head, desc, cap, facts)
+    elif facts.get("source", {}).get("handle") and _credit(facts).lower() not in cap.lower():
+        problems.append("caption is missing the source credit")
     allowed = allowed_numbers(facts)
     for n in re.findall(r"\d+(?:\.\d+)?", text):
         if n not in allowed:

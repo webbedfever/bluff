@@ -43,7 +43,7 @@ window.BluffTime = {
   const main = document.getElementById("main");
 
   function showRoute() {
-    const hash = (location.hash || "#home").slice(1);
+    const hash = (location.hash || "#home").slice(1).split("?")[0];   // "#studio?x=connected" -> "studio"
     const [section, detail] = hash.split("/");
 
     const isDetail =

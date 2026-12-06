@@ -234,7 +234,7 @@ class FakeX:
         self.posts, self.uploads, self.fail_next = [], 0, None
 
     def install(self, monkeypatch):
-        monkeypatch.setattr(xclient, "mode", lambda: "oauth1")
+        monkeypatch.setattr(xclient, "mode", lambda db=None: "oauth1")
         monkeypatch.setenv("X_ACCOUNT_HANDLE", "BluffSports")
         monkeypatch.setattr(xclient, "upload_image", self.upload)
         monkeypatch.setattr(xclient, "create_post", self.create)
@@ -356,8 +356,11 @@ def test_licensed_photo_needs_rights_and_credit(client, outbox):
     Image.new("RGB", (900, 1200), (90, 60, 140)).save(buf, "JPEG")
     no = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(), headers={**boss, "X-Photo-Credit": "Jane Doe / Agency"})
     assert no.status_code == 422
+    unsure = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(),
+                        headers={**boss, "X-Photo-Credit": "Jane Doe / Agency", "X-Rights-Confirmed": "yes"})
+    assert unsure.status_code == 422 and "uniform" in unsure.json()["detail"]      # player stories: confirm team + number too
     ok = client.put(f"/api/studio/stories/{sid}/photo", content=buf.getvalue(),
-                    headers={**boss, "X-Photo-Credit": "Jane Doe / Agency", "X-Rights-Confirmed": "yes"})
+                    headers={**boss, "X-Photo-Credit": "Jane Doe / Agency", "X-Rights-Confirmed": "yes", "X-Identity-Confirmed": "yes"})
     assert ok.status_code == 200 and ok.json()["has_photo"] and ok.json()["photo_credit"] == "Jane Doe / Agency"
 
 

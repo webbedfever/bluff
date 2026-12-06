@@ -361,5 +361,9 @@ def scan_live(db, cfg):
             boxes.append(box)
         else:
             all_final[date] = False
-    events = detect(boxes, live_context(), cfg, all_final)
+    ctx = live_context()
+    events = detect(boxes, ctx, cfg, all_final)
+    from sportsroom import detect_more
+    events += detect_more.extra_events(db, boxes, ctx, cfg)
+    events.sort(key=lambda e: -e["score"])
     return record(db, events, cfg)

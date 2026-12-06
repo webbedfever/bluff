@@ -15,9 +15,9 @@ from sqlalchemy.orm import Session
 import headshots
 from accounts import StrictModel, admin_user
 from db import get_db
-from models import Story, StoryEvent, User
+from models import NewsItem, NewsSource, PlayerPhoto, Story, StoryEvent, User
 from rate_limit import enforce
-from sportsroom import config, service, writer, xclient
+from sportsroom import config, news, photos, service, writer, xclient
 
 router = APIRouter(prefix="/api", tags=["sportsroom"])
 
@@ -42,6 +42,59 @@ def _run(fn):
 # Content Studio (admin)
 # =========================================================
 
+# ---------- Connecting Bluff's X account (OAuth 2.0 sign-in, once) ----------
+
+def _callback_url(request):
+    """Where X sends the admin back. Must match a Callback URI in the X developer console exactly."""
+    import os
+    override = os.getenv("X_REDIRECT_URI", "").strip()
+    if override:
+        return override
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "bluff-api.onrender.com"
+    local = host.split(":")[0] in ("127.0.0.1", "localhost")
+    return f"{'http' if local else 'https'}://{host}/api/studio/x/callback"
+
+
+@router.get("/studio/x")
+def x_status(request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    return {**xclient.status(db), "callback_url": _callback_url(request)}
+
+
+@router.post("/studio/x/connect")
+def x_connect(request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    enforce(request, "x-connect", limit=10, window_seconds=600, extra=user.id)
+    try:
+        url = xclient.start_connect(db, _callback_url(request), user.id)
+    except xclient.XError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return {"url": url, "callback_url": _callback_url(request)}
+
+
+@router.get("/studio/x/callback")
+def x_callback(request: Request, code: str = "", state: str = "", error: str = "", db: Session = Depends(get_db)):
+    """X sends the browser here after the sign-in. No Bluff login header comes with a redirect, so the
+    one-time state (created by an admin, 10 minutes, single use) is what proves the request is ours."""
+    from urllib.parse import quote
+    from fastapi.responses import RedirectResponse
+    import email_service
+    enforce(request, "x-callback", limit=20, window_seconds=600)
+    back = email_service.frontend_url() + "/#studio"
+    if error:
+        config.put_setting(db, "x_oauth2_pending", {})
+        db.commit()
+        return RedirectResponse(f"{back}?x=error&msg={quote('X sign-in was cancelled.')}", status_code=303)
+    try:
+        username = xclient.finish_connect(db, code, state)
+    except xclient.XError as err:
+        return RedirectResponse(f"{back}?x=error&msg={quote(str(err)[:200])}", status_code=303)
+    return RedirectResponse(f"{back}?x=connected&account={quote(username or '')}", status_code=303)
+
+
+@router.post("/studio/x/disconnect")
+def x_disconnect(user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    xclient.disconnect(db)
+    return xclient.status(db)
+
 @router.get("/studio/overview")
 def overview(user: User = Depends(admin_user), db: Session = Depends(get_db)):
     counts = dict(db.execute(select(Story.status, func.count()).where(Story.archived_at.is_(None)).group_by(Story.status)).all())
@@ -49,7 +102,7 @@ def overview(user: User = Depends(admin_user), db: Session = Depends(get_db)):
     counts["needs_check"] = 0
     events = dict(db.execute(select(StoryEvent.status, func.count()).group_by(StoryEvent.status)).all())
     cfg = config.load(db)
-    return {"counts": counts, "events": events, "x": xclient.status(),
+    return {"counts": counts, "events": events, "x": xclient.status(db),
             "writer": {"setting": cfg.get("writer"), "using": writer.chosen_writer(cfg.get("writer", "auto")),
                        "available": writer.available_writers()},
             "config": cfg}
@@ -142,6 +195,9 @@ async def upload_photo(story_id: int, request: Request, user: User = Depends(adm
     enforce(request, "studio-photo", limit=20, window_seconds=3600, extra=user.id)
     if request.headers.get("x-rights-confirmed", "").lower() != "yes":
         raise HTTPException(status_code=422, detail="Confirm Bluff has the rights to use this photo.")
+    peek = _story_or_404(db, story_id)
+    if json.loads(peek.facts_json or "{}").get("player") and request.headers.get("x-identity-confirmed", "").lower() != "yes":
+        raise HTTPException(status_code=422, detail="Confirm the photo shows this player in his current team's uniform and number.")
     credit = request.headers.get("x-photo-credit", "").strip()[:160]
     if len(credit) < 2:
         raise HTTPException(status_code=422, detail="Add the photo credit (photographer / agency).")
@@ -308,3 +364,195 @@ def public_poster(story_id: int, version: str, db: Session = Depends(get_db)):
     if story is None or story.status != service.PUBLIC or not story.poster or story.poster_version != version:
         raise HTTPException(status_code=404, detail="Not found.")
     return Response(story.poster, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+# =========================================================
+# Photo library (licensed photos only)
+# =========================================================
+
+@router.get("/studio/players")
+def studio_players(q: str = "", user: User = Depends(admin_user)):
+    """Roster lookup for the photo form: id, name, current team and number from Bluff's data."""
+    import nba_data
+    q = q.strip().lower()
+    if len(q) < 2:
+        return {"players": []}
+    out = []
+    for team in nba_data.teams():
+        for p in (nba_data.get(f"roster:{team['abbr']}") or {}).get("players") or []:
+            if q in p["name"].lower():
+                out.append({"id": p["id"], "name": p["name"], "team": team["abbr"], "jersey": p.get("jersey")})
+    out.sort(key=lambda p: (not p["name"].lower().startswith(q), p["name"]))
+    return {"players": out[:12]}
+
+
+@router.get("/studio/photos")
+def list_photos(player_id: str | None = None, team: str | None = None, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    query = select(PlayerPhoto).order_by(PlayerPhoto.id.desc()).limit(200)
+    if player_id:
+        query = query.where(PlayerPhoto.player_id == player_id)
+    if team:
+        query = query.where(PlayerPhoto.team_abbr == team.upper())
+    return {"photos": [photos.payload(p) for p in db.scalars(query).all()]}
+
+
+@router.get("/studio/photos/{photo_id}.jpg")
+def photo_file(photo_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    photo = db.get(PlayerPhoto, photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    return Response(photo.data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+async def _read_photo(request, limit=15 * 1024 * 1024):
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="That photo is over 15 MB.")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413, detail="That photo is over 15 MB.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/studio/photos", status_code=201)
+async def add_photo(request: Request, subject: str = "player", team: str = "", player_id: str | None = None, jersey: str | None = None,
+                    season: str | None = None, taken_on: str | None = None, license_note: str | None = None,
+                    user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Body: the image. Headers: X-Rights-Confirmed: yes, X-Photo-Credit. Query: what the photo shows."""
+    enforce(request, "studio-photo", limit=60, window_seconds=3600, extra=user.id)
+    if request.headers.get("x-rights-confirmed", "").lower() != "yes":
+        raise HTTPException(status_code=422, detail="Confirm Bluff holds a license to publish this photo on the site and on X.")
+    raw = await _read_photo(request)
+    import nba_data
+    from starlette.concurrency import run_in_threadpool
+    cfg = config.load(db)
+    teams = {t["abbr"] for t in nba_data.teams()} or None
+    try:
+        photo = await run_in_threadpool(lambda: photos.add(
+            db, user, raw, subject=subject, team_abbr=team, credit=request.headers.get("x-photo-credit", ""),
+            player_id=player_id, jersey=jersey, season=season or None, taken_on=taken_on or None, license_note=license_note,
+            known_teams=teams, check_uniform=bool(cfg.get("photo_vision"))))
+    except photos.PhotoError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    db.commit()
+    return photos.payload(photo)
+
+
+class PhotoEdit(StrictModel):
+    active: bool | None = None
+    override_check: bool | None = None
+    credit: str | None = Field(default=None, min_length=2, max_length=160)
+    license_note: str | None = Field(default=None, max_length=300)
+
+
+@router.patch("/studio/photos/{photo_id}")
+def edit_photo(photo_id: int, body: PhotoEdit, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    photo = db.get(PlayerPhoto, photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    if body.active is not None:
+        photo.active = body.active
+    if body.override_check:
+        if photo.check_status != "mismatch":
+            raise HTTPException(status_code=409, detail="Only a photo the uniform check flagged needs an override.")
+        photo.check_status = "overridden"
+        photo.check_note = f"Checked by an admin ({(photo.check_note or '')[:200]})"
+    if body.credit is not None:
+        photo.credit = body.credit.strip()
+    if body.license_note is not None:
+        photo.license_note = body.license_note.strip() or None
+    db.commit()
+    return photos.payload(photo)
+
+
+@router.delete("/studio/photos/{photo_id}")
+def delete_photo(photo_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    photo = db.get(PlayerPhoto, photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    in_use = db.scalar(select(func.count()).select_from(Story).where(Story.photo_id == photo_id, Story.status.in_(("draft", "approved", "failed"))))
+    if in_use:
+        raise HTTPException(status_code=409, detail=f"{in_use} unpublished stor{'y uses' if in_use == 1 else 'ies use'} this photo. Switch it off instead, then re-render them.")
+    db.delete(photo)
+    db.commit()
+    return {"deleted": photo_id}
+
+
+# =========================================================
+# News sources
+# =========================================================
+
+@router.get("/studio/news")
+def news_overview(status: str | None = None, limit: int = 60, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    news.ensure_default_sources(db)
+    db.commit()
+    cfg = config.load(db)
+    query = select(NewsItem).order_by(NewsItem.id.desc()).limit(max(1, min(limit, 200)))
+    if status:
+        query = query.where(NewsItem.status == status)
+    return {"enabled": cfg["news"]["enabled"], "reader": xclient.status(db)["news_reader"],
+            "sources": [news.source_payload(s) for s in db.scalars(select(NewsSource).order_by(NewsSource.id)).all()],
+            "items": [news.item_payload(i) for i in db.scalars(query).all()]}
+
+
+class SourceBody(StrictModel):
+    handle: str = Field(pattern=r"^@?[A-Za-z0-9_]{1,15}$")
+    name: str = Field(min_length=2, max_length=80)
+
+
+@router.post("/studio/news/sources", status_code=201)
+def add_source(body: SourceBody, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    handle = body.handle.lstrip("@")
+    if db.scalar(select(NewsSource.id).where(NewsSource.platform == "x", func.lower(NewsSource.handle) == handle.lower())):
+        raise HTTPException(status_code=409, detail="That source is already on the list.")
+    source = NewsSource(platform="x", handle=handle, name=body.name.strip(), enabled=False)
+    db.add(source)
+    db.commit()
+    return news.source_payload(source)
+
+
+class SourceEdit(StrictModel):
+    enabled: bool | None = None
+    poll_minutes: int | None = Field(default=None, ge=5, le=240)
+
+
+@router.patch("/studio/news/sources/{source_id}")
+def edit_source(source_id: int, body: SourceEdit, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    source = db.get(NewsSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    if body.enabled is not None:
+        source.enabled = body.enabled
+    if body.poll_minutes is not None:
+        source.poll_minutes = body.poll_minutes
+    db.commit()
+    return news.source_payload(source)
+
+
+@router.post("/studio/news/poll")
+def poll_now(request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    enforce(request, "studio-news-poll", limit=6, window_seconds=600, extra=user.id)
+    cfg = config.load(db)
+    if not cfg["news"]["enabled"]:
+        raise HTTPException(status_code=409, detail="Turn on news sources in Settings first.")
+    result = news.poll(db, cfg)
+    drafted = service.draft_pending(db, cfg)
+    db.commit()
+    return {**result, "drafted": drafted}
+
+
+@router.post("/studio/stories/{story_id}/review/{index}/resolve")
+def resolve_flag(story_id: int, index: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    story = _story_or_404(db, story_id)
+    flags = json.loads(story.review_json or "[]")
+    if not 0 <= index < len(flags):
+        raise HTTPException(status_code=404, detail="No such review note.")
+    flags[index]["resolved"] = True
+    flags[index]["resolved_by"] = user.id
+    story.review_json = json.dumps(flags)
+    service.log(db, story.id, "review_resolved", user.id, "review", None, flags[index]["text"][:200])
+    db.commit()
+    return service.admin_payload(db, story, with_history=True)
