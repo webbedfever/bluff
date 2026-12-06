@@ -96,7 +96,11 @@ def render_poster(db, story, new_background=False):
             bg = None
     elif not cfg.get("ai_backgrounds"):
         bg = None
-    data, template, version = poster.render(facts, story.poster_title, story.poster_style, "landscape", bg, story.photo)
+    try:
+        data, template, version = poster.render(facts, story.poster_title, story.poster_style, "landscape", bg, story.photo)
+    except poster.PosterUnavailable as error:
+        notes.append(str(error))        # the draft is kept; "New design" works once Pillow is installed
+        return notes
     story.poster, story.poster_template, story.poster_version = data, template, version
     return notes
 

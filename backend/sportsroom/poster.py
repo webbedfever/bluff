@@ -16,7 +16,19 @@ import os
 import random
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+try:
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+except ImportError:  # pragma: no cover - Pillow missing: the server still starts; only posters can't be drawn
+    Image = ImageChops = ImageDraw = ImageFilter = ImageFont = None
+
+
+class PosterUnavailable(RuntimeError):
+    """Pillow isn't installed (pip install -r requirements.txt)."""
+
+
+def _need_pillow():
+    if Image is None:
+        raise PosterUnavailable("Posters need the Pillow package. Run: pip install -r backend/requirements.txt")
 
 HERE = Path(__file__).parent
 FONTS = HERE / "fonts"
@@ -400,6 +412,7 @@ RENDER = {"player": player_poster, "team": team_poster, "leaders": night_poster,
 
 def render(facts, title=None, style="", fmt="landscape", bg_bytes=None, photo_bytes=None):
     """-> (jpeg_bytes, template, version). Raises ValueError if the result looks wrong."""
+    _need_pillow()
     size = SIZES.get(fmt, SIZES["landscape"])
     kind = template_for(facts)
     img = RENDER[kind](facts, size, title or default_title(facts), style or "a", bg_bytes, photo_bytes).convert("RGB")
