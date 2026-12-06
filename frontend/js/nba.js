@@ -349,15 +349,7 @@
 
   async function uploadShot(id, file) {
     const a = auth();
-    if (!file) throw new Error("Choose a picture to upload.");
-    if (file.size > 5 * 1024 * 1024) throw new Error("That picture is over 5 MB.");
-    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Use a JPG, PNG or WebP picture.");
-    const r = await fetch(`${API()}/api/headshots/${encodeURIComponent(id)}`, {
-      method: "PUT", body: file, headers: { Authorization: `Bearer ${a.token}`, "Content-Type": "application/octet-stream" },
-    });
-    let data = {};
-    try { data = await r.json(); } catch (e) { /* ignore */ }
-    if (!r.ok) throw new Error(data.detail || (r.status === 429 ? "Too many uploads. Try again later." : "That picture couldn't be uploaded."));
+    const data = await a.upload(`/api/headshots/${encodeURIComponent(id)}`, file);
     delete shots.versions[String(id)];
     await loadShots();
     return data;

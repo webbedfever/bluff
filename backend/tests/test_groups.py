@@ -820,3 +820,107 @@ def test_draft_board_picks_carry_live_progress(client, trio, fake, monkeypatch):
     # Reading the board changes nothing about the picks themselves.
     assert [(p["n"], p["wager"], p["odds"], p["status"]) for p in picks.values()] == \
            [(p["n"], p["wager"], p["odds"], p["status"]) for p in before.values()]
+
+
+# ---------- Preselection (pick ahead of your turn) ----------
+
+def order_headers(client, trio):
+    """Headers in draft order: [(name, headers), ...] for picks 1, 2, 3."""
+    s = state(client, trio)
+    names = {m["user_id"]: m["username"] for m in s["members"]}
+    return [(names[o["user_id"]], trio["all"][names[o["user_id"]]]) for o in s["draft"]["order"]]
+
+
+def preselect(client, trio, headers, **body):
+    body.setdefault("wager", 100)
+    return client.put(f"/api/groups/{trio['group']['id']}/drafts/current/preselect", json=body, headers=headers)
+
+
+def test_preselected_pick_is_drafted_when_the_turn_arrives(client, trio):
+    start(client, trio)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    before = balance(client, h2)
+    r = preselect(client, trio, h2, kind="prop", player_id="fox", market="player_assists", side="over", wager=150)
+    assert r.status_code == 200, r.text
+    mine = r.json()["draft"]["your_preselect"]
+    assert mine["available"] and mine["label"].startswith("De'Aaron Fox Over 6.5") and mine["wager"] == 150
+    # Nobody else can see it.
+    assert state(client, trio, "a" if h1 is trio["a"] else ("b" if h1 is trio["b"] else "c"))["draft"]["your_preselect"] is None
+    # Pick 1 is made by hand; pick 2 goes in automatically.
+    assert pick(client, trio, h1, kind="moneyline", team_abbr="SAS").status_code == 201
+    s = state(client, trio)
+    p2 = next(p for p in s["draft"]["picks"] if p["n"] == 2)
+    assert p2["username"] == n2 and p2["player_name"] == "De'Aaron Fox" and p2["side"] == "over" and p2["wager"] == 150
+    assert s["draft"]["current_pick"] == 3 and s["draft"]["current_user_id"] != p2["user_id"]
+    assert balance(client, h2) == before - 150
+    assert any("auto-drafted their preselected pick" in e["text"] for e in s["activity"])
+
+
+def test_taken_preselection_is_not_drafted(client, trio):
+    start(client, trio)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    assert preselect(client, trio, h2, kind="prop", player_id="wemby", market="player_rebounds", side="over").status_code == 200
+    before = balance(client, h2)
+    # Pick 1 takes that exact outcome first.
+    assert pick(client, trio, h1, kind="prop", player_id="wemby", market="player_rebounds", side="over").status_code == 201
+    s2 = client.get(f"/api/groups/{trio['group']['id']}", headers=h2).json()
+    assert s2["draft"]["current_pick"] == 2 and s2["draft"]["your_turn"]          # their turn, on the clock
+    assert s2["draft"]["your_preselect"] is None                                  # cleared, not drafted
+    assert balance(client, h2) == before
+    assert not [p for p in s2["draft"]["picks"] if p["n"] == 2]
+    # They can still pick something else as usual.
+    assert pick(client, trio, h2, kind="prop", player_id="wemby", market="player_rebounds", side="under").status_code == 201
+
+
+def test_preselection_shows_unavailable_once_taken_and_rules_hold(client, trio, fake):
+    start(client, trio, rounds=2)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    url = f"/api/groups/{trio['group']['id']}/drafts/current/preselect"
+    # Not on your own turn; not an outcome someone already has; wager limits; non-members can't.
+    assert preselect(client, trio, h1, kind="moneyline", team_abbr="SAS").status_code == 409
+    assert preselect(client, trio, h3, kind="moneyline", team_abbr="SAS", wager=10**9).status_code in (400, 422)
+    assert preselect(client, trio, h3, kind="moneyline", team_abbr="SAC").status_code == 200
+    assert preselect(client, trio, h2, kind="moneyline", team_abbr="SAC").status_code == 200   # same outcome, both may preselect
+    # Pick 1 takes it: pick 2's preselection is skipped; pick 3's now shows as unavailable... (pick 2 is on the clock)
+    assert pick(client, trio, h1, kind="moneyline", team_abbr="SAC").status_code == 201
+    s3 = client.get(f"/api/groups/{trio['group']['id']}", headers=h3).json()["draft"]["your_preselect"]
+    assert s3 and not s3["available"] and "took it" in s3["reason"]
+    # Clearing works.
+    assert client.delete(url, headers=h3).json()["draft"]["your_preselect"] is None
+    assert preselect(client, trio, h3, kind="moneyline", team_abbr="SAC").status_code == 409
+
+
+def test_preselection_with_worse_odds_is_not_drafted(client, trio, fake):
+    start(client, trio)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    assert preselect(client, trio, h2, kind="prop", player_id="fox", market="player_assists", side="over").status_code == 200
+    fake.players[1]["props"]["player_assists"][0]["odds"] = 105     # was +120: worse for them
+    assert pick(client, trio, h1, kind="moneyline", team_abbr="SAS").status_code == 201
+    s2 = client.get(f"/api/groups/{trio['group']['id']}", headers=h2).json()["draft"]
+    assert s2["your_turn"] and s2["your_preselect"] is None and not [p for p in s2["picks"] if p["n"] == 2]
+
+
+def test_preselection_is_drafted_after_the_previous_turn_times_out_or_is_skipped(client, trio):
+    start(client, trio, rounds=1)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    assert preselect(client, trio, h2, kind="moneyline", team_abbr="SAS").status_code == 200
+    assert preselect(client, trio, h3, kind="moneyline", team_abbr="SAC").status_code == 200
+    with db_module.SessionLocal() as db:
+        db.execute(update(Draft).values(turn_deadline=utcnow() - timedelta(seconds=1)))
+        db.commit()
+    groups_module.advance_due_drafts(db_module.SessionLocal)
+    s = state(client, trio)
+    kinds = {p["n"]: (p["kind"], p.get("team_abbr")) for p in s["draft"]["picks"]}
+    assert kinds[1][0] == "skip" and kinds[2] == ("moneyline", "SAS") and kinds[3] == ("moneyline", "SAC")
+    assert s["draft"]["status"] == "complete" or s["draft"]["current_pick"] is None
+
+
+def test_skip_turn_only_on_your_own_turn(client, trio):
+    start(client, trio)
+    (n1, h1), (n2, h2), (n3, h3) = order_headers(client, trio)
+    url = f"/api/groups/{trio['group']['id']}/drafts/current/skip"
+    assert client.post(url, headers=h2).status_code == 409          # not their turn
+    r = client.post(url, headers=h1)
+    assert r.status_code == 200 and r.json()["draft"]["current_pick"] == 2
+    assert client.post(url, headers=h1).status_code == 409          # can't skip again / someone else's turn
+    assert client.get(f"/api/groups/{trio['group']['id']}", headers=h2).json()["draft"]["your_turn"]

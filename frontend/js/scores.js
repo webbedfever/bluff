@@ -18,7 +18,8 @@
   const logo = (abbr) => `assets/logos/${(window.BluffTeamLogos || {})[abbr] || ""}`;
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  const MAIN_STATS = ["PTS", "REB", "AST", "STL", "BLK"];
+  // PF (fouls) sits with the main numbers so foul trouble is visible without scrolling the table sideways.
+  const MAIN_STATS = ["PTS", "REB", "AST", "STL", "BLK", "PF"];
   const SHOOTING = ["FG", "3PT", "FT"];
   const STAT_TITLES = {
     MIN: "Minutes", PTS: "Points", REB: "Rebounds", AST: "Assists", STL: "Steals", BLK: "Blocks",
@@ -52,6 +53,7 @@
     if (h.status_state === "final") return h.period > 4 ? `Final/${periodName(h.period, true)}` : "Final";
     if (h.status_state === "scheduled") {
       const t = new Date(h.scheduled_start);
+      if (window.BluffTime && window.BluffTime.startingSoon(h.scheduled_start, h.status_state, h.postponed)) return window.BluffTime.LABEL;
       return isNaN(t) ? "Upcoming" : t.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
     }
     if (h.clock === "Halftime") return "Halftime";
@@ -219,6 +221,10 @@
       <ol class="sc-pbp" tabindex="0" aria-label="Play-by-play, newest first">${rows}</ol>`;
   }
 
+  const s_pf = (p) => (p && p.stats && p.stats.PF != null && p.stats.PF !== "" ? p.stats.PF : NaN);
+  // 5 fouls: one more and they're out (NBA). 6: fouled out.
+  const foulClass = (v) => { const n = Number(v); return n >= 6 ? " is-fouled-out" : n === 5 ? " is-foul-trouble" : ""; };
+
   function boxHTML(v, teamKey = st.team, opts = {}) {
     const h = v.header;
     if (!v.box.length) {
@@ -240,15 +246,19 @@
     const rows = team.players.map((p) => {
       let divider = "";
       if (!p.starter && !benchStarted) { benchStarted = true; divider = `<tr class="sc-box__divider"><td colspan="${1 + MAIN_STATS.length + SHOOTING.length + extra.length}">Bench</td></tr>`; }
-      const who = `<th scope="row" class="sc-box__player"><span class="sc-p">
+      // Name and headshot open the player's Bluff profile (by ESPN athlete id, never by name).
+      const tag = p.id ? "a" : "span";
+      const href = p.id ? ` href="#players/${encodeURIComponent(p.id)}" title="Open ${esc(p.name)}'s profile"` : "";
+      const fouls = Number(s_pf(p));
+      const who = `<th scope="row" class="sc-box__player"><${tag} class="sc-p${p.id ? " sc-p--link" : ""}"${href}>
           <span class="pr-shot">${p.headshot || p.id ? `<img src="${esc(p.id && window.BluffNBA ? window.BluffNBA.headshot(p.id) : p.headshot || `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(p.id)}.png`)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : ""}</span>
-          <span><b>${esc(p.name)}</b><small>${esc(p.position || "")}${p.jersey ? ` · #${esc(p.jersey)}` : ""}${p.starter ? " · Starter" : ""}${p.ejected ? " · Ejected" : ""}</small></span></span></th>`;
+          <span><b>${esc(p.name)}</b><small>${esc(p.position || "")}${p.jersey ? ` · #${esc(p.jersey)}` : ""}${p.starter ? " · Starter" : ""}${p.ejected ? " · Ejected" : fouls >= 6 ? " · Fouled out" : ""}</small></span></${tag}></th>`;
       if (p.dnp) {
         return `${divider}<tr class="is-dnp${opts.highlight === p.id ? " is-me" : ""}">${who}<td colspan="${MAIN_STATS.length + SHOOTING.length + extra.length}" class="sc-box__dnp">${esc(p.reason ? `DNP · ${p.reason.toLowerCase()}` : "Did not play")}</td></tr>`;
       }
       const s = p.stats;
       return `${divider}<tr${opts.highlight === p.id ? ` class="is-me"` : ""}>${who}
-        ${MAIN_STATS.map((c) => `<td class="sc-box__main">${esc(s[c] ?? "—")}</td>`).join("")}
+        ${MAIN_STATS.map((c) => `<td class="sc-box__main${c === "PF" ? foulClass(s[c]) : ""}">${esc(s[c] ?? "—")}</td>`).join("")}
         ${SHOOTING.map((c) => { const x = shooting(s[c]); return `<td class="sc-box__shoot">${esc(x.text)}<small>${esc(x.pct)}</small></td>`; }).join("")}
         ${extra.map((c) => `<td>${esc(s[c] ?? "—")}</td>`).join("")}
       </tr>`;

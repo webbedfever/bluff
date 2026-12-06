@@ -2,6 +2,19 @@
 /* =========================================================
    Bluff — static prototype interactions
    ========================================================= */
+/* Tipoff has passed but the server hasn't seen the game start yet: say "Starting soon…" instead of
+   repeating a time that's already gone. The server's game status decides (still "scheduled", not
+   postponed); the clock is the server's (BluffAuth.now), so it's the same in every time zone. */
+window.BluffTime = {
+  now() { return window.BluffAuth && window.BluffAuth.now ? window.BluffAuth.now() : Date.now(); },
+  startingSoon(start, state, postponed) {
+    const t = typeof start === "number" ? start : Date.parse(start);
+    const waiting = !state || ["scheduled", "pre", "upcoming"].includes(String(state).toLowerCase());
+    return waiting && !postponed && Number.isFinite(t) && this.now() >= t;
+  },
+  LABEL: "Starting soon…",
+};
+
 (function () {
   "use strict";
 
@@ -795,6 +808,10 @@ async function loadPlayerStats(player) {
 
       if (game.status_state === "final") {
         status.textContent = "Final";
+        time.textContent = "";
+
+      } else if (game.status_state === "scheduled" && window.BluffTime.startingSoon(game.scheduled_start, game.status_state, game.postponed)) {
+        status.textContent = window.BluffTime.LABEL;
         time.textContent = "";
 
       } else if (game.status_state === "scheduled") {

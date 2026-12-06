@@ -239,3 +239,15 @@
 .acct-units .segmented__btn { display: grid; height: auto; padding: 8px 16px; line-height: 1.2; text-align: left; }
 .acct-units .segmented__btn small { color: inherit; font-size: 11px; font-weight: 600; opacity: 0.7; }
 .acct-units .segmented__btn[aria-checked="true"] { background: var(--text); color: var(--bg); }
+
+/* Password requirements (sign-up and Change password) */
+.pw-rules { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; padding: 0; list-style: none; color: var(--text-3); font-size: 12px; }
+.pw-rules li { display: inline-flex; align-items: center; gap: 5px; transition: color 0.15s var(--ease); }
+.pw-rules i { width: 12px; height: 12px; border: 1.5px solid var(--line-strong); border-radius: 50%; transition: background-color 0.15s var(--ease), border-color 0.15s var(--ease); }
+.pw-rules li.is-ok { color: var(--text-2); }
+.pw-rules li.is-ok i { border-color: #45d483; background: #45d483 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6.2 5 8l4-4.2' fill='none' stroke='%2304210f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; }
+.acct-pwform { display: grid; gap: 10px; max-width: 420px; }
+.acct-pwform .field { display: grid; gap: 4px; }
+.acct-pwform .field > span:first-child { color: var(--text-2); font-size: var(--fs-sm); }
+.acct-pwform .pw-field .acct-input { width: 100%; height: 38px; }
+.acct-dots { letter-spacing: 0.2em; color: var(--text-2); }

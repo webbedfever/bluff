@@ -1,3 +1,4 @@
+import pytest
 import threading
 from datetime import timedelta
 
@@ -32,12 +33,12 @@ def test_register_grants_exactly_300_and_records_it(client):
 
 
 def test_passwords_and_tokens_are_never_stored_in_plain_text(client, outbox):
-    token, user = register(client, password="hoops-2026!")
+    token, user = register(client, password="Hoops-2026!")
     verify_token = token_from_email(outbox[-1])
     with session() as s:
         stored = s.get(User, user["id"])
         assert stored.password_hash.startswith("$argon2")
-        assert "hoops-2026!" not in stored.password_hash
+        assert "Hoops-2026!" not in stored.password_hash
         assert s.scalar(select(AuthSession).where(AuthSession.token_hash == token)) is None
         assert s.scalar(select(EmailToken).where(EmailToken.token_hash == verify_token)) is None
 
@@ -45,12 +46,12 @@ def test_passwords_and_tokens_are_never_stored_in_plain_text(client, outbox):
 def test_register_rejects_bad_input_and_duplicates(client):
     register(client)
     cases = [
-        ({"email": "not-an-email", "username": "Ok_name", "password": "longenough1"}, 422),
-        ({"email": "x@hoopsmail.com", "username": "no spaces!", "password": "longenough1"}, 422),
+        ({"email": "not-an-email", "username": "Ok_name", "password": "Longenough1!"}, 422),
+        ({"email": "x@hoopsmail.com", "username": "no spaces!", "password": "Longenough1!"}, 422),
         ({"email": "x@hoopsmail.com", "username": "Ok_name", "password": "short"}, 422),
-        ({"email": "CARLOS@hoopsmail.com", "username": "Other", "password": "longenough1"}, 409),
-        ({"email": "x@hoopsmail.com", "username": "carlos", "password": "longenough1"}, 409),
-        ({"email": "y@hoopsmail.com", "username": "Rich", "password": "longenough1", "balance": 999999}, 422),
+        ({"email": "CARLOS@hoopsmail.com", "username": "Other", "password": "Longenough1!"}, 409),
+        ({"email": "x@hoopsmail.com", "username": "carlos", "password": "Longenough1!"}, 409),
+        ({"email": "y@hoopsmail.com", "username": "Rich", "password": "Longenough1!", "balance": 999999}, 422),
     ]
     for body, status in cases:
         assert client.post("/api/auth/register", json=body).status_code == status, body
@@ -70,7 +71,7 @@ def test_login_logout_and_session_revocation(client):
     register(client)
     assert client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "wrong-pass"}).status_code == 401
     assert client.post("/api/auth/login", json={"email": "nobody@hoopsmail.com", "password": "whatever1"}).status_code == 401
-    response = client.post("/api/auth/login", json={"email": "Carlos@Hoopsmail.com", "password": "hoops-2026!"})
+    response = client.post("/api/auth/login", json={"email": "Carlos@Hoopsmail.com", "password": "Hoops-2026!"})
     assert response.status_code == 200
     token = response.json()["token"]
     assert client.get("/api/auth/me", headers=auth(token)).status_code == 200
@@ -214,7 +215,7 @@ def test_daily_reward_once_per_20_hours(client, outbox):
 
     # Logging out and back in does not reset the cooldown.
     client.post("/api/auth/logout", headers=auth(token))
-    token = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"}).json()["token"]
+    token = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"}).json()["token"]
     assert client.post("/api/credits/daily", headers=auth(token)).status_code == 409
 
     set_user(user["id"], last_daily_reward_at=utcnow() - timedelta(hours=19, minutes=59))
@@ -373,7 +374,7 @@ def test_accounts_survive_a_server_restart(client, outbox, db_url):
     db_module.init_db(db_url)  # simulates a restart: new engine, same database
     limiter.reset()
 
-    response = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"})
+    response = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"})
     me = response.json()["user"]
     assert me["id"] == user["id"] and me["balance"] == 350 and me["verified"] is True
     assert me["daily_reward"]["available"] is False
@@ -383,8 +384,8 @@ def test_accounts_survive_a_server_restart(client, outbox, db_url):
 def test_two_browser_sessions_are_independent(new_client, outbox):
     phone, laptop = new_client(), new_client()
     register(phone)
-    token_phone = phone.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"}).json()["token"]
-    token_laptop = laptop.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"}).json()["token"]
+    token_phone = phone.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"}).json()["token"]
+    token_laptop = laptop.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"}).json()["token"]
     phone.post("/api/auth/logout", headers=auth(token_phone))
     assert phone.get("/api/auth/me", headers=auth(token_phone)).status_code == 401
     assert laptop.get("/api/auth/me", headers=auth(token_laptop)).status_code == 200
@@ -397,21 +398,21 @@ def test_main_app_mounts_account_routes():
 
 def test_verification_link_opens_the_page_you_signed_up_on(client, outbox):
     response = client.post("/api/auth/register", json={
-        "email": "local@hoopsmail.com", "username": "LocalDev", "password": "hoops-2026!",
+        "email": "local@hoopsmail.com", "username": "LocalDev", "password": "Hoops-2026!",
         "app_url": "http://127.0.0.1:5500/frontend/",
     })
     assert response.status_code == 201
     assert "http://127.0.0.1:5500/frontend/#verify:" in outbox[-1].text
 
     client.post("/api/auth/register", json={
-        "email": "page@hoopsmail.com", "username": "PageDev", "password": "hoops-2026!",
+        "email": "page@hoopsmail.com", "username": "PageDev", "password": "Hoops-2026!",
         "app_url": "http://localhost:5501/frontend/index.html",
     })
     assert "http://localhost:5501/frontend/index.html#verify:" in outbox[-1].text
 
     # Untrusted sites are ignored: the link uses FRONTEND_URL instead.
     client.post("/api/auth/register", json={
-        "email": "evil@hoopsmail.com", "username": "Sneaky", "password": "hoops-2026!",
+        "email": "evil@hoopsmail.com", "username": "Sneaky", "password": "Hoops-2026!",
         "app_url": "https://evil.example.com/",
     })
     assert "https://bluff-e0dp.onrender.com/#verify:" in outbox[-1].text
@@ -427,23 +428,23 @@ def test_verification_link_opens_the_page_you_signed_up_on(client, outbox):
 # ---------- Next phase: login identifier and username messages ----------
 
 def test_login_accepts_email_or_username(client):
-    register(client, password="hoops-2026!")
-    by_email = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"})
-    by_name = client.post("/api/auth/login", json={"email": "CARLOS", "password": "hoops-2026!"})
-    by_name_spaces = client.post("/api/auth/login", json={"email": "  carlos  ", "password": "hoops-2026!"})
+    register(client, password="Hoops-2026!")
+    by_email = client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"})
+    by_name = client.post("/api/auth/login", json={"email": "CARLOS", "password": "Hoops-2026!"})
+    by_name_spaces = client.post("/api/auth/login", json={"email": "  carlos  ", "password": "Hoops-2026!"})
     assert by_email.status_code == by_name.status_code == by_name_spaces.status_code == 200
     assert by_email.json()["user"]["id"] == by_name.json()["user"]["id"]
     wrong = client.post("/api/auth/login", json={"email": "carlos", "password": "nope-nope"})
     assert wrong.status_code == 401
-    unknown = client.post("/api/auth/login", json={"email": "ghost_user", "password": "hoops-2026!"})
+    unknown = client.post("/api/auth/login", json={"email": "ghost_user", "password": "Hoops-2026!"})
     assert unknown.status_code == 401 and unknown.json()["detail"] == wrong.json()["detail"]
-    bad_email = client.post("/api/auth/login", json={"email": "@@@", "password": "hoops-2026!"})
+    bad_email = client.post("/api/auth/login", json={"email": "@@@", "password": "Hoops-2026!"})
     assert bad_email.status_code == 401
 
 
 def test_username_errors_say_exactly_what_is_wrong(client):
     def detail(name):
-        r = client.post("/api/auth/register", json={"email": "z@hoopsmail.com", "username": name, "password": "longenough1"})
+        r = client.post("/api/auth/register", json={"email": "z@hoopsmail.com", "username": name, "password": "Longenough1!"})
         assert r.status_code == 422, name
         return r.json()["detail"]
 
@@ -459,7 +460,7 @@ def test_username_errors_say_exactly_what_is_wrong(client):
 def test_daily_reward_is_never_claimed_by_login_or_profile(client, outbox):
     token, _ = register(client)
     verify(client, outbox, "carlos@hoopsmail.com")
-    client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "hoops-2026!"})
+    client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"})
     me = client.get("/api/auth/me", headers=auth(token)).json()
     assert me["daily_reward"]["available"] is True and me["daily_reward"]["last_claimed_at"] is None
     first = client.post("/api/credits/daily", headers=auth(token))
@@ -469,3 +470,56 @@ def test_daily_reward_is_never_claimed_by_login_or_profile(client, outbox):
     me = client.get("/api/auth/me", headers=auth(token)).json()
     assert me["daily_reward"]["available"] is False
     assert me["daily_reward"]["available_at"] and me["daily_reward"]["last_claimed_at"]
+
+
+# ---------- password rules ----------
+
+@pytest.mark.parametrize("password, missing", [
+    ("short1!A", []),
+    ("alllowercase1!", ["upper"]),
+    ("ALLUPPERCASE1!", ["lower"]),
+    ("NoNumbers!!", ["number"]),
+    ("NoSymbols123", ["symbol"]),
+    ("Ab1!", ["length"]),
+    ("abcdefgh", ["upper", "number", "symbol"]),
+])
+def test_sign_up_enforces_password_rules(client, password, missing):
+    response = client.post("/api/auth/register", json={"email": "rules@hoopsmail.com", "username": "Rules", "password": password})
+    if not missing:
+        assert response.status_code == 201, response.text
+        return
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "weak_password" and detail["missing"] == missing
+    assert detail["message"].startswith("Your password needs ")
+
+
+def test_old_weak_password_still_logs_in(client):
+    """Accounts made before the rules keep working; only new passwords are checked."""
+    from security import hash_password
+    from models import User
+    register(client)
+    with db_module.SessionLocal() as db:
+        user = db.query(User).filter_by(email="carlos@hoopsmail.com").one()
+        user.password_hash = hash_password("oldweakpass")
+        db.commit()
+    assert client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "oldweakpass"}).status_code == 200
+
+
+def test_change_password(client, new_client):
+    token, _ = register(client)
+    other = new_client().post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"}).json()["token"]
+    url = "/api/auth/password"
+    wrong = client.post(url, json={"current_password": "nope", "new_password": "Better-pass9"}, headers=auth(token))
+    assert wrong.status_code == 403 and wrong.json()["detail"]["code"] == "wrong_password"
+    weak = client.post(url, json={"current_password": "Hoops-2026!", "new_password": "weakpass"}, headers=auth(token))
+    assert weak.status_code == 422 and weak.json()["detail"]["missing"] == ["upper", "number", "symbol"]
+    same = client.post(url, json={"current_password": "Hoops-2026!", "new_password": "Hoops-2026!"}, headers=auth(token))
+    assert same.status_code == 422
+    assert client.post(url, json={"current_password": "Hoops-2026!", "new_password": "Better-pass9"}, headers=auth(token)).status_code == 200
+    # This browser stays signed in; the other one is signed out.
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 200
+    assert client.get("/api/auth/me", headers=auth(other)).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Hoops-2026!"}).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "carlos@hoopsmail.com", "password": "Better-pass9"}).status_code == 200
+    assert client.post(url, json={"current_password": "x", "new_password": "Better-pass9"}).status_code == 401

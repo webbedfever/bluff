@@ -291,3 +291,8 @@
   .sc-card__name small { display: none; }
   .sc-card__name b { font-size: 1.05rem; }
 }
+/* Box score: names open the player's profile; fouls at 5 and 6 stand out */
+.sc-p--link { color: inherit; text-decoration: none; border-radius: var(--r-sm); }
+.sc-p--link:hover b, .sc-p--link:focus-visible b { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.sc-box__main.is-foul-trouble { color: #ffb21a; font-weight: 800; }
+.sc-box__main.is-fouled-out { color: #ff6b5e; font-weight: 800; }

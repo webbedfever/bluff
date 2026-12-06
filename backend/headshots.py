@@ -132,6 +132,23 @@ def process(raw):
     return out.getvalue()
 
 
+def _process_and_check(raw):
+    clean = process(raw)
+    if flagged(clean):
+        raise ImageRejected("That picture can't be used. Please choose a different one.")
+    return clean
+
+
+async def checked_image(raw):
+    """Resize and moderate an upload in a worker thread, so the moderation call (up to 15 s)
+    never stalls other requests. Raises a 400 with the reason if the picture can't be used."""
+    from starlette.concurrency import run_in_threadpool
+    try:
+        return await run_in_threadpool(_process_and_check, raw)
+    except ImageRejected as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
 async def _read_limited(request: Request):
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_BYTES:
@@ -183,12 +200,7 @@ async def upload_headshot(player_id: str, request: Request, user: User = Depends
     if moderation_mode() is None:
         raise HTTPException(status_code=503, detail="Custom headshots aren't turned on yet.")
     raw = await _read_limited(request)
-    try:
-        clean = process(raw)
-        if flagged(clean):
-            raise ImageRejected("That picture can't be used. Please choose a different one.")
-    except ImageRejected as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    clean = await checked_image(raw)
     row = db.scalar(select(CustomHeadshot).where(CustomHeadshot.user_id == user.id, CustomHeadshot.player_id == player_id))
     if row is None:
         stored = db.scalar(select(func.count()).select_from(CustomHeadshot).where(CustomHeadshot.user_id == user.id)) or 0

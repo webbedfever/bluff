@@ -70,16 +70,68 @@
     }
   }
 
+  /* ---------- Notification sound ---------- */
+  // Browsers can't play the device's own notification sound from a web page, so this is a short, quiet
+  // two-note chime made with Web Audio. It needs one tap or key press on the page first (autoplay rules),
+  // plays once per new notification batch, never for ones already seen (also across tabs), and can be
+  // turned off in Settings (saved on this device).
+  const sound = {
+    KEY: "bluff.notifySound", LAST: "bluff.notifySoundLast", ctx: null,
+    get on() { try { return localStorage.getItem(this.KEY) !== "off"; } catch (e) { return true; } },
+    set(on) { try { localStorage.setItem(this.KEY, on ? "on" : "off"); } catch (e) { /* private mode */ } },
+    unlock() {
+      if (this.ctx || !(window.AudioContext || window.webkitAudioContext)) return;
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { this.ctx = null; }
+    },
+    chime(id, force = false) {
+      if (!force) {
+        if (!this.on) return;
+        let last = 0;
+        try { last = Number(localStorage.getItem(this.LAST) || 0); } catch (e) { /* ignore */ }
+        if (id && id <= last) return;                     // another tab already played it
+        try { if (id) localStorage.setItem(this.LAST, String(id)); } catch (e) { /* ignore */ }
+      }
+      const ctx = this.ctx;
+      if (!ctx) return;                                    // no tap yet: the browser wouldn't allow sound
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      const t = ctx.currentTime + 0.02;
+      [[880, 0], [1318.5, 0.11]].forEach(([freq, at]) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.__chime = true;                                  // not a draft-clock tick
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0, t + at);
+        gain.gain.linearRampToValueAtTime(0.09, t + at + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.32);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t + at);
+        osc.stop(t + at + 0.34);
+      });
+      sound.played = (sound.played || 0) + 1;
+    },
+  };
+  ["pointerdown", "keydown"].forEach((type) => document.addEventListener(type, () => sound.unlock(), { once: true, capture: true }));
+
   /* ---------- Inbox data ---------- */
   const inbox = {
-    items: [], unread: 0, pending: 0, loaded: false, more: false, loading: null,
+    items: [], unread: 0, pending: 0, loaded: false, more: false, loading: null, seenMax: 0, peeked: null,
     async load(force = false) {
-      if (!auth() || !auth().verified) { this.items = []; this.unread = 0; this.pending = 0; this.loaded = false; renderBell(); return; }
+      if (!auth() || !auth().verified) { this.items = []; this.unread = 0; this.pending = 0; this.loaded = false; this.seenMax = 0; this.peeked = null; renderBell(); return; }
       if (this.loading && !force) return this.loading;
       this.loading = (async () => {
         try {
           const data = await auth().api("/api/inbox?limit=40");
+          const first = !this.loaded;
           this.items = data.items; this.unread = data.unread; this.pending = data.pending_actions; this.more = data.more; this.loaded = true;
+          const top = data.items.reduce((m, n) => Math.max(m, n.id), 0);
+          // Only what arrived after this page opened counts as new: no sound for what was already there.
+          if (!first) {
+            const fresh = data.items.filter((n) => n.id > this.seenMax && !n.read);
+            if (fresh.length) sound.chime(Math.max(...fresh.map((n) => n.id)));
+          }
+          this.seenMax = Math.max(this.seenMax || 0, top);
+          this.peeked = { unread: data.unread, latest: top };
         } catch (e) { /* keep what we had */ }
         this.loading = null;
         renderBell();
@@ -106,11 +158,33 @@
 
   /* ---------- One notification ---------- */
   const ICONS = { friend_requests: "i-friends", group_invites: "i-groups", slip_outcomes: "i-predict" };
+  // A team logo, player headshot or article picture when the notification has one; the category icon otherwise.
+  function pictureHTML(n, size) {
+    const iconId = ICONS[n.category] || (/^draft_|^group/.test(String(n.kind || "")) ? "i-groups" : "i-inbox");
+    const icon = `<span class="pav pav--${size} pav--icon"><svg class="icon" aria-hidden="true"><use href="#${iconId}"/></svg></span>`;
+    const img = String(n.image || "");
+    const fallback = `onerror="this.parentNode.replaceWith(Object.assign(document.createElement('span'),{className:'pav pav--${size} pav--icon',innerHTML:'<svg class=&quot;icon&quot; aria-hidden=&quot;true&quot;><use href=&quot;#${iconId}&quot;/></svg>'}))"`;
+    if (img.startsWith("team:")) {
+      const abbr = img.slice(5);
+      const file = (window.BluffTeamLogos || {})[abbr];
+      return file ? `<span class="pav pav--${size} nt-pic nt-pic--logo" title="${esc(abbr)}"><img src="assets/logos/${esc(file)}" alt="${esc(abbr)}" ${fallback}></span>` : icon;
+    }
+    if (img.startsWith("player:")) {
+      const id = img.slice(7);
+      const url = window.BluffNBA ? window.BluffNBA.headshot(id) : `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(id)}.png`;
+      return `<span class="pav pav--${size} nt-pic nt-pic--player"><img src="${esc(url)}" alt="" loading="lazy" ${fallback}></span>`;
+    }
+    if (/^https:\/\//.test(img)) {
+      return `<span class="pav pav--${size} nt-pic nt-pic--article"><img src="${esc(img)}" alt="" loading="lazy" ${fallback}></span>`;
+    }
+    return icon;
+  }
+
   function itemHTML(n, { compact = false } = {}) {
     const a = n.action;
     const pending = a && a.status === "pending";
     const statusText = a && !pending ? { accepted: "Accepted", declined: "Declined", expired: "Expired", canceled: "Canceled" }[a.status] || a.status : "";
-    const who = n.actor ? avatarHTML(n.actor, compact ? "sm" : "md") : `<span class="pav pav--${compact ? "sm" : "md"} pav--icon"><svg class="icon" aria-hidden="true"><use href="#${ICONS[n.category] || "i-inbox"}"/></svg></span>`;
+    const who = n.actor ? avatarHTML(n.actor, compact ? "sm" : "md") : pictureHTML(n, compact ? "sm" : "md");
     const actions = pending
       ? `<span class="nt__acts">
           <button class="nt__yes" type="button" data-nt="yes" data-kind="${esc(a.kind)}" data-id="${a.id}" aria-label="Accept"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button>
@@ -245,20 +319,48 @@
   /* ---------- Presence heartbeat and polling ---------- */
   let beat = null;
   let poll = null;
+  let nudgeTimer = null;
+  // New notifications show up without a refresh: a tiny request (two numbers) every 15 seconds while
+  // Bluff is on screen, every minute in a background tab; the full Inbox loads only when something changed.
+  const PEEK_VISIBLE_MS = 15000;
+  const PEEK_HIDDEN_MS = 60000;
+  let peeking = false;
+  function schedulePeek(ms) {
+    clearTimeout(poll);
+    poll = setTimeout(peek, ms);
+  }
+  async function peek() {
+    clearTimeout(poll);
+    if (!auth() || !auth().verified) return;
+    if (peeking) { schedulePeek(2000); return; }
+    peeking = true;
+    try {
+      const p = await auth().api("/api/inbox/peek");
+      const known = inbox.peeked;
+      if (!inbox.loaded || !known || p.latest_id !== known.latest || p.unread !== inbox.unread) {
+        const unreadChanged = !known || p.unread !== inbox.unread;
+        await inbox.load(true);
+        changed("poll");
+        if (unreadChanged && auth().refresh) auth().refresh();   // the avatar's unread dot and the Inbox tab count
+      }
+    } catch (e) { /* offline or signed out: try again later */ }
+    peeking = false;
+    if (auth() && auth().verified) schedulePeek(document.hidden ? PEEK_HIDDEN_MS : PEEK_VISIBLE_MS);
+  }
   async function heartbeat() {
     if (document.hidden || !auth() || !auth().verified) return;
     try { await auth().api("/api/presence", { method: "POST" }); } catch (e) { /* offline */ }
   }
   function start() {
-    clearInterval(beat); clearInterval(poll);
+    clearInterval(beat); clearTimeout(poll);
     if (!auth() || !auth().verified) { inbox.load(); return; }
     heartbeat();
     inbox.load(true);
     beat = setInterval(heartbeat, 60000);
-    // The Inbox count: every 45 seconds while the page is visible.
-    poll = setInterval(() => { if (!document.hidden) inbox.load(true).then(() => changed("poll")); }, 45000);
+    schedulePeek(PEEK_VISIBLE_MS);
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { heartbeat(); inbox.load(true); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { heartbeat(); peek(); } });
+  window.addEventListener("bluff:nudge", () => { clearTimeout(nudgeTimer); nudgeTimer = setTimeout(peek, 800); });
 
   let lastUser = null;
   window.addEventListener("bluff:auth", (e) => {
@@ -270,7 +372,7 @@
     if (location.hash.slice(1) === "notifications") { renderPage(); inbox.load(true); }
   });
 
-  window.BluffSocial = { avatarHTML, nameHTML, esc, ago, inbox, act, changed, toast, itemHTML, initials };
+  window.BluffSocial = { avatarHTML, nameHTML, esc, ago, inbox, act, changed, toast, itemHTML, initials, sound, peek };
   renderBell();
   if (location.hash.slice(1) === "notifications") renderPage();
 })();

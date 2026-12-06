@@ -98,7 +98,7 @@ def save_prefs(db, user_id, changes):
     return current
 
 
-def _send_email_later(to, title, body, link):
+def _send_email_later(to, title, body, link, category="", key=None):
     url = email_service._link(email_service.frontend_url(), link.lstrip("#")) if link else email_service.frontend_url()
     message = email_service.EmailMessage(
         to=to, subject=f"Bluff: {title}",
@@ -106,30 +106,49 @@ def _send_email_later(to, title, body, link):
         html=email_service._wrap(title, [html.escape(body), "You get these emails because you turned them on in Bluff's notification settings."],
                                  "Open Bluff", url),
     )
-    threading.Thread(target=email_service.send_email, args=(message,), daemon=True).start()
+    def run():
+        ok = email_service.send_email(message)   # logs the provider's error itself
+        print(f"Bluff: {category or 'notification'} email {'sent' if ok else 'FAILED'}"
+              f"{f' ({key})' if key else ''}")
+    threading.Thread(target=run, daemon=True).start()
 
 
 def notify(db, user_id, category, title, body="", *, link=None, actor_id=None, action_kind=None, action_id=None,
-           dedupe_key=None, kind=None):
+           dedupe_key=None, kind=None, image=None):
     """
     Add one notification for one person (the caller commits). Returns the
-    Notification, or None if they turned this category off or it already exists.
+    Notification, or None if they turned the Inbox copy off or it already exists.
+
+    image: what the notification shows instead of the generic icon:
+    "team:LAL", "player:<espn athlete id>" or an https image URL (an article picture).
+
+    The dedupe key is always stored, even when the Inbox copy is off (a hidden,
+    already-dismissed row), so an email-only alert goes out once, never on every pass.
     """
 
     prefs = load_prefs(db, user_id).get(category) or {"inbox": True, "email": False}
     if dedupe_key and db.scalar(select(Notification.id).where(Notification.dedupe_key == dedupe_key)):
         return None
-    row = None
-    if prefs["inbox"]:
-        row = Notification(user_id=user_id, kind=kind or category, category=category, title=title[:120], body=body or "",
-                           link=link, actor_id=actor_id, action_kind=action_kind, action_id=action_id,
-                           action_status="pending" if action_kind else None, dedupe_key=dedupe_key)
-        db.add(row)
+    wants_email = False
     if prefs["email"]:
         user = db.get(User, user_id)
-        if user is not None and user.email_verified_at is not None:
-            _send_email_later(user.email, title, body, link)
-    return row
+        wants_email = user is not None and user.email_verified_at is not None
+    if not prefs["inbox"] and not wants_email:
+        return None
+    now = utcnow()
+    row = Notification(user_id=user_id, kind=kind or category, category=category, title=title[:120], body=body or "",
+                       link=link, actor_id=actor_id, action_kind=action_kind, action_id=action_id,
+                       action_status="pending" if action_kind else None, dedupe_key=dedupe_key,
+                       image=(image or None) and str(image)[:300])
+    if not prefs["inbox"]:
+        row.read_at = now
+        row.dismissed_at = now          # email-only: kept just to remember it was sent
+    db.add(row)
+    if wants_email:
+        if dedupe_key:
+            db.flush()                  # a duplicate key fails here, before any email is sent
+        _send_email_later(user.email, title, body, link, category, dedupe_key)
+    return row if prefs["inbox"] else None
 
 
 def resolve_action(db, action_kind, action_id, status):

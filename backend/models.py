@@ -110,6 +110,8 @@ class Notification(Base):
     action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     action_status: Mapped[str | None] = mapped_column(String(12), nullable=True) # pending · accepted · declined · expired · canceled
     dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # What to show instead of the generic icon: "team:LAL", "player:<espn id>" or an https image URL.
+    image: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
 class CreditTransaction(Base):
@@ -208,6 +210,33 @@ class Draft(Base):
     __table_args__ = (
         CheckConstraint("rounds >= 1 AND rounds <= 5", name="ck_drafts_rounds"),
     )
+
+
+class DraftPreselect(Base):
+    """
+    A pick chosen ahead of your turn (private to you). When your turn comes the server
+    submits it through the normal pick rules if it's still available at the same line and
+    at least the same odds; otherwise it's cleared and you pick as usual.
+    """
+
+    __tablename__ = "draft_preselects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    draft_id: Mapped[int] = mapped_column(Integer, ForeignKey("drafts.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    player_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    market: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    side: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    team_abbr: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    outcome_key: Mapped[str] = mapped_column(String(120))
+    label: Mapped[str] = mapped_column(String(160))
+    line: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    odds: Mapped[int] = mapped_column(Integer)
+    wager: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("draft_id", "user_id", name="uq_draft_preselect_user"),)
 
 
 class DraftPick(Base):

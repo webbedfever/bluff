@@ -31,7 +31,9 @@ from security import (
     hash_password,
     hash_token,
     new_token,
+    password_missing,
     password_needs_rehash,
+    password_problem,
     verify_password,
 )
 
@@ -55,9 +57,25 @@ class RegisterBody(StrictModel):
     # Length and characters are checked by clean_username, which explains
     # exactly what's wrong ("Spaces aren't allowed", ...).
     username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=1, max_length=128)   # rules: check_new_password
     # The page the person signed up on, so the email link opens the same site.
     app_url: str | None = Field(default=None, max_length=300)
+
+
+class PasswordBody(StrictModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+def check_new_password(password, email):
+    problem = password_problem(password)
+    if problem:
+        raise HTTPException(status_code=422, detail={
+            "message": problem, "code": "weak_password",
+            "missing": [key for key, _text in password_missing(password)],
+        })
+    if password.strip().lower() == (email or "").lower():
+        raise HTTPException(status_code=422, detail="Choose a password that isn't your email.")
 
 
 class ResendBody(StrictModel):
@@ -143,8 +161,11 @@ def _profile_bits(db, user):
     from models import UserProfile
     row = db.get(UserProfile, user.id)
     version = row.avatar_version if row else None
+    import headshots
     return {"display_name": row.display_name if row else None,
-            "avatar": f"/api/avatars/{user.id}/{version}" if version else None}
+            "avatar": f"/api/avatars/{user.id}/{version}" if version else None,
+            # Picture uploads need image checking configured on the server (IMAGE_MODERATION).
+            "pictures_enabled": headshots.moderation_mode() is not None}
 
 
 def user_payload(db, user):
@@ -253,8 +274,7 @@ def register(body: RegisterBody, request: Request, background: BackgroundTasks, 
     email = normalize_email(body.email)
     username = clean_username(body.username)
 
-    if body.password.strip().lower() == email:
-        raise HTTPException(status_code=422, detail="Choose a password that isn't your email.")
+    check_new_password(body.password, email)
 
     if db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
@@ -332,6 +352,23 @@ def logout(authorization: str | None = Header(default=None), db: Session = Depen
         db.execute(delete(AuthSession).where(AuthSession.token_hash == hash_token(authorization[7:].strip())))
         db.commit()
     return Response(status_code=204)
+
+
+@router.post("/auth/password")
+def change_password(body: PasswordBody, request: Request, authorization: str | None = Header(default=None),
+                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Change your password. Needs the current one; signs out every other browser."""
+    enforce(request, "password-change", limit=6, window_seconds=900, extra=user.id)
+    if not verify_password(user.password_hash, body.current_password):
+        raise HTTPException(status_code=403, detail={"message": "Your current password is incorrect.", "code": "wrong_password"})
+    check_new_password(body.new_password, user.email)
+    if verify_password(user.password_hash, body.new_password):
+        raise HTTPException(status_code=422, detail="Your new password must be different from the current one.")
+    user.password_hash = hash_password(body.new_password)
+    keep = hash_token(authorization[7:].strip()) if authorization else ""
+    db.execute(delete(AuthSession).where(AuthSession.user_id == user.id, AuthSession.token_hash != keep))
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/auth/me")

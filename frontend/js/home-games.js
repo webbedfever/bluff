@@ -167,6 +167,7 @@
     if (game.status_state === "final") return "Final";
     if (game.status_state === "scheduled") {
       const t = new Date(game.scheduled_start);
+      if (window.BluffTime && window.BluffTime.startingSoon(game.scheduled_start, game.status_state, game.postponed)) return window.BluffTime.LABEL;
       return isNaN(t) ? "Upcoming" : `Tipoff ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
     }
     const p = Number(game.period);

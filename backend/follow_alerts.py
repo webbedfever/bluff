@@ -47,12 +47,17 @@ def _followers(db):
 _this_run = set()
 
 
-def _send(db, user_id, category, title, body, link, key):
+def _send(db, user_id, category, title, body, link, key, image=None):
     if key in _this_run or db.scalar(select(Notification.id).where(Notification.dedupe_key == key)):
         return False
     _this_run.add(key)
-    notify_module.notify(db, user_id, category, title, body, link=link, dedupe_key=key, kind=f"alert_{category}")
+    notify_module.notify(db, user_id, category, title, body, link=link, dedupe_key=key, kind=f"alert_{category}", image=image)
     return True
+
+
+def _https(url):
+    url = str(url or "")
+    return url if url.startswith("https://") and len(url) <= 300 else None
 
 
 def _start(game):
@@ -93,12 +98,12 @@ def game_alerts(db, games, follows, now):
                 for user_id, alerts in follows.get(("team", abbr), []):
                     if "game_start" in alerts:
                         sent += _send(db, user_id, "game_start", f"{matchup} has tipped off", f"Follow along live on Bluff.",
-                                      f"#scores/{gid}", f"alert:start:{gid}:{user_id}")
+                                      f"#scores/{gid}", f"alert:start:{gid}:{user_id}", f"team:{abbr}")
             for athlete, (abbr, name) in roster.items():
                 for user_id, alerts in follows.get(("player", athlete), []):
                     if "game_start" in alerts:
                         sent += _send(db, user_id, "game_start", f"{name} and {abbr} are underway", matchup,
-                                      f"#players/{athlete}", f"alert:start:{gid}:{user_id}:{athlete}")
+                                      f"#players/{athlete}", f"alert:start:{gid}:{user_id}:{athlete}", f"player:{athlete}")
 
         # Quarter ends, overtime and finals: the same moments as the game bell.
         for key, home_score, away_score, deliver in game_updates.events_for(game, now):
@@ -112,7 +117,7 @@ def game_alerts(db, games, follows, now):
             for abbr in (home, away):
                 for user_id, alerts in follows.get(("team", abbr), []):
                     if category in alerts:
-                        sent += _send(db, user_id, category, subject, sentence, f"#scores/{gid}", f"alert:{key}:{gid}:{user_id}")
+                        sent += _send(db, user_id, category, subject, sentence, f"#scores/{gid}", f"alert:{key}:{gid}:{user_id}", f"team:{abbr}")
 
         # Final statlines for followed players, from the final box score.
         if state == "final":
@@ -127,7 +132,7 @@ def game_alerts(db, games, follows, now):
                         if "final_statlines" in alerts:
                             text = ", ".join(f"{line.get(k)} {k}" for k in ("PTS", "REB", "AST") if line.get(k) not in (None, ""))
                             sent += _send(db, user_id, "final_statlines", f"Final: {name} — {text}", f"{matchup} · {line.get('MIN', '')} min",
-                                          f"#players/{athlete}/last-game/{gid}", f"alert:final_line:{gid}:{athlete}:{user_id}")
+                                          f"#players/{athlete}/last-game/{gid}", f"alert:final_line:{gid}:{athlete}:{user_id}", f"player:{athlete}")
     return sent
 
 
@@ -138,7 +143,7 @@ def standout_alerts(db, follows, now):
         for user_id, alerts in follows.get(("player", str(row.athlete_id)), []):
             if "impressive_statlines" in alerts:
                 sent += _send(db, user_id, "impressive_statlines", f"{row.name}: {row.statline}", row.headline,
-                              f"#players/{row.athlete_id}/last-game/{row.espn_game_id}", f"alert:standout:{row.id}:{user_id}")
+                              f"#players/{row.athlete_id}/last-game/{row.espn_game_id}", f"alert:standout:{row.id}:{user_id}", f"player:{row.athlete_id}")
     return sent
 
 
@@ -161,7 +166,7 @@ def injury_alerts(db, follows, now):
         for user_id, alerts in follows.get(("player", athlete), []):
             if "injuries" in alerts:
                 sent += _send(db, user_id, "injuries", f"{name}: {status}", f"Was {before}. ({abbr})",
-                              f"#players/{athlete}", f"alert:injury:{athlete}:{status}:{day}:{user_id}")
+                              f"#players/{athlete}", f"alert:injury:{athlete}:{status}:{day}:{user_id}", f"player:{athlete}")
     return sent
 
 
@@ -180,7 +185,8 @@ def news_alerts(db, follows, now):
                 if category in alerts and user_id not in told:
                     told.add(user_id)
                     sent += _send(db, user_id, category, article.get("headline") or "News", article.get("description") or "",
-                                  link, f"alert:news:{article.get('id')}:{user_id}")
+                                  link, f"alert:news:{article.get('id')}:{user_id}",
+                                  _https(article.get("image")) or (f"{kind}:{target}"))
     return sent
 
 

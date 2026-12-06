@@ -50,6 +50,7 @@
   function gameTime(g) {
     const d = new Date(g.date);
     if (isNaN(d)) return "";
+    if (window.BluffTime && window.BluffTime.startingSoon(d.getTime(), g.state, g.postponed)) return window.BluffTime.LABEL;
     const today = new Date();
     const sameDay = d.toDateString() === today.toDateString();
     const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

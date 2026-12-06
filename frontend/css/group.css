@@ -785,3 +785,18 @@ button.g-mini--skip:hover:not(:disabled) { border-color: var(--text); }
 .g-pick__sub { display: flex; justify-content: space-between; gap: 8px; color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .g-pick__sub b { color: var(--text); }
 .g-cell--pick.is-won .g-pick__sub b { color: var(--pr-green, #45d483); }
+
+/* Preselection (choose ahead of your turn) */
+.g-slip--pre { border-style: dashed; }
+.g-slip--pre.is-gone { border-color: rgba(255, 107, 94, 0.55); }
+.g-pre__tag { display: block; margin-bottom: 4px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.g-pre__ok, .g-pre__bad { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 12px; font-weight: 700; }
+.g-pre__ok { color: #45d483; }
+.g-pre__ok .icon { width: 13px; height: 13px; }
+.g-pre__bad { color: #ff8a80; }
+.g-side.is-pre, .g-ml.is-pre { box-shadow: inset 0 0 0 1.5px var(--accent); border-style: dashed; border-color: var(--accent); }
+
+/* Skip Turn: asks once more in place */
+.g-skipq { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.g-mini--danger { border-color: rgba(255, 107, 94, 0.6) !important; color: #ff8a80 !important; }
+.g-turn__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }

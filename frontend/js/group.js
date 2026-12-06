@@ -336,6 +336,7 @@
     tomorrow.setDate(today.getDate() + 1);
     const time = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     if (isLiveGame(game)) return `LIVE · ${game.clock || "In progress"}`;
+    if (!isOverGame(game) && window.BluffTime && window.BluffTime.startingSoon(start.getTime(), game.status, game.postponed)) return window.BluffTime.LABEL;
     if (sameDay(start, today)) return `Today · ${time}`;
     if (sameDay(start, tomorrow)) return `Tomorrow · ${time}`;
     const date = start.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
@@ -566,6 +567,20 @@
     return myTurn() && !state.busy;
   }
 
+  // Choosing ahead of your turn: you're in this draft, it isn't your turn yet, and you have a pick left.
+  function canPreselect() {
+    const d = draft();
+    return draftActive() && !d.your_turn && Boolean(youId()) && nextPickFor(youId()) !== null && !state.busy;
+  }
+
+  function canChoose() {
+    return canPick() || canPreselect();
+  }
+
+  function preselectKey(p) {
+    return p ? (p.kind === "moneyline" ? mlKey(p.team_abbr) : propKey(String(p.player_id), p.market, p.side)) : "";
+  }
+
   function claimFor(key) {
     const d = draft();
     return d ? d.claimed.find((c) => c.outcome_key === key) || null : null;
@@ -692,7 +707,18 @@
     }
 
     // A selection made for a turn that has passed is cleared.
-    if (!myTurn() || (state.selection && claimFor(state.selection.key))) state.selection = null;
+    if ((!myTurn() && !canPreselect()) || (state.selection && claimFor(state.selection.key))) state.selection = null;
+
+    // Preselection results, told to the person who made it.
+    const pOld = prev && prev.your_preselect;
+    if (d && prev && d.id === prev.id && pOld && !d.your_preselect) {
+      const auto = d.picks.find((p) => p.user_id === next.you.id && !prev.picks.some((q) => q.n === p.n) && p.kind !== "skip");
+      if (auto) toast(`Your preselected pick went in: ${pickLabel(auto)} for ${fmtCredits(auto.wager)} credits.`);
+      else if (d.your_turn) toast(`Your preselected pick (${pOld.label}) wasn't available. It's your pick.`);
+    } else if (pOld && d && d.your_preselect && pOld.available && !d.your_preselect.available) {
+      toast(`Your preselected pick is no longer available: ${d.your_preselect.reason}.`);
+    }
+    if (!d || d.status !== "active" || !d.your_turn) state.confirmSkip = false;
 
     const turnKey = d && d.status === "active" ? `${d.id}:${d.current_pick}` : "";
     if (turnKey !== state.lastTurnKey) {
@@ -774,7 +800,11 @@
       socket.onmessage = (event) => {
         let message = null;
         try { message = JSON.parse(event.data); } catch (e) { return; }
-        if (message && message.type === "changed") scheduleReload();
+        if (message && message.type === "changed") {
+          scheduleReload();
+          // Group changes often come with a notification (draft scheduled, started): check the Inbox now.
+          window.dispatchEvent(new CustomEvent("bluff:nudge"));
+        }
       };
       socket.onclose = (event) => {
         clearInterval(this.ping);
@@ -842,6 +872,12 @@
           try { localStorage.setItem("bluff_tick_sound", this.soundOn ? "on" : "off"); } catch (err) { /* ignore */ }
           if (this.soundOn) this.unlock();
           this.update(true);
+        } else if (btn.dataset.turn === "skip" && state) {
+          state.confirmSkip = true; render(); this.update(true);
+        } else if (btn.dataset.turn === "skip-no" && state) {
+          state.confirmSkip = false; render(); this.update(true);
+        } else if (btn.dataset.turn === "skip-yes" && state) {
+          skipMyTurn();
         } else if (btn.dataset.turn === "open" && state) {
           if (state.view !== "game" || state.gameId !== draft().game.espn_game_id) {
             location.hash = groupHash(`game/${encodeURIComponent(draft().game.espn_game_id)}`);
@@ -905,7 +941,7 @@
       const mine = d.your_turn;
       const total = d.pick_seconds || 60;
       const urgent = mine && sec > 0 && sec <= CONFIG.urgentSeconds;
-      const mode = `${mine ? "you" : "other"}|${sec > 0 ? "live" : "up"}|${urgent}|${d.current_pick}|${this.soundOn}`;
+      const mode = `${mine ? "you" : "other"}|${sec > 0 ? "live" : "up"}|${urgent}|${d.current_pick}|${this.soundOn}|${state.confirmSkip}|${state.busy}`;
 
       // Ticks: one per second boundary of the server deadline, final 15 seconds only.
       if (mine && sec > 0 && sec <= CONFIG.urgentSeconds) {
@@ -948,7 +984,7 @@
           <div class="g-turn__body">
             <span class="g-turn__eyebrow"><i></i>${sec > 0 ? "You're Up" : "Time's up"} · ${esc(shortEyebrow)}</span>
             <h2 class="g-turn__title">${sec > 0 ? "You're on the Clock..." : "Turn skipped"}</h2>
-            ${sec > 0 ? goto : `<span class="g-turn__note">No pick, no penalty. The draft moves on.</span>`}
+            ${sec > 0 ? `<span class="g-turn__acts">${goto}${skipControlHTML("alert")}</span>` : `<span class="g-turn__note">No pick, no penalty. The draft moves on.</span>`}
           </div>
           ${sound}`;
       } else {
@@ -1010,7 +1046,7 @@
   }
 
   function selectSide(gameId, key, side) {
-    if (!canPick() || !isDraftGame(gameId)) return;
+    if (!canChoose() || !isDraftGame(gameId)) return;
     const player = findPlayer(gameId, key);
     if (!player) return;
     const market = selectedMarket(player, gameId);
@@ -1030,7 +1066,7 @@
   }
 
   function selectMoneyline(gameId, abbr) {
-    if (!canPick() || !isDraftGame(gameId)) return;
+    if (!canChoose() || !isDraftGame(gameId)) return;
     const option = gameMoneyline(gameId).find((m) => m.team_abbr === abbr);
     if (!option || claimFor(mlKey(abbr))) return;
     const sel = state.selection;
@@ -1065,9 +1101,17 @@
     return "";
   }
 
+  async function skipMyTurn() {
+    if (!myTurn()) return;
+    state.confirmSkip = false;
+    state.selection = null;
+    await act("/drafts/current/skip", {}, "You skipped your turn.");
+    turnAlert.update(true);
+  }
+
   async function confirmSelection() {
     const sel = state.selection;
-    if (!sel || !canPick()) return;
+    if (!sel || !canChoose()) return;
     const wager = currentWager();
     const problem = wagerProblem(wager);
     if (problem) { toast(problem); return; }
@@ -1077,7 +1121,10 @@
       : { kind: "prop", player_id: String(sel.player_id), market: sel.market, side: sel.side, wager, expected_line: sel.line, expected_odds: sel.odds };
 
     const label = sel.kind === "moneyline" ? `${sel.team_abbr} to win` : `${sel.player_name} ${sideName(sel.side)} ${sel.line} ${marketInfo(sel.market).label}`;
-    const result = await act("/drafts/current/picks", body, `Pick in: ${label} for ${fmtCredits(wager)} credits`);
+    const ahead = !myTurn();
+    const result = ahead
+      ? await act("/drafts/current/preselect", body, `Preselected: ${label} for ${fmtCredits(wager)} credits. It goes in when your turn comes, if it's still available.`, "PUT")
+      : await act("/drafts/current/picks", body, `Pick in: ${label} for ${fmtCredits(wager)} credits`);
     if (result) {
       state.selection = null;
       if (auth()) auth().refresh();
@@ -1524,6 +1571,17 @@
   }
 
   /* ---------- Draft ---------- */
+  // Skip Turn asks once more in place (no browser pop-up), so a stray tap never skips.
+  function skipControlHTML(where = "clock") {
+    const off = state.busy || secondsLeft() <= 0 ? "disabled" : "";
+    if (state.confirmSkip) {
+      return `<span class="g-skipq" role="group" aria-label="Confirm skipping your turn"><span>Skip your turn? No bet, no credits.</span>
+        <button class="g-mini g-mini--danger" type="button" data-action="skip-yes" data-turn="skip-yes" data-key="skip-yes-${where}" ${off}>Yes, skip</button>
+        <button class="g-mini" type="button" data-action="skip-no" data-turn="skip-no" data-key="skip-no-${where}">Keep picking</button></span>`;
+    }
+    return `<button class="g-mini g-mini--skip" type="button" data-action="skip" data-turn="skip" data-key="skip${where === "clock" ? "" : `-${where}`}" ${off}>${icon("skip")}Skip Turn</button>`;
+  }
+
   function draftClockHTML() {
     const d = draft();
     if (!draftActive()) return statusHTML();
@@ -1531,9 +1589,7 @@
     const who = d.current_user_id;
     const next = upcomingPickers(3);
     const note = secondsLeft() <= 0 ? `<span class="g-expired">${icon("clock")}Time's up · turn skipped</span>` : "";
-    const ctl = d.your_turn
-      ? `<button class="g-mini g-mini--skip" type="button" data-action="skip" data-key="skip" ${state.busy || secondsLeft() <= 0 ? "disabled" : ""}>${icon("skip")}Skip Pick</button>`
-      : "";
+    const ctl = d.your_turn ? skipControlHTML() : "";
     return `
       <section class="g-clock ${clockStateClass()}" data-clock-root aria-live="polite">
         <div class="g-clock__meta"><span class="g-eyebrow">Snake draft · ${esc(d.game.away_abbr)} @ ${esc(d.game.home_abbr)}</span><div class="g-rp">Round ${roundOf(n)} · Pick ${n} of ${d.total_picks}</div><p>${next.length ? `Up next: ${next.map(esc).join(" → ")}` : "Final pick of the draft"}</p></div>
@@ -1642,7 +1698,30 @@
     }
     const gameRef = `<a class="g-linkbtn" href="${groupHash(`game/${encodeURIComponent(d.game.espn_game_id)}`)}">${esc(d.game.away_abbr)} @ ${esc(d.game.home_abbr)}</a>`;
     if (!d.your_turn) {
-      return `<div class="g-slip g-slip--hint">${esc(nameOf(d.current_user_id))} is picking. ${context === "game" && state.gameId !== d.game.espn_game_id ? `This draft is for ${gameRef}.` : "Taken picks lock for everyone as they happen."}</div>`;
+      const sel = state.selection;
+      const mineNext = youId() ? nextPickFor(youId()) : null;
+      if (sel && canPreselect()) {
+        const label = sel.kind === "moneyline"
+          ? `<b>${esc(sel.team_name)} · <em>TO WIN</em> · ${fmtOdds(sel.odds)}</b>`
+          : `<b>${esc(sel.player_name)} · <em>${sel.side.toUpperCase()} ${esc(sel.line)} ${marketInfo(sel.market).label}</em> · ${fmtOdds(sel.odds)}</b>`;
+        const pic = sel.kind === "moneyline" ? `<img class="g-slip__logo" src="${logo(sel.team_abbr)}" alt="">` : headshot(sel, true);
+        return `<div class="g-slip g-slip--bet g-slip--pre" role="region" aria-label="Preselect a pick">${pic}
+          <div class="g-slip__txt"><span class="g-pre__tag">Preselect · pick ${mineNext}</span>${label}<p>Goes in automatically when your turn comes, if nobody takes it first and the line holds.</p>${wagerHTML(sel)}</div>
+          <div class="g-slip__btns"><button class="btn btn--ghost" type="button" data-action="cancel" data-key="cancel">Cancel</button><button class="btn btn--accent" type="button" data-action="confirm" data-key="preselect" ${canPreselect() && !wagerProblem(currentWager()) ? "" : "disabled"}>${icon("check")}${state.busy ? "Saving..." : d.your_preselect ? "Replace preselection" : "Preselect pick"}</button></div></div>`;
+      }
+      const pre = d.your_preselect;
+      if (pre) {
+        const status = pre.available
+          ? `<span class="g-pre__ok">${icon("check")}Still available</span>`
+          : `<span class="g-pre__bad">Not available: ${esc(pre.reason || "taken")}. Choose another, or pick on your turn.</span>`;
+        return `<div class="g-slip g-slip--pre${pre.available ? "" : " is-gone"}" role="status" aria-label="Your preselected pick">
+          <div class="g-slip__txt"><span class="g-pre__tag">Preselected for pick ${mineNext ?? "—"}</span><b>${esc(pre.label)} · ${fmtOdds(pre.odds)}</b><p>${fmtCredits(pre.wager)} credits · ${esc(nameOf(d.current_user_id))} is picking now</p>${status}</div>
+          <div class="g-slip__btns"><button class="btn btn--ghost" type="button" data-action="clear-preselect" data-key="clear-preselect">Clear</button></div></div>`;
+      }
+      const tip = canPreselect() && (context !== "game" || state.gameId === d.game.espn_game_id)
+        ? " You can choose your next pick now: it goes in automatically when your turn comes."
+        : context === "game" && state.gameId !== d.game.espn_game_id ? ` This draft is for ${gameRef}.` : " Taken picks lock for everyone as they happen.";
+      return `<div class="g-slip g-slip--hint">${esc(nameOf(d.current_user_id))} is picking.${tip}</div>`;
     }
     if (secondsLeft() <= 0) return `<div class="g-slip g-slip--hint">Time's up. Your turn was skipped with no penalty.</div>`;
 
@@ -1746,7 +1825,7 @@
   function moneylineHTML(gm) {
     const options = gameMoneyline(gm.id);
     if (!options.length) return "";
-    const pickable = canPick() && isDraftGame(gm.id);
+    const pickable = canChoose() && isDraftGame(gm.id);
     const order = [gm.away, gm.home];
     const buttons = order.map((abbr) => {
       const o = options.find((m) => m.team_abbr === abbr);
@@ -1754,8 +1833,9 @@
       const claim = claimFor(mlKey(abbr));
       const sel = state.selection && state.selection.kind === "moneyline" && state.selection.team_abbr === abbr;
       const name = abbr === gm.home ? gm.homeName : gm.awayName;
-      return `<button class="g-ml${claim ? " is-claimed" : ""}" type="button" data-action="ml" data-team="${esc(abbr)}" data-key="ml-${esc(abbr)}" aria-pressed="${Boolean(sel)}" ${pickable && !claim ? "" : "disabled"} aria-label="${esc(name)} to win, odds ${fmtOdds(o.odds)}${claim ? `, taken by ${esc(claim.username)}` : ""}">
-        <img src="${logo(abbr)}" alt=""><span class="g-ml__team"><b>${esc(abbr)}</b><small>${esc(name)}</small></span>
+      const preHere = !claim && preselectKey(draft() && draft().your_preselect) === mlKey(abbr);
+      return `<button class="g-ml${claim ? " is-claimed" : ""}${preHere ? " is-pre" : ""}" type="button" data-action="ml" data-team="${esc(abbr)}" data-key="ml-${esc(abbr)}" aria-pressed="${Boolean(sel)}" ${pickable && !claim ? "" : "disabled"} aria-label="${esc(name)} to win, odds ${fmtOdds(o.odds)}${claim ? `, taken by ${esc(claim.username)}` : ""}">
+        <img src="${logo(abbr)}" alt=""><span class="g-ml__team"><b>${esc(abbr)}</b><small>${preHere ? "Your preselection" : esc(name)}</small></span>
         ${claim ? `<span class="g-ml__taken">${avatarFor(claim.user_id, claim.username, "g-av--sm")}${esc(claim.username)}</span>` : `<b class="g-ml__odds">${fmtOdds(o.odds)}</b>`}
       </button>`;
     }).join("");
@@ -1798,7 +1878,7 @@
     const anyLines = hasLines(player, gameId);
     const sel = state.selection;
     const selSide = sel && sel.kind === "prop" && String(sel.player_id) === key && sel.market === market ? sel.side : null;
-    const pickable = canPick() && isDraftGame(gameId);
+    const pickable = canChoose() && isDraftGame(gameId);
     const sub = [player.team_abbr, player.position, player.role ? cap(String(player.role)) : ""].filter(Boolean).map(esc).join(" · ");
     const linesDiffer = pair && pair.over && pair.under && pair.over.line !== pair.under.line;
 
@@ -1816,7 +1896,8 @@
       const disabled = !pickable || !o || !isNum(o.odds) || Boolean(claim);
       const aria = claim ? `${label} ${o.line} ${info.label}, taken by ${claim.username}` : o ? `${label} ${o.line} ${info.label}, odds ${fmtOdds(o.odds)}` : `${label}, no ${info.label.toLowerCase()} line`;
       const right = claim ? `<span class="g-side__taken">${avatarFor(claim.user_id, claim.username, "g-av--sm")}${esc(claim.username)}</span>` : `<b>${o ? fmtOdds(o.odds) : "—"}</b>`;
-      return `<button class="g-side g-side--${s}${claim ? " is-claimed" : ""}" type="button" data-action="side" data-player="${esc(key)}" data-side="${s}" data-key="side-${esc(key)}-${s}" aria-pressed="${selSide === s}" aria-label="${esc(aria)}" ${disabled ? "disabled" : ""}><span><i aria-hidden="true">${s === "over" ? "▲" : "▼"}</i>${label.toUpperCase()}${linesDiffer && o ? ` ${esc(o.line)}` : ""}</span>${right}</button>`;
+      const preHere = !claim && o && preselectKey(draft() && draft().your_preselect) === propKey(key, market, s);
+      return `<button class="g-side g-side--${s}${claim ? " is-claimed" : ""}${preHere ? " is-pre" : ""}" title="${preHere ? "Your preselected pick" : ""}" type="button" data-action="side" data-player="${esc(key)}" data-side="${s}" data-key="side-${esc(key)}-${s}" aria-pressed="${selSide === s}" aria-label="${esc(aria)}" ${disabled ? "disabled" : ""}><span><i aria-hidden="true">${s === "over" ? "▲" : "▼"}</i>${label.toUpperCase()}${linesDiffer && o ? ` ${esc(o.line)}` : ""}</span>${right}</button>`;
     };
 
     const note = !anyLines ? "No lines are available for this player right now." : !pair ? `No ${info.label.toLowerCase()} line right now.` : "";
@@ -2152,9 +2233,10 @@
         act("/schedule/participation", { participating: joining }, joining ? "You're back in this draft." : "You're sitting this draft out.");
       }
     }
-    else if (a === "skip") {
-      if (window.confirm("Skip this pick? No bet is placed and no credits change. The draft moves to the next member.")) act("/drafts/current/skip", {}, "You skipped this pick.");
-    }
+    else if (a === "skip") { state.confirmSkip = true; render(); turnAlert.update(true); }
+    else if (a === "skip-no") { state.confirmSkip = false; render(); turnAlert.update(true); }
+    else if (a === "skip-yes") skipMyTurn();
+    else if (a === "clear-preselect") act("/drafts/current/preselect", null, "Preselection cleared.", "DELETE");
     else if (a === "end-draft") {
       if (window.confirm("End the draft for everyone? Bets already placed stay active.")) act("/drafts/current/end", {}, "Draft ended.");
     }

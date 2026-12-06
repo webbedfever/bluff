@@ -359,8 +359,9 @@
 .pg.is-ahead .pg-fill { background: var(--accent); }
 .pg.is-won .pg-fill { background: var(--pr-green, #45d483); }
 .pg.is-lost .pg-fill { background: var(--pr-red, #ff6b5e); }
-.pg-tick { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); }
-.pg-now { position: absolute; top: 50%; min-width: 22px; padding: 1px 5px; border-radius: 999px; background: var(--text); color: #000; font-size: 10.5px; font-weight: 800; line-height: 14px; text-align: center; transform: translate(-50%, -50%); font-variant-numeric: tabular-nums; }
+/* (no separate line marker: the dot is the only indicator) */
+/* left and translate move together (left:p% and translateX(-p%)), so the dot sits flush at 0% and at 100%. */
+.pg-now { position: absolute; top: 50%; min-width: 22px; padding: 1px 5px; border-radius: 999px; background: var(--text); color: #000; font-size: 10.5px; font-weight: 800; line-height: 14px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--bg, #000); }
 .pg.is-won .pg-now { background: var(--pr-green, #45d483); }
 .pg.is-lost .pg-now { background: var(--pr-red, #ff6b5e); }
 .pg-lbl { color: var(--text-2); font-size: 11.5px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -467,3 +468,13 @@ a.sh-row:hover { background: var(--surface); }
 .sk-waiting { white-space: nowrap; }
 .sk-leg__who { width: 72px; }
 .pg--ml .pg-ml { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Under: the end of the bar is where the Under is lost, so the last stretch is tinted red. */
+.pg--under .pg-bar { background: linear-gradient(90deg, var(--surface-2) 70%, rgba(255, 107, 94, 0.32)); }
+.pg--under.is-ahead .pg-fill { background: var(--accent); }
+.pg.is-waiting .pg-bar { opacity: 0.5; }
+.pg-bar { overflow: visible; }
+.pg-pf { display: inline-block; margin-left: 8px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--text-2); font-size: 10.5px; font-weight: 800; line-height: 15px; font-variant-numeric: tabular-nums; }
+.pg-why .pg-pf:first-child { margin-left: 0; }
+.pg-pf.is-trouble { border-color: rgba(255, 178, 26, 0.6); color: #ffb21a; }
+.pg-pf.is-out { border-color: rgba(255, 107, 94, 0.6); color: #ff6b5e; }

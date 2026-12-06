@@ -36,6 +36,36 @@
   const MARKET_LABELS = { player_points: "Points", player_rebounds: "Rebounds", player_assists: "Assists", player_steals: "Steals", player_blocks: "Blocks" };
   const BET_STATUS = { pending: "Pending", won: "Won", lost: "Lost", push: "Push · refunded", void: "No action · refunded" };
   let usernameEdit = { open: false, confirm: null, error: "" };
+  let pwEdit = { open: false, error: "", busy: false };
+
+  // Same rules the server enforces (security.PASSWORD_RULES); the server has the final say.
+  const PW_RULES = [
+    ["length", "8+ characters", "at least 8 characters", (p) => p.length >= 8],
+    ["upper", "Uppercase letter", "an uppercase letter", (p) => /\p{Lu}/u.test(p)],
+    ["lower", "Lowercase letter", "a lowercase letter", (p) => /\p{Ll}/u.test(p)],
+    ["number", "Number", "a number", (p) => /\p{Nd}/u.test(p)],
+    ["symbol", "Symbol (! ? # $ @ …)", "a symbol (like ! ? # $ or @)", (p) => /[^\p{L}\p{N}\s]/u.test(p)]
+  ];
+  function passwordProblem(p) {
+    const missing = PW_RULES.filter((r) => !r[3](p || "")).map((r) => r[2]);
+    if (!missing.length) return "";
+    return `Your password needs ${missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`}.`;
+  }
+  function pwRulesHTML(value = "", id = "") {
+    return `<ul class="pw-rules"${id ? ` id="${id}"` : ""} aria-label="Password requirements">${PW_RULES.map(([key, label, , ok]) =>
+      `<li data-rule="${key}" class="${value && ok(value) ? "is-ok" : ""}"><i aria-hidden="true"></i>${label}<span class="visually-hidden">${value && ok(value) ? " (done)" : " (missing)"}</span></li>`).join("")}</ul>`;
+  }
+  function updatePwRules(list, value) {
+    if (!list) return;
+    PW_RULES.forEach(([key, , , ok]) => {
+      const li = list.querySelector(`[data-rule="${key}"]`);
+      if (!li) return;
+      const done = Boolean(value) && ok(value);
+      li.classList.toggle("is-ok", done);
+      const sr = li.querySelector(".visually-hidden");
+      if (sr) sr.textContent = done ? " (done)" : " (missing)";
+    });
+  }
   let admin = { user: null, error: "", busy: false };
   const promo = { value: "", message: "", ok: false, busy: false };
   const profile = { editing: false, busy: false, error: "" };
@@ -96,7 +126,7 @@
       const first = detail[0];
       const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : "";
       if (field === "email") return "Enter a valid email address.";
-      if (field === "password") return "Passwords are 8–128 characters.";
+      if (field === "password" || field === "new_password") return "Passwords can be up to 128 characters.";
       if (field === "username") return "Usernames are 3–20 characters: letters, numbers and underscores.";
       return first.msg || "Please check the form.";
     }
@@ -140,6 +170,37 @@
       throw error;
     }
 
+    return data;
+  }
+
+  // Picture uploads (profile picture, custom headshots). Gives a real reason on failure instead of the
+  // browser's "Failed to fetch", and retries once if the connection dropped (e.g. the server was waking up).
+  async function upload(path, file, { method = "PUT", headers = {} } = {}) {
+    if (!file) throw new Error("Choose a picture to upload.");
+    if (file.size > 5 * 1024 * 1024) throw new Error("That picture is over 5 MB.");
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Use a JPG, PNG or WebP picture. (iPhone HEIC photos: choose \"Most Compatible\" or take a screenshot.)");
+    const send = () => fetch(`${API_BASE}${path}`, {
+      method, body: file, cache: "no-store",
+      headers: { ...headers, Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" }
+    });
+    let response;
+    try { response = await send(); }
+    catch (e) {
+      await new Promise((r) => setTimeout(r, 2500));
+      try { response = await send(); }
+      catch (e2) { throw new Error("Couldn't reach Bluff to upload the picture. Check your connection and try again in a minute."); }
+    }
+    let data = null;
+    try { data = await response.json(); } catch (e) { data = null; }
+    if (response.status === 401) { storeToken(null); setMe(null); }
+    if (!response.ok) {
+      const error = new Error(response.status === 413 ? "That picture is over 5 MB."
+        : response.status === 429 ? "Too many uploads. Try again later."
+        : response.status >= 500 && !(data && data.detail) ? "Bluff's server had a problem saving the picture. Please try again."
+        : errorMessage(data, response.status));
+      error.status = response.status;
+      throw error;
+    }
     return data;
   }
 
@@ -268,6 +329,13 @@
     if (nameProblem) {
       formError(form, nameProblem);
       form.querySelector("[name=username]").focus();
+      return;
+    }
+
+    const pwProblem = passwordProblem(password);
+    if (pwProblem) {
+      formError(form, pwProblem);
+      form.querySelector("[name=password]").focus();
       return;
     }
 
@@ -597,14 +665,9 @@
   /* ---------- Profile picture and display name ---------- */
   async function uploadAvatar(file) {
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast("That picture is over 5 MB."); return; }
-    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { toast("Use a JPG, PNG or WebP picture."); return; }
     profile.busy = true; renderAccount();
     try {
-      const r = await fetch(`${API_BASE}/api/profile/avatar`, { method: "PUT", body: file, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" } });
-      let data = {};
-      try { data = await r.json(); } catch (e) { /* ignore */ }
-      if (!r.ok) throw new Error(data.detail || (r.status === 429 ? "Too many uploads. Try again later." : "That picture couldn't be uploaded."));
+      await upload("/api/profile/avatar", file);
       toast("Profile picture updated.");
       await refresh();
     } catch (e) { toast(e.message); }
@@ -635,11 +698,11 @@
     return `<div class="acct-field"><span class="acct-label">Profile picture</span>
       <div class="acct-row acct-avatar-row">
         <span class="acct-avatar${me.avatar ? " has-photo" : ""}">${pic}</span>
-        <label class="btn btn--ghost acct-upload${profile.busy ? " is-busy" : ""}">
-          <input type="file" accept="image/jpeg,image/png,image/webp" data-auth-file="avatar" ${profile.busy ? "disabled" : ""}>${me.avatar ? "Change" : "Upload"}</label>
+        ${me.pictures_enabled === false ? "" : `<label class="btn btn--ghost acct-upload${profile.busy ? " is-busy" : ""}">
+          <input type="file" accept="image/jpeg,image/png,image/webp" data-auth-file="avatar" ${profile.busy ? "disabled" : ""}>${me.avatar ? "Change" : "Upload"}</label>`}
         ${me.avatar ? `<button class="btn btn--ghost" type="button" data-auth-action="revert-avatar" ${profile.busy ? "disabled" : ""} title="Back to the default picture">↩ Revert</button>` : ""}
       </div>
-      <p class="acct-hint">JPG, PNG or WebP, up to 5 MB. Pictures are checked before they're saved and must be safe for work.</p></div>`;
+      <p class="acct-hint">${me.pictures_enabled === false ? "Picture uploads are turned off on Bluff right now. Your display name and username can still be changed." : "JPG, PNG or WebP, up to 5 MB. Pictures are checked before they're saved and must be safe for work."}</p></div>`;
   }
 
   function displayNameHTML() {
@@ -662,6 +725,53 @@
     const unread = me && me.unread_notifications;
     const tab = (route, label, extra = "") => `<a class="acct-tab${active === route ? " is-active" : ""}" href="#${route}" ${active === route ? 'aria-current="page"' : ""}>${label}${extra}</a>`;
     return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("friends", "Friends")}${tab("following", "Following")}${tab("settings", "Settings")}</nav>`;
+  }
+
+  function passwordBlockHTML() {
+    if (!pwEdit.open) {
+      return `<div class="acct-row"><span class="acct-dots" aria-label="Hidden">••••••••</span><button class="btn btn--ghost" type="button" data-auth-action="edit-password">Change password</button></div>`;
+    }
+    const pw = (name, label, auto) => `<label class="field"><span>${label}</span><span class="pw-field"><input class="acct-input" type="password" name="${name}" autocomplete="${auto}" maxlength="128" required ${name === "new_password" ? "data-pw-new" : ""}><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>`;
+    return `<form class="acct-pwform" data-auth-form="password" novalidate>
+        ${pw("current_password", "Current password", "current-password")}
+        ${pw("new_password", "New password", "new-password")}
+        ${pwRulesHTML("", "changePwRules")}
+        ${pw("confirm", "Confirm new password", "new-password")}
+        ${pwEdit.error ? `<p class="form-error" role="alert">${esc(pwEdit.error)}</p>` : ""}
+        <div class="btn-row"><button class="btn btn--accent" type="submit" ${pwEdit.busy ? "disabled" : ""}>${pwEdit.busy ? "Saving…" : "Save password"}</button>
+          <button class="btn btn--ghost" type="button" data-auth-action="cancel-password">Cancel</button></div>
+        <p class="acct-hint">Changing your password signs you out everywhere else.</p>
+      </form>`;
+  }
+
+  async function submitPassword(form) {
+    const data = new FormData(form);
+    const current = String(data.get("current_password") || "");
+    const next = String(data.get("new_password") || "");
+    // Errors are shown in place (no redraw), so what was typed stays in the boxes.
+    const button = form.querySelector("button[type=submit]");
+    const fail = (msg) => {
+      pwEdit.error = msg;
+      let el = form.querySelector(".form-error");
+      if (!el) { el = document.createElement("p"); el.className = "form-error"; el.setAttribute("role", "alert"); form.querySelector(".btn-row").before(el); }
+      el.textContent = msg;
+    };
+    if (!current) return fail("Enter your current password.");
+    const problem = passwordProblem(next);
+    if (problem) return fail(problem);
+    if (next !== String(data.get("confirm") || "")) return fail("The new passwords don't match.");
+    pwEdit.busy = true; pwEdit.error = "";
+    if (button) { button.disabled = true; button.textContent = "Saving…"; }
+    try {
+      await api("/api/auth/password", { method: "POST", body: { current_password: current, new_password: next } });
+      pwEdit = { open: false, error: "", busy: false };
+      renderAccount();
+      toast("Password changed. Other devices have been signed out.");
+    } catch (e) {
+      pwEdit.busy = false;
+      if (button) { button.disabled = false; button.textContent = "Save password"; }
+      fail(e.message);
+    }
   }
 
   function profilePanelHTML() {
@@ -696,6 +806,7 @@
         <div class="g-panel__head"><h2 class="g-panel__title">Profile</h2></div>
         ${me.verified ? avatarBlockHTML() + displayNameHTML() : ""}
         <div class="acct-field"><span class="acct-label">Username</span>${username}</div>
+        <div class="acct-field"><span class="acct-label">Password</span>${passwordBlockHTML()}</div>
         <div class="acct-field"><span class="acct-label">Email</span>
           <div class="acct-row"><span>${esc(me.email)}</span><span class="acct-badge ${me.verified ? "is-ok" : ""}">${me.verified ? "Verified" : "Not verified"}</span></div></div>
         <div class="acct-field"><span class="acct-label">User ID</span>
@@ -881,6 +992,7 @@
     else if (form.dataset.authForm === "admin-lookup") { e.preventDefault(); adminLookup(form); }
     else if (form.dataset.authForm === "promo") { e.preventDefault(); redeemPromo(form); }
     else if (form.dataset.authForm === "display-name") { e.preventDefault(); saveDisplayName(form); }
+    else if (form.dataset.authForm === "password") { e.preventDefault(); submitPassword(form); }
     else if (form.dataset.authForm === "admin-adjust") {
       e.preventDefault();
       const sign = e.submitter && e.submitter.dataset.sign === "-1" ? -1 : 1;
@@ -892,8 +1004,60 @@
     if (e.target.matches && e.target.matches("[data-auth-file=avatar]")) uploadAvatar(e.target.files && e.target.files[0]);
   });
 
+  // Promo codes: XXXX-0000. The dash goes in by itself after the first four characters, whether the
+  // code is typed or pasted; the caret stays where it was. The server normalizes and checks the code itself.
+  function formatPromo(raw) {
+    const clean = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+    return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+  }
+  function reformatPromo(input) {
+    const before = input.value;
+    const caret = input.selectionStart == null ? before.length : input.selectionStart;
+    const kept = before.slice(0, caret).toUpperCase().replace(/[^A-Z0-9]/g, "").length;   // characters left of the caret
+    const next = formatPromo(before);
+    if (next === before) return;
+    input.value = next;
+    let pos = 0, seen = 0;
+    while (pos < next.length && seen < kept) { if (next[pos] !== "-") seen++; pos++; }
+    if (next[pos] === "-" && kept === 4 && before.length >= next.length) pos++;    // typed the 5th: jump past the dash
+    try { input.setSelectionRange(pos, pos); } catch (err) { /* not focused */ }
+  }
+  const isPromoInput = (el) => el && el.matches && el.matches(".acct-promo [name=code]");
+  document.addEventListener("keydown", (e) => {
+    const el = e.target;
+    if (!isPromoInput(el) || el.selectionStart !== el.selectionEnd) return;
+    const at = el.selectionStart;
+    // Backspace right after the dash (or Delete right before it) removes the character on the other side.
+    if (e.key === "Backspace" && at > 0 && el.value[at - 1] === "-") {
+      e.preventDefault();
+      el.value = el.value.slice(0, at - 2) + el.value.slice(at);
+      el.setSelectionRange(at - 2, at - 2);
+      reformatPromo(el);
+    } else if (e.key === "Delete" && el.value[at] === "-") {
+      e.preventDefault();
+      el.value = el.value.slice(0, at + 1) + el.value.slice(at + 2);
+      el.setSelectionRange(at, at);
+      reformatPromo(el);
+    }
+  });
+  document.addEventListener("paste", (e) => {
+    const el = e.target;
+    if (!isPromoInput(el)) return;
+    const text = (e.clipboardData || window.clipboardData).getData("text");
+    e.preventDefault();
+    const start = el.selectionStart, end = el.selectionEnd;
+    el.value = el.value.slice(0, start) + text + el.value.slice(end);
+    const caret = start + text.length;
+    el.setSelectionRange(caret, caret);
+    reformatPromo(el);
+    promo.value = el.value;
+  });
+
   document.addEventListener("input", (e) => {
+    if (isPromoInput(e.target)) { reformatPromo(e.target); promo.value = e.target.value; }
     if (e.target.id === "registerUsername" || e.target.matches("[data-username-input]")) showUsernameHint(e.target);
+    if (e.target.id === "registerPassword") updatePwRules(document.getElementById("registerPwRules"), e.target.value);
+    if (e.target.matches && e.target.matches("[data-pw-new]")) updatePwRules(document.getElementById("changePwRules"), e.target.value);
   });
   document.addEventListener("focusout", (e) => {
     if (e.target.id === "registerUsername" || (e.target.matches && e.target.matches("[data-username-input]"))) {
@@ -923,6 +1087,8 @@
     if (action === "resend") resend();
     else if (action === "claim") claimDaily();
     else if (action === "more-history") loadHistory(true);
+    else if (action === "edit-password") { pwEdit = { open: true, error: "", busy: false }; renderAccount(); const f = document.querySelector("[data-auth-form=password] [name=current_password]"); if (f) f.focus(); }
+    else if (action === "cancel-password") { pwEdit = { open: false, error: "", busy: false }; renderAccount(); }
     else if (action === "edit-username") { usernameEdit = { open: true, confirm: null, error: "" }; renderAccount(); }
     else if (action === "cancel-username") { usernameEdit = { open: false, confirm: null, error: "" }; renderAccount(); }
     else if (action === "confirm-username") confirmUsername();
@@ -967,6 +1133,7 @@
   window.BluffAuth = {
     API_BASE,
     api,
+    upload,
     refresh,
     get user() { return me; },
     get signedIn() { return Boolean(me); },

@@ -28,6 +28,7 @@ from models import (
     AuthSession,
     Draft,
     DraftPick,
+    DraftPreselect,
     Group,
     GroupEvent,
     GroupMember,
@@ -359,6 +360,15 @@ def advance(db, draft, now=None):
             select(GroupMember.id).where(GroupMember.group_id == draft.group_id, GroupMember.user_id == picker)
         )
 
+        if still_member:
+            pre = db.scalar(select(DraftPreselect).where(DraftPreselect.draft_id == draft.id,
+                                                         DraftPreselect.user_id == picker))
+            if pre is not None:
+                if auto_pick(db, draft, number, picker, pre):
+                    changed = True
+                    continue        # drafted: look at the next turn
+                changed = True      # cleared: they pick on the clock as usual
+
         if not still_member:
             reason = "left"
         elif draft.turn_deadline is not None and draft.turn_deadline <= now:
@@ -559,6 +569,17 @@ def pick_payload(pick, names):
     }
 
 
+def preselect_payload(db, draft, viewer_id):
+    """Your own preselected pick (nobody else sees it) and whether it's still available."""
+    pre = db.scalar(select(DraftPreselect).where(DraftPreselect.draft_id == draft.id, DraftPreselect.user_id == viewer_id))
+    if pre is None:
+        return None
+    available, reason = preselect_status(db, draft, pre)
+    return {"kind": pre.kind, "player_id": pre.player_id, "market": pre.market, "side": pre.side,
+            "team_abbr": pre.team_abbr, "label": pre.label, "line": pre.line, "odds": pre.odds,
+            "wager": pre.wager, "outcome_key": pre.outcome_key, "available": available, "reason": reason}
+
+
 def with_live(items, picks, draft):
     """Add what Your Predictions shows for a leg: the game, its state, the quarter and clock,
     and the player's stat (or the score) right now. Read-only, from the cached box score."""
@@ -580,14 +601,16 @@ def with_live(items, picks, draft):
                               market=pick.market, espn_athlete_id=pick.espn_athlete_id)
         try:
             actual = slips._live_value(leg, game, summaries)
+            fouls = slips._live_fouls(leg, game, summaries)
         except Exception:   # noqa: BLE001  a bad box score never breaks the group page
-            actual = pick.actual_value
+            actual, fouls = pick.actual_value, None
         item.update({
             "actual": actual,
             "game_state": state,
             "period": game.get("period") if live and state == "live" else None,
             "clock": game.get("time") if live and state == "live" else None,
             "stat": game_data.MARKET_STATS.get(pick.market) if pick.market else None,
+            "fouls": fouls,
         })
     return items
 
@@ -653,6 +676,7 @@ def draft_payload(db, draft, viewer_id):
         "deadline": iso(draft.turn_deadline) if active else None,
         "pick_seconds": PICK_SECONDS,
         "picks": with_live([pick_payload(p, names) for p in picks], picks, draft),
+        "your_preselect": preselect_payload(db, draft, viewer_id) if draft.status == "active" else None,
         "claimed": [{"outcome_key": key, "user_id": uid, "username": names.get(uid, "Former member")} for key, uid in claimed],
         "started_at": iso(draft.created_at),
     }
@@ -1149,11 +1173,19 @@ def _require_turn(draft, user):
     return number
 
 
-@router.post("/groups/{group_id}/drafts/current/picks", status_code=201)
-def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user), db: Session = Depends(get_db)):
-    group = require_member(db, group_id, user)
-    draft = _current_draft(db, group, user)
-    number = _require_turn(draft, user)
+def pick_label(chosen):
+    return (
+        f"{chosen['team_abbr']} to win" if chosen["kind"] == "moneyline"
+        else f"{chosen['player_name']} {chosen['side'].title()} {chosen['line']} {game_data.MARKET_LABELS[chosen['market']]}"
+    )
+
+
+def place_pick(db, group_id, draft, user, number, body, chosen=None, auto=False):
+    """
+    The one way a bet is drafted: wager limits and balance, an exclusive outcome, the credits,
+    and moving the clock only if this turn is still current. Raises HTTPException (and rolls
+    back) on any problem. Doesn't commit.
+    """
 
     if not credits.MIN_BET <= body.wager <= credits.MAX_BET:
         raise HTTPException(status_code=422, detail=f"Wagers are {credits.MIN_BET:,}–{credits.MAX_BET:,} credits.")
@@ -1161,7 +1193,7 @@ def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user)
     if body.wager > user.balance:
         raise HTTPException(status_code=400, detail=f"You only have {user.balance:,} credits.")
 
-    chosen = resolve_pick(draft, body)
+    chosen = chosen or resolve_pick(draft, body)
 
     taken = db.scalar(select(DraftPick.user_id).where(
         DraftPick.group_id == group_id, DraftPick.espn_game_id == draft.espn_game_id,
@@ -1194,10 +1226,7 @@ def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user)
             raise HTTPException(status_code=409, detail=f"{name} just took that pick. Choose another outcome.")
         raise HTTPException(status_code=409, detail="This turn was already used.")
 
-    label = (
-        f"{chosen['team_abbr']} to win" if chosen["kind"] == "moneyline"
-        else f"{chosen['player_name']} {chosen['side'].title()} {chosen['line']} {game_data.MARKET_LABELS[chosen['market']]}"
-    )
+    label = pick_label(chosen)
     try:
         credits.apply_credit(db, user.id, -body.wager, "wager", f"Wager: {label}", f"wager:{row.id}", reference=str(row.id))
     except credits.InsufficientCredits:
@@ -1214,12 +1243,128 @@ def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user)
         db.rollback()
         raise HTTPException(status_code=409, detail="Your turn ended before the pick went through.")
 
-    event(db, group_id, "pick", f"{user.username} drafted {label} ({chosen['odds']:+d}) for {body.wager:,} credits", user.id)
+    how = "auto-drafted their preselected pick" if auto else "drafted"
+    event(db, group_id, "pick", f"{user.username} {how} {label} ({chosen['odds']:+d}) for {body.wager:,} credits", user.id)
+    # A pick made by hand replaces any preselection; a taken outcome can't stay preselected by anyone.
+    db.execute(delete(DraftPreselect).where(DraftPreselect.draft_id == draft.id, DraftPreselect.user_id == user.id))
     db.refresh(draft)
     if draft.current_pick > total_picks(draft):
         finish_draft(db, draft, "finished")
+    return row
+
+
+@router.post("/groups/{group_id}/drafts/current/picks", status_code=201)
+def make_pick(group_id: str, body: PickBody, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    draft = _current_draft(db, group, user)
+    number = _require_turn(draft, user)
+    place_pick(db, group_id, draft, user, number, body)
     db.commit()
+    advance(db, draft)          # the next member may have a preselected pick
     hub.notify(group_id, "pick")
+    return load_state(db, group_id, user)
+
+
+# ---------- Preselection: choose ahead of your turn ----------
+
+def _preselect_body(pre):
+    return PickBody(kind=pre.kind, wager=pre.wager, player_id=pre.player_id, market=pre.market,
+                    side=pre.side, team_abbr=pre.team_abbr,
+                    expected_line=float(pre.line) if pre.line is not None else None)
+
+
+def preselect_status(db, draft, pre):
+    """Is a preselected pick still available? (available, reason)."""
+    holder = db.scalar(select(DraftPick.user_id).where(
+        DraftPick.group_id == draft.group_id, DraftPick.espn_game_id == draft.espn_game_id,
+        DraftPick.outcome_key == pre.outcome_key))
+    if holder:
+        return False, f"{usernames(db, [holder]).get(holder, 'Another member')} took it"
+    try:
+        current = resolve_pick(draft, _preselect_body(pre))
+    except HTTPException as error:
+        detail = error.detail if isinstance(error.detail, str) else (error.detail or {}).get("message", "")
+        return False, detail or "No longer offered"
+    if current["odds"] < pre.odds:
+        return False, f"The odds dropped to {current['odds']:+d}"
+    return True, None
+
+
+def auto_pick(db, draft, number, user_id, pre):
+    """Submit a preselected pick for this turn. True if drafted; False if it was cleared instead
+    (taken, line moved, odds worse, not enough credits): the member then picks on the clock as usual."""
+
+    user = db.get(User, user_id)
+    label = pre.label
+    available, reason = preselect_status(db, draft, pre)
+    if available and user is not None:
+        try:
+            chosen = resolve_pick(draft, _preselect_body(pre))
+            place_pick(db, draft.group_id, draft, user, number, _preselect_body(pre), chosen=chosen, auto=True)
+            db.commit()
+            return True
+        except HTTPException as error:
+            db.rollback()
+            reason = error.detail if isinstance(error.detail, str) else (error.detail or {}).get("message", "it couldn't be placed")
+    db.execute(delete(DraftPreselect).where(DraftPreselect.id == pre.id))
+    name = usernames(db, [user_id]).get(user_id, "A member")
+    event(db, draft.group_id, "preselect_cleared",
+          f"{name}'s preselected pick ({label}) wasn't drafted: {str(reason).rstrip('.')}. It's their pick.", user_id)
+    db.commit()
+    return False
+
+
+class PreselectBody(PickBody):
+    pass
+
+
+@router.put("/groups/{group_id}/drafts/current/preselect")
+def set_preselect(group_id: str, body: PreselectBody, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    draft = _current_draft(db, group, user)
+    if user.id not in draft_order(draft):
+        raise HTTPException(status_code=403, detail="You're not in this draft.")
+    if picker_for(draft, draft.current_pick) == user.id:
+        raise HTTPException(status_code=409, detail="It's your turn now: make the pick directly.")
+    remaining = [n for n in range(draft.current_pick, total_picks(draft) + 1) if picker_for(draft, n) == user.id]
+    if not remaining:
+        raise HTTPException(status_code=409, detail="You have no picks left in this draft.")
+    if not credits.MIN_BET <= body.wager <= credits.MAX_BET:
+        raise HTTPException(status_code=422, detail=f"Wagers are {credits.MIN_BET:,}–{credits.MAX_BET:,} credits.")
+    db.refresh(user)
+    if body.wager > user.balance:
+        raise HTTPException(status_code=400, detail=f"You only have {user.balance:,} credits.")
+    chosen = resolve_pick(draft, body)
+    holder = db.scalar(select(DraftPick.user_id).where(
+        DraftPick.group_id == group_id, DraftPick.espn_game_id == draft.espn_game_id,
+        DraftPick.outcome_key == chosen["outcome_key"]))
+    if holder:
+        name = usernames(db, [holder]).get(holder, "Another member")
+        raise HTTPException(status_code=409, detail=f"{name} already has that pick. Choose another outcome.")
+    pre = db.scalar(select(DraftPreselect).where(DraftPreselect.draft_id == draft.id, DraftPreselect.user_id == user.id))
+    if pre is None:
+        pre = DraftPreselect(draft_id=draft.id, user_id=user.id)
+        db.add(pre)
+    pre.kind, pre.player_id, pre.market, pre.side, pre.team_abbr = (
+        chosen["kind"], chosen["player_id"], chosen["market"] if chosen["kind"] == "prop" else None,
+        chosen["side"], chosen["team_abbr"] if chosen["kind"] == "moneyline" else None)
+    pre.outcome_key, pre.label = chosen["outcome_key"], pick_label(chosen)[:160]
+    pre.line, pre.odds, pre.wager, pre.created_at = chosen["line"], chosen["odds"], body.wager, utcnow()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Try again.")
+    return load_state(db, group_id, user)
+
+
+@router.delete("/groups/{group_id}/drafts/current/preselect")
+def clear_preselect(group_id: str, user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    group = require_member(db, group_id, user)
+    if group.active_draft_id:
+        db.execute(delete(DraftPreselect).where(DraftPreselect.draft_id == group.active_draft_id,
+                                                DraftPreselect.user_id == user.id))
+        db.commit()
     return load_state(db, group_id, user)
 
 
@@ -1234,6 +1379,7 @@ def skip_turn(group_id: str, user: User = Depends(verified_user), db: Session = 
         raise HTTPException(status_code=409, detail="Your turn already ended.")
     event(db, group_id, "pick_skipped", f"{user.username} skipped pick {number}", user.id)
     db.commit()
+    advance(db, draft)          # the next member may have a preselected pick
     hub.notify(group_id, "turn")
     return load_state(db, group_id, user)
 

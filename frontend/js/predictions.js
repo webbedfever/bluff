@@ -349,32 +349,57 @@
     return `<span class="sk-chip is-${s.status}">${s.status === "won" ? "✓ " : s.status === "lost" ? "✕ " : ""}${label}</span>`;
   }
 
-  // [——(X)   |   ] 23.5 PTS — the fill is where the stat is now, the tick is the line.
-  // ✓ / ✕ only once that leg is final.
+  // Progress toward the line. Same rules as settlement (settlement.grade): Over wins when the stat ends
+  // above the line, Under when it ends below; exactly on a whole-number line is a push.
+  // The bar runs from 0 to the first whole number past the line, where Over is won and Under is lost:
+  //   Over:  the fill grows toward the goal; a full bar means the Over is in.
+  //   Under: the end of the bar is where the Under is lost (tinted red); staying short of it is winning.
+  // The dot shows the player's stat right now and is the only marker; it never pokes out of the bar.
+  // Before tipoff, or with no live stats, there's no fill and no dot.
   function progressHTML(l, { compact = false } = {}) {
     const final = l.status !== "pending";
     const mark = l.status === "won" ? `<i class="pg-res is-won" aria-label="Hit">✓</i>` : l.status === "lost" ? `<i class="pg-res is-lost" aria-label="Missed">✕</i>`
       : l.status === "push" ? `<i class="pg-res" title="Exactly on the line">Push</i>` : l.status === "void" ? `<i class="pg-res" title="Didn't play or game called off">No action</i>` : "";
+    const started = l.game_state === "live" || l.game_state === "final" || final;
+    const notYet = () => {
+      const start = Date.parse(l.game_start);
+      const now = window.BluffAuth && window.BluffAuth.now ? window.BluffAuth.now() : Date.now();
+      return Number.isFinite(start) && now >= start ? "Starting soon…" : `Starts ${timeLabel(start)}`;
+    };
     if (l.kind === "moneyline") {
       const score = l.actual ? esc(String(l.actual).replace("-", "–")) : "";
-      const state = l.game_state === "live" ? `${score} · ${esc(periodText(l))}` : l.game_state === "final" ? score || "Final" : `Starts ${esc(timeLabel(Date.parse(l.game_start)))}`;
+      const state = l.game_state === "live" ? `${score} · ${esc(periodText(l))}` : l.game_state === "final" ? score || "Final" : esc(notYet());
       return `<div class="pg pg--ml${compact ? " pg--compact" : ""}"><span class="pg-ml">${esc(l.team_abbr)} ${state ? `· ${state}` : ""}</span>${mark}</div>`;
     }
     const line = Number(l.line);
     const actual = l.actual == null || l.actual === "" ? null : Number(l.actual);
     const unit = (MARKET[l.market] || {}).short || l.stat || "";
-    if (actual == null || !Number.isFinite(actual)) {
-      const why = l.game_state === "scheduled" || !l.game_state ? `Starts ${esc(timeLabel(Date.parse(l.game_start)))}` : l.status === "void" ? "Didn't play" : "Stats unavailable right now";
-      return `<div class="pg is-waiting${compact ? " pg--compact" : ""}"><span class="pg-bar"><span class="pg-tick" style="left:62.5%"></span></span><span class="pg-lbl">${esc(lineText(line))} ${esc(unit)}</span>${mark}<small class="pg-why">${why}</small></div>`;
+    const under = l.side === "under";
+    const label = `<span class="pg-lbl">${under ? "▼" : "▲"} ${esc(lineText(line))} ${esc(unit)}</span>`;
+    if (!started || actual == null || !Number.isFinite(actual) || !Number.isFinite(line)) {
+      const why = !started ? notYet() : l.status === "void" ? "Didn't play" : "Live stats aren't available yet";
+      return `<div class="pg is-waiting${under ? " pg--under" : ""}${compact ? " pg--compact" : ""}"><span class="pg-bar" aria-hidden="true"></span>${label}${mark}<small class="pg-why">${esc(why)}</small></div>`;
     }
-    const max = Math.max(line * 1.6, actual * 1.1, line + 2);
-    const fill = Math.min(100, (actual / max) * 100);
-    const tick = Math.min(100, (line / max) * 100);
-    const ahead = l.side === "over" ? actual > line : actual < line;
-    const tone = final ? (l.status === "won" ? "is-won" : l.status === "lost" ? "is-lost" : "") : ahead ? "is-ahead" : "";
-    return `<div class="pg ${tone}${compact ? " pg--compact" : ""}" title="${esc(l.player_name || "")}: ${actual} ${esc(unit)} (${l.side === "over" ? "over" : "under"} ${lineText(line)})">
-      <span class="pg-bar"><span class="pg-fill" style="width:${fill}%"></span><span class="pg-tick" style="left:${tick}%"></span><b class="pg-now" style="left:${fill}%">${esc(lineText(actual))}</b></span>
-      <span class="pg-lbl">${l.side === "over" ? "▲" : "▼"} ${esc(lineText(line))} ${esc(unit)}</span>${mark}</div>`;
+    const goal = Math.floor(line) + 1;                    // first whole number past the line
+    const pct = Math.max(0, Math.min(100, (actual / goal) * 100));
+    const winning = under ? actual < line : actual > line;
+    const tone = final ? (l.status === "won" ? "is-won" : l.status === "lost" ? "is-lost" : "")
+      : winning ? "is-ahead" : under && actual > line ? "is-lost" : "";
+    let need = "";
+    if (!final) {
+      if (under) need = actual < line ? `${lineText(line - actual)} under the line` : actual === line ? "On the line (push so far)" : "Past the line";
+      else need = actual > line ? "Over the line" : `${lineText(goal - actual)} more to go over`;
+    }
+    // Personal fouls (live box score): always in the full view; in compact cards from 3 on, when they matter.
+    const pf = l.fouls == null || l.fouls === "" ? null : Number(l.fouls);
+    const pfTone = pf >= 6 ? " is-out" : pf >= 5 ? " is-trouble" : "";
+    const pfHTML = pf == null || !Number.isFinite(pf) || (compact && pf < 3) ? ""
+      : `<span class="pg-pf${pfTone}" title="Personal fouls${pf >= 6 ? ": fouled out" : ""}">${pf} PF${pf >= 6 ? " · out" : ""}</span>`;
+    const pctText = pct.toFixed(1);
+    const title = `${l.player_name || ""}: ${lineText(actual)} ${unit} · ${under ? "Under" : "Over"} ${lineText(line)}${need ? ` · ${need}` : ""}`;
+    return `<div class="pg ${tone}${under ? " pg--under" : ""}${compact ? " pg--compact" : ""}" title="${esc(title)}">
+      <span class="pg-bar"><span class="pg-fill" style="width:${pctText}%"></span><b class="pg-now" style="left:${pctText}%;transform:translate(-${pctText}%,-50%)">${esc(lineText(actual))}</b></span>
+      ${label}${mark}${(need && !compact) || pfHTML ? `<small class="pg-why">${need && !compact ? esc(need) : ""}${pfHTML}</small>` : ""}</div>`;
   }
 
   function periodText(l) {
@@ -433,7 +458,7 @@
       const tag = ws === "open" ? `<span class="pr-tag is-open">Open</span>` : `<span class="pr-tag">Opens ${esc(new Date(g.start - OPENS_MS).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span>`;
       return `<button class="pr-game${pressed ? " is-on" : ""}" role="tab" type="button" aria-selected="${pressed}" data-pr="game" data-id="${esc(g.id)}">
         <span class="pr-game__teams"><img src="${logo(g.away)}" alt="">${esc(g.away)}<i>@</i><img src="${logo(g.home)}" alt="">${esc(g.home)}</span>
-        <span class="pr-game__meta">${esc(timeLabel(g.start))}${tag}</span></button>`;
+        <span class="pr-game__meta">${esc(window.BluffTime && window.BluffTime.startingSoon(g.start, g.status, g.postponed) ? window.BluffTime.LABEL : timeLabel(g.start))}${tag}</span></button>`;
     }).join("")}</div>`;
   }
 

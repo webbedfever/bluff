@@ -398,3 +398,66 @@ def test_top_teams_by_visits(client, outbox, monkeypatch):
     assert nyk["record"] and nyk["conference"] in ("Eastern", "Western") and "last_game" in nyk and "next_game" in nyk
     assert any(t["last_game"] and t["last_game"]["result"] in ("W", "L") for t in top["teams"])
     assert any(t["next_game"] and t["next_game"]["opponent"] for t in top["teams"])
+
+
+def test_quarter_and_final_score_emails_go_once_and_respect_settings(client, outbox, monkeypatch):
+    """Followed-team score alerts: email only to people who turned email on, exactly once per moment,
+    even with the Inbox copy off (the dedupe key is still remembered) and across repeated passes."""
+    import time
+    import follow_alerts
+    import notify as notify_module
+    nba_ready(client, monkeypatch)
+    # Send the email inline so the test can count it.
+    monkeypatch.setattr(notify_module.threading, "Thread",
+                        lambda target, args=(), daemon=None: type("T", (), {"start": lambda self: target(*args)})())
+    a = person(client, outbox, "Carlos")
+    b = person(client, outbox, "Duffy")
+    for h in (a, b):
+        client.put("/api/follows", json={"kind": "team", "target_id": "LAL", "on": True}, headers=h)
+        client.put("/api/follows/team/LAL/alerts", json={"alerts": ["quarter_scores", "final_scores"]}, headers=h)
+    # Carlos: email on, Inbox copy off. Duffy: emails left off (the default).
+    client.put("/api/settings/notifications", json={"prefs": {"quarter_scores": {"email": True, "inbox": False},
+                                                               "final_scores": {"email": True}}}, headers=a)
+    start = (utcnow() - timedelta(minutes=40)).isoformat() + "Z"
+    base = {"id": "777", "scheduled_start": start, "home_abbreviation": "LAL", "visitor_abbreviation": "PHX",
+            "home_team": "Los Angeles Lakers", "visitor_team": "Phoenix Suns"}
+    q1_over = {**base, "status_state": "in_progress", "period": 2, "time": "11:40",
+               "home_team_score": 30, "visitor_team_score": 26, "home_linescores": [28, 2], "visitor_linescores": [26, 0]}
+    before = len(outbox)
+    for _ in range(3):
+        follow_alerts.run(db_module.SessionLocal, [q1_over])
+    quarter = [m for m in outbox[before:] if "1st" in m.subject or "quarter" in m.subject.lower()]
+    assert len(outbox[before:]) == 1 and quarter, [m.subject for m in outbox[before:]]
+    assert outbox[-1].to == "carlos@hoopsmail.com"
+    # Inbox copy off for Carlos: nothing shows there; Duffy (Inbox on, email off) sees it and got no email.
+    assert not [n for n in client.get("/api/inbox", headers=a).json()["items"] if n["category"] == "quarter_scores"]
+    duffy = [n for n in client.get("/api/inbox", headers=b).json()["items"] if n["category"] == "quarter_scores"]
+    assert len(duffy) == 1 and duffy[0]["image"] == "team:LAL" and duffy[0]["link"] == "#scores/777"
+
+    final = {**base, "status_state": "final", "period": 4, "time": "0.0", "home_team_score": 112, "visitor_team_score": 104,
+             "home_linescores": [28, 30, 25, 29], "visitor_linescores": [26, 24, 30, 24]}
+    mark = len(outbox)
+    for _ in range(3):
+        follow_alerts.run(db_module.SessionLocal, [final])
+    finals = outbox[mark:]
+    assert [m.to for m in finals if "final" in m.subject.lower()] == ["carlos@hoopsmail.com"], [m.subject for m in finals]
+    # Turning email off stops it for the next game.
+    client.put("/api/settings/notifications", json={"prefs": {"final_scores": {"email": False}}}, headers=a)
+    mark = len(outbox)
+    follow_alerts.run(db_module.SessionLocal, [{**final, "id": "778"}])
+    assert not [m for m in outbox[mark:] if "final" in m.subject.lower()]
+
+
+def test_inbox_peek_is_cheap_and_tracks_new_notifications(client, outbox):
+    import notify as notify_module
+    a = person(client, outbox, "Carlos")
+    first = client.get("/api/inbox/peek", headers=a).json()
+    uid = me(client, a)["id"]
+    with db_module.SessionLocal() as db:
+        notify_module.notify(db, uid, "slip_outcomes", "Your slip #9 won", link="#predictions", image="player:3112335")
+        db.commit()
+    after = client.get("/api/inbox/peek", headers=a).json()
+    assert after["latest_id"] > first["latest_id"] and after["unread"] == first["unread"] + 1
+    item = client.get("/api/inbox", headers=a).json()["items"][0]
+    assert item["image"] == "player:3112335" and item["title"] == "Your slip #9 won"
+    assert client.get("/api/inbox/peek").status_code == 401

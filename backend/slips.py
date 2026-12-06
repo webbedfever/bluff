@@ -298,6 +298,22 @@ def _live_value(leg, game, summaries):
     return str(value) if value not in (None, "") else ("0" if values else None)
 
 
+def _live_fouls(leg, game, summaries):
+    """The player's personal fouls in this game (live or final), from the cached box score; None if unknown."""
+    from espn_provider import get_cached_espn_summary
+    if leg.kind != "prop" or not leg.espn_athlete_id:
+        return None
+    if leg.status == "pending" and _state(game) not in ("live", "final"):
+        return None
+    if leg.espn_game_id not in summaries:
+        summaries[leg.espn_game_id] = get_cached_espn_summary(leg.espn_game_id)
+    summary = summaries[leg.espn_game_id]
+    if not summary:
+        return None
+    value = (player_stats(summary).get(str(leg.espn_athlete_id)) or {}).get("PF")
+    return str(value) if value not in (None, "") else None
+
+
 def leg_payload(leg, game=None, summaries=None):
     summaries = summaries if summaries is not None else {}
     state = "final" if leg.status != "pending" else _state(game)
@@ -308,7 +324,7 @@ def leg_payload(leg, game=None, summaries=None):
         "market_label": game_data.MARKET_LABELS.get(leg.market) if leg.market else None,
         "stat": game_data.MARKET_STATS.get(leg.market) if leg.market else None,
         "side": leg.side, "line": leg.line, "odds": leg.odds, "sportsbook": leg.sportsbook,
-        "status": leg.status, "actual": _live_value(leg, game, summaries),
+        "status": leg.status, "actual": _live_value(leg, game, summaries), "fouls": _live_fouls(leg, game, summaries),
         "game_state": state, "clock": (game or {}).get("time") if state == "live" else None,
         "period": (game or {}).get("period") if state == "live" else None,
         "game_start": iso(leg.game_start), "settled_at": iso(leg.settled_at),
@@ -530,6 +546,16 @@ def resolve_slips(db, slip_ids, now=None):
     return ready
 
 
+def _slip_image(db, slip):
+    """The first leg's player headshot or team logo, for the notification."""
+    leg = db.scalar(select(SlipLeg).where(SlipLeg.slip_id == slip.id).order_by(SlipLeg.id).limit(1))
+    if leg is None:
+        return None
+    if leg.kind == "prop" and leg.espn_athlete_id:
+        return f"player:{leg.espn_athlete_id}"
+    return f"team:{leg.team_abbr}" if leg.team_abbr else None
+
+
 def notify_ready(db, now=None):
     """
     Outcome notifications. One slip waiting: a notification for that slip
@@ -556,7 +582,8 @@ def notify_ready(db, now=None):
             outcome = {"won": f"won · +{slip.payout - slip.stake:,} credits", "lost": "lost", "void": "returned your stake"}[slip.status]
             notify_module.notify(db, user_id, "slip_outcomes", f"Your slip #{slip.id} {outcome}",
                                  "Open it to see every leg." + (" Cash it out within 48 hours." if slip.status != "lost" else ""),
-                                 link=f"#predictions/slip/{slip.id}", dedupe_key=f"slip-ready:{slip.id}", kind="slip_ready")
+                                 link=f"#predictions/slip/{slip.id}", dedupe_key=f"slip-ready:{slip.id}", kind="slip_ready",
+                                 image=_slip_image(db, slip))
         elif unclaimed >= 2:
             newest = max(s.settled_at for s in fresh)
             if now - newest < SUMMARY_WAIT:

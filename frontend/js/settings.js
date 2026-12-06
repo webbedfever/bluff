@@ -70,6 +70,11 @@
       <p class="acct-hint">Push notifications and text messages aren't available yet. Email goes to your verified address.</p>
     </section>
     <section class="g-panel acct-panel">
+      <div class="g-panel__head"><h2 class="g-panel__title">Sound</h2></div>
+      <div class="acct-row ns-block"><span><b>Notification sound</b><small>A short chime when something new reaches your Inbox while Bluff is open. Saved on this device.</small></span>
+        ${sw("sound", !window.BluffSocial || window.BluffSocial.sound.on, { label: "Notification sound" })}</div>
+    </section>
+    <section class="g-panel acct-panel">
       <div class="g-panel__head"><h2 class="g-panel__title">Requests</h2></div>
       <div class="acct-row ns-block"><span><b>Block all requests</b><small>No one can send you new friend requests or group invitations. ${p.pending_requests ? `${p.pending_requests} already waiting stay in your Inbox and can still be answered.` : ""}</small></span>
         ${sw("block_requests", p.block_requests, { label: "Block all requests" })}</div>
@@ -96,6 +101,12 @@
   if (root) root.addEventListener("change", async (e) => {
     const name = e.target.dataset.set;
     if (!name) return;
+    if (name === "sound") {
+      const social = window.BluffSocial;
+      if (social) { social.sound.set(e.target.checked); social.sound.unlock(); if (e.target.checked) social.sound.chime(0, true); }
+      if (auth().toast) auth().toast(e.target.checked ? "Notification sound on." : "Notification sound off.");
+      return;
+    }
     const body = {};
     if (name === "block_requests") body.block_requests = e.target.checked;
     else {

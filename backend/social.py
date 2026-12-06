@@ -151,14 +151,9 @@ async def upload_avatar(request: Request, user: User = Depends(verified_user), d
     enforce(request, "avatar-upload", limit=10, window_seconds=3600)
     enforce(request, "avatar-upload-user", limit=10, window_seconds=3600, extra=user.id)
     if headshots.moderation_mode() is None:
-        raise HTTPException(status_code=503, detail="Profile pictures aren't turned on yet.")
+        raise HTTPException(status_code=503, detail="Profile pictures are turned off on the server right now (image checking isn't set up).")
     raw = await headshots._read_limited(request)
-    try:
-        clean = headshots.process(raw)
-        if headshots.flagged(clean):
-            raise headshots.ImageRejected("That picture can't be used. Please choose a different one.")
-    except headshots.ImageRejected as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    clean = await headshots.checked_image(raw)
     row = _profile(db, user.id, create=True)
     row.avatar = clean
     row.avatar_version = hashlib.sha256(clean).hexdigest()[:16]
@@ -583,11 +578,22 @@ def decline_invite(invite_id: int, user: User = Depends(verified_user), db: Sess
 
 def inbox_item(n, actors):
     return {
-        "id": n.id, "kind": n.kind, "category": n.category, "title": n.title, "body": n.body,
+        "id": n.id, "kind": n.kind, "category": n.category, "title": n.title, "body": n.body, "image": n.image,
         "created_at": iso(n.created_at), "read": n.read_at is not None, "link": n.link,
         "actor": actors.get(n.actor_id) if n.actor_id else None,
         "action": {"kind": n.action_kind, "id": n.action_id, "status": n.action_status} if n.action_kind else None,
     }
+
+
+@router.get("/inbox/peek")
+def inbox_peek(user: User = Depends(verified_user), db: Session = Depends(get_db)):
+    """Two numbers, polled often: the unread count and the newest notification's id.
+    The page loads the full Inbox only when one of them changes."""
+    unread = db.scalar(select(func.count()).select_from(Notification).where(
+        Notification.user_id == user.id, Notification.read_at.is_(None), Notification.dismissed_at.is_(None))) or 0
+    latest = db.scalar(select(func.max(Notification.id)).where(
+        Notification.user_id == user.id, Notification.dismissed_at.is_(None))) or 0
+    return {"unread": unread, "latest_id": latest}
 
 
 @router.get("/inbox")

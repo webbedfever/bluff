@@ -39,7 +39,7 @@
     const f = N().followFor(kind, id);
     const chosen = new Set((f && f.alerts) || []);
     return `<div class="ab__pop" role="dialog" aria-label="Choose updates">
-      <p class="ab__title">Notify me about</p>
+      <p class="ab__title">Notify me about<button class="ab__close" type="button" data-ab="close" aria-label="Close">×</button></p>
       ${OPTIONS[kind].map((k) => `<label class="ab__opt"><input type="checkbox" data-ab="opt" value="${k}" ${chosen.has(k) ? "checked" : ""}><span>${LABELS[k]}</span></label>`).join("")}
       <p class="ab__hint">Following alone sends nothing. Turn whole categories off or on email in <a href="#settings">Settings</a>.</p>
     </div>`;
@@ -69,16 +69,23 @@
       if (first) first.focus();
       return;
     }
-    if (open && !e.target.closest(".ab__pop") && !e.target.closest("[data-ab-wrap]")) closePop();
+    if (open && e.target.closest("[data-ab=close]")) { const b = open.wrap.querySelector(".ab__btn"); closePop(); if (b) b.focus(); return; }
+    // A click inside the menu (or on a box the page just redrew) never closes it; outside does.
+    if (open && e.target.isConnected && !e.target.closest(".ab__pop") && !e.target.closest("[data-ab-wrap]")) closePop();
   });
   document.addEventListener("change", async (e) => {
     if (!e.target.matches || !e.target.matches("[data-ab=opt]") || !open) return;
-    const { kind, id, wrap } = open;
-    const alerts = [...wrap.querySelectorAll("[data-ab=opt]")].filter((i) => i.checked).map((i) => i.value);
+    const { kind, id } = open;
+    open.focus = e.target.value;
+    const alerts = [...open.wrap.querySelectorAll("[data-ab=opt]")].filter((i) => i.checked).map((i) => i.value);
     try { await N().setAlerts(kind, id, alerts); }
     catch (err) { if (auth().toast) auth().toast(err.message); }
-    // Re-draw just the button count; keep the popover open.
-    const btn = wrap.querySelector(".ab__btn");
+    if (!open) return;
+    reattach();
+    // Show exactly what was saved, and the count on the button; the menu stays open.
+    const saved = new Set((N().followFor(kind, id) || {}).alerts || alerts);
+    open.wrap.querySelectorAll("[data-ab=opt]").forEach((i) => { i.checked = saved.has(i.value); });
+    const btn = open.wrap.querySelector(".ab__btn");
     if (btn) {
       btn.classList.toggle("is-on", alerts.length > 0);
       const n = btn.querySelector(".ab__n");
@@ -86,6 +93,27 @@
       else if (n) { if (alerts.length) n.textContent = String(alerts.length); else n.remove(); }
     }
   });
+  // Team and player pages redraw themselves (after a setting is saved, and on their live refresh), which
+  // replaces the bell. Keep the menu open: put it back on the new bell, with the same box focused.
+  function reattach() {
+    if (!open || open.wrap.isConnected) return;
+    const fresh = document.querySelector(`[data-ab-wrap="${CSS.escape(`${open.kind}:${open.id}`)}"]`);
+    if (!fresh) { open = null; return; }
+    const focused = document.activeElement && document.activeElement.matches && document.activeElement.matches("[data-ab=opt]") ? document.activeElement.value : open.focus;
+    const scroll = open.scroll || 0;
+    if (!fresh.querySelector(".ab__pop")) fresh.insertAdjacentHTML("beforeend", popHTML(open.kind, open.id));
+    const btn = fresh.querySelector(".ab__btn");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    open.wrap = fresh;
+    const pop = fresh.querySelector(".ab__pop");
+    if (pop) pop.scrollTop = scroll;
+    const box = focused && fresh.querySelector(`[data-ab=opt][value="${CSS.escape(focused)}"]`);
+    if (box) box.focus({ preventScroll: true });
+  }
+  new MutationObserver(() => { if (open && !open.wrap.isConnected) reattach(); })
+    .observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("focusin", (e) => { if (open && e.target.matches && e.target.matches("[data-ab=opt]")) open.focus = e.target.value; });
+
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && open) { const b = open.wrap.querySelector(".ab__btn"); closePop(); if (b) b.focus(); } });
 
   /* ---------- Following page ---------- */

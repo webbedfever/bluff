@@ -67,7 +67,7 @@ def token_from_email(message):
     return match.group(1)
 
 
-def register(client, email="carlos@hoopsmail.com", username="Carlos", password="hoops-2026!"):
+def register(client, email="carlos@hoopsmail.com", username="Carlos", password="Hoops-2026!"):
     response = client.post("/api/auth/register", json={"email": email, "username": username, "password": password})
     assert response.status_code == 201, response.text
     data = response.json()

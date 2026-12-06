@@ -106,9 +106,12 @@
     st.busy[userId] = true; render();
     try {
       const data = await auth().api("/api/friends/requests", { method: "POST", body: { user_id: userId } });
-      S().toast(data.status === "friends" ? "You're now friends." : "Friend request sent.");
+      const who = (st.results || []).find((p) => p.id === userId);
+      S().toast(`${data.status === "friends" ? "You're now friends" : "Friend request sent"}${who ? ` with ${who.username}` : ""}.`.replace("sent with", "sent to"));
       st.data = data;
-      if (st.results) st.results = st.results.map((p) => p.id === userId ? { ...p, relationship: { state: data.status === "friends" ? "friends" : "sent" } } : p);
+      // Done: clear the search box, ready for the next person. (On an error it stays as typed.)
+      clearTimeout(searchTimer);
+      st.query = ""; st.results = null; st.keepFocus = true;
     } catch (e) { S().toast(e.message); }
     delete st.busy[userId];
     render();
