@@ -17,7 +17,7 @@
   const xLen = (text) => [...text].reduce((n, ch) => n + (ch.codePointAt(0) > 0x10ff ? 2 : 1), 0);
 
   const TABS = [["draft", "Pending"], ["approved", "Approved"], ["published", "Published"], ["failed", "Failed"],
-    ["rejected", "Rejected"], ["archived", "Archived"], ["events", "Detected"], ["news", "News"]];
+    ["rejected", "Rejected"], ["archived", "Archived"], ["expired", "Expired"], ["events", "Detected"], ["news", "News"], ["graphics", "Graphics"]];
   const KIND = { triple_double: "Triple-double", scoring: "Scoring", breakout: "Breakout", efficient: "Efficiency", big_double: "Double-double",
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
@@ -26,7 +26,7 @@
     standings: "Standings", records: "Records" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,
-    notice: null, form: null, showSettings: false, showX: false, news: null, creating: false, preview: "x", xNotice: null };
+    notice: null, form: null, showSettings: false, settingsTab: "general", samples: null, showX: false, news: null, creating: false, preview: "x", xNotice: null };
 
   function toast(msg) { if (auth() && auth().toast) auth().toast(msg); }
 
@@ -51,6 +51,7 @@
     try {
       if (tab === "events") events = (await call("/api/studio/events")).events;
       else if (tab === "news") news = await call("/api/studio/news");
+      else if (tab === "graphics") st.samples = st.samples || (await call("/api/studio/art-samples")).samples;
       else list = (await call(`/api/studio/stories?status=${tab}`)).stories;
     } catch (e) { error = e.message; }
     if (seq !== listSeq || tab !== st.tab || st.id) return;     // a newer load or another view took over
@@ -83,6 +84,8 @@
       <div class="sr-status">
         <button class="sr-pill sr-pill--btn ${x && x.connected ? (x.handle_mismatch ? "is-warn" : "is-ok") : "is-off"}" type="button" data-sr="x-panel" title="X account">${x && x.connected ? `X connected${x.account || x.handle ? ` · @${esc(x.account || x.handle)}` : ""}` : "Connect X"}</button>
         <span class="sr-pill">Writer: ${esc(w ? (w.using === "template" ? "Bluff templates (free)" : w.using === "anthropic" ? "Claude" : "OpenAI") : "…")}</span>
+        ${o && o.paused ? `<button class="sr-pill sr-pill--btn is-danger" type="button" data-sr="open-auto" id="srPaused">Automatic posting paused</button>` : ""}
+        ${o && o.pinned ? `<a class="sr-pill sr-pill--btn" href="#studio/${o.pinned.id}" title="The pinned Top Story">Pinned: ${esc(o.pinned.headline.slice(0, 40))}${o.pinned.headline.length > 40 ? "…" : ""}</a>` : ""}
         <button class="btn btn--ghost btn--sm" type="button" data-sr="scan" ${st.busy ? "disabled" : ""}>Scan for stories</button>
         <button class="btn btn--ghost btn--sm" type="button" data-sr="settings">Settings</button>
         <button class="btn btn--accent btn--sm" type="button" data-sr="new">New story</button>
@@ -101,7 +104,7 @@
   function card(s) {
     return `<li><a class="sr-card" href="#studio/${s.id}">
       <span class="sr-card__body">
-        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.featured ? `<span class="sr-pill is-ok">Featured</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.auto ? `<span class="sr-pill is-ok">Auto-published</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
+        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.pinned ? `<span class="sr-pill is-ok">Pinned</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.auto ? `<span class="sr-pill is-ok">Auto-published</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
         <b>${esc(s.headline)}</b>
         <small>${esc(s.writer === "manual" ? "Manual" : s.writer.startsWith("template") ? "Template" : "AI")} · ${esc(ago(s.status === "published" ? s.published_at : s.updated_at))}</small>
       </span></a></li>`;
@@ -119,15 +122,18 @@
   }
 
   function settingsHTML() {
-    const c = st.overview && st.overview.config;
+    const o = st.overview;
+    const c = o && o.config;
     if (!c) return "";
     const num = (path, label, hint) => {
       const v = path.split(".").reduce((o, k) => o[k], c);
       return `<label class="sr-field"><span>${label}</span><input class="acct-input" type="number" data-cfg="${path}" value="${esc(v)}">${hint ? `<small>${hint}</small>` : ""}</label>`;
     };
-    return `<section class="g-panel sr-settings">
+    const tabBtn = (k, label) => `<button class="acct-tab${st.settingsTab === k ? " is-active" : ""}" type="button" data-sr="settings-tab" data-v="${k}" ${st.settingsTab === k ? 'aria-current="page"' : ""}>${label}</button>`;
+    return `<section class="g-panel sr-settings" id="srSettings">
       <div class="g-panel__head"><h2 class="g-panel__title">Sportsroom settings</h2><button class="g-linkbtn" type="button" data-sr="settings">Close</button></div>
-      <div class="sr-settings__grid">
+      <nav class="acct-tabs sr-settings__tabs" aria-label="Settings sections">${tabBtn("general", "General")}${tabBtn("auto", "Automatic posting")}</nav>
+      ${st.settingsTab === "auto" ? autoHTML() : `<div class="sr-settings__grid">
         <label class="sr-field"><span>Writer</span><select data-cfg="writer">${["auto", "anthropic", "openai", "template"].map((v) => `<option value="${v}" ${c.writer === v ? "selected" : ""}>${{ auto: "Auto (AI if a key is set)", anthropic: "Claude", openai: "OpenAI", template: "Templates only (free)" }[v]}</option>`).join("")}</select></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="enabled" ${c.enabled ? "checked" : ""}><span>Look for stories automatically</span></label>
         ${num("daily_cap", "Drafts per day", "The best stories win")}
@@ -153,24 +159,52 @@
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="news.enabled" ${c.news.enabled ? "checked" : ""}><span>News sources (X API, ~$0.005 per post read)</span></label>
         ${num("news.min_relevance", "News: relevance needed for a draft")}
         ${num("news.monthly_read_cap", "News: most posts read per month", "Reading stops here (cost control)")}
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="tournament.previews" ${c.tournament.previews ? "checked" : ""}><span>Tournament game previews (as the games approach)</span></label>
+        ${num("tournament.preview_hours_before", "Tournament previews: hours before the first tip-off")}
+        ${num("home_limit", "Stories on the homepage", "The pinned story leads; every story stays on the Stories page")}
+        ${num("story_ttl_hours", "Stories leave the site after (hours)", "Upcoming-game stories stay until the games are played")}
+        ${num("max_event_age_hours", "Old news: ignore developments older than (hours)")}
       </div>
-      ${autoHTML()}
-      <div class="btn-row"><button class="btn btn--accent btn--sm" type="button" data-sr="save-settings">Save settings</button></div>
+      <div class="sr-fresh"><p class="acct-hint">Fresh start: ${o && o.baseline ? `detection has counted only what happened since ${esc(new Date(o.baseline).toLocaleString())}.` : "not set yet (it's set when the server starts)."}
+        Starting fresh again sets aside everything detected so far and any unreviewed Sportsroom drafts (published stories are kept).</p>
+        <button class="btn btn--ghost btn--sm" type="button" data-sr="fresh-start">Start fresh from now</button></div>
+      <div class="btn-row"><button class="btn btn--accent btn--sm" type="button" data-sr="save-settings">Save settings</button></div>`}
     </section>`;
   }
 
-  // Auto-publishing: one switch per category. A story only publishes itself after passing every check
-  // (verified data, fact check, fits one post, still timely); otherwise it waits here for approval.
+  // Automatic posting: a Kill Switch over everything, then one switch per category. Both save the moment
+  // they're flipped (no redeploy). A story only publishes itself after passing every check (verified data,
+  // fact check, nothing missing, fits one post, still timely); otherwise it waits for approval.
   function autoHTML() {
-    const cats = (st.overview && st.overview.categories) || [];
-    return `<div class="sr-auto" id="srAuto">
-      <h3 class="sr-auto__title">Auto-publishing</h3>
-      <p class="acct-hint">On: new posts in that category go to X by themselves once every check passes (verified data, fact check, fits one post, still timely). Anything that fails a check waits for your approval. Off: you approve and publish as usual.</p>
-      <ul class="sr-auto__list">${cats.map((c) => `<li class="sr-auto__row${c.auto ? " is-auto" : ""}">
-        <label class="sr-field--check"><input type="checkbox" data-cfg="auto_publish.${esc(c.key)}" data-auto-row ${c.auto ? "checked" : ""} ${c.locked ? "disabled" : ""}${c.locked ? "" : ""}>
+    const o = st.overview || {};
+    const paused = !!o.paused;
+    const cats = o.categories || [];
+    const badge = (c) => c.locked ? ["Always needs approval", ""]
+      : paused && c.auto ? ["Paused (Kill Switch)", "is-danger"] : c.auto ? ["Auto-publish", "is-ok"] : ["Manual approval", ""];
+    return `<div class="sr-auto${paused ? " is-paused" : ""}" id="srAuto">
+      <div class="sr-kill${paused ? " is-on" : ""}">
+        <div><h3 class="sr-auto__title">Kill Switch</h3>
+          <p class="acct-hint">${paused ? "<b>On: nothing is being posted automatically.</b> New stories are still detected and drafted, and wait for your approval. Turn it off to go back to the category choices below (they're kept as they are)."
+            : "Off: categories set to Auto-publish post by themselves once every check passes. Turn this on to stop all automatic posting immediately."}</p></div>
+        <button class="btn ${paused ? "btn--accent" : "btn--danger"}" type="button" data-sr="kill" data-v="${paused ? "off" : "on"}" id="srKill" aria-pressed="${paused}">${paused ? "Resume automatic posting" : "Stop all automatic posting"}</button>
+      </div>
+      <h3 class="sr-auto__title">By category</h3>
+      <p class="acct-hint">Auto-publish: new posts go to X by themselves once every check passes; anything that fails a check waits for you. Manual approval: you approve and publish as usual.${paused ? " The Kill Switch is on, so nothing posts by itself right now." : ""}</p>
+      <ul class="sr-auto__list">${cats.map((c) => { const [label, tone] = badge(c); return `<li class="sr-auto__row${c.auto && !paused ? " is-auto" : ""}${c.auto && paused ? " is-held" : ""}">
+        <label class="sr-field--check"><input type="checkbox" data-auto-cat="${esc(c.key)}" ${c.auto ? "checked" : ""} ${c.locked ? "disabled" : ""}>
           <span>${esc(c.label)}</span></label>
-        <span class="sr-pill ${c.auto ? "is-ok" : ""}" data-auto-badge>${c.locked ? "Always needs approval" : c.auto ? "Auto-publish" : "Manual approval"}</span></li>`).join("")}</ul>
+        <span class="sr-pill ${tone}" data-auto-badge>${label}</span></li>`; }).join("")}</ul>
     </div>`;
+  }
+
+  // Graphics: the website's story graphics drawn from sample stories (never published, never sent to X).
+  function graphicsHTML() {
+    if (!st.samples) return `<p class="g-muted sr-loading">Loading…</p>`;
+    const A = window.BluffStoryArt;
+    return `<p class="acct-hint">How story graphics look on Bluff's website (Top Stories, the Stories page, story pages). Sample data, drawn by the same code as real stories.
+      These graphics are for the website only: posts on X stay text-only.</p>
+      <div class="sr-samples">${st.samples.map((x) => `<figure class="sr-sample" data-sample="${esc(x.key)}"><figcaption><b>${esc(x.label)}</b><small>${esc(x.note)}</small></figcaption>
+        <div class="sr-sample__art">${A ? A.html(x.art) : ""}</div></figure>`).join("")}</div>`;
   }
 
   function newHTML() {
@@ -234,9 +268,9 @@
   function listHTML() {
     return `${header()}${st.showX ? xPanelHTML() : ""}${st.showSettings ? settingsHTML() : ""}${st.creating ? newHTML() : ""}${tabs()}
       ${st.error ? `<p class="form-error">${esc(st.error)}</p>` : ""}
-      ${st.tab === "events" ? eventsHTML() : st.tab === "news" ? newsHTML() : !st.list ? `<p class="g-muted sr-loading">Loading…</p>` : st.list.length ? `<ul class="sr-grid">${st.list.map(card).join("")}</ul>`
+      ${st.tab === "events" ? eventsHTML() : st.tab === "news" ? newsHTML() : st.tab === "graphics" ? graphicsHTML() : !st.list ? `<p class="g-muted sr-loading">Loading…</p>` : st.list.length ? `<ul class="sr-grid">${st.list.map(card).join("")}</ul>`
         : `<p class="g-muted sr-empty">${{ draft: "No drafts waiting. Scan for stories, or write one.", approved: "Nothing approved and waiting.", published: "Nothing published yet.",
-          failed: "No failed publishes.", rejected: "Nothing rejected.", archived: "Nothing archived." }[st.tab]}</p>`}`;
+          failed: "No failed publishes.", rejected: "Nothing rejected.", archived: "Nothing archived.", expired: "No expired stories. Stories leave the site 72 hours after publishing (upcoming-game stories once the games are played)." }[st.tab]}</p>`}`;
   }
 
   function counter(text, max) {
@@ -255,8 +289,8 @@
   }
 
   function homePreview(s, f) {
-    return `<div class="sr-homeprev"><article class="feature feature--story">
-      <span class="feature__media feature__media--post"><span class="post-card">${esc(f.caption)}</span></span>
+    return `<div class="sr-homeprev">${s.art ? `<p class="acct-hint">The graphic is for Bluff's website only. The X post is text only.</p>` : ""}<article class="feature feature--story">
+      <span class="feature__media feature__media--post">${s.art && window.BluffStoryArt ? window.BluffStoryArt.html(s.art) : `<span class="post-card">${esc(f.caption)}</span>`}</span>
       <div class="feature__body"><span class="story-tag">${esc(s.category)}</span><h3 class="feature__title">${esc(f.headline)}</h3>
         <p class="feature__excerpt">${esc((f.description || "").slice(0, 220))}</p><span class="story-meta">Just now</span></div></article></div>`;
   }
@@ -308,11 +342,12 @@
     if (s.status === "rejected") out.push(b("restore", "Restore to drafts"));
     if (["draft", "rejected"].includes(s.status)) out.push(b("delete", "Delete", "btn--ghost sr-danger"));
     if (s.status === "published") {
-      out.push(s.featured ? b("unfeature", "Unpin from top") : b("feature", "Pin to top"));
+      out.push(s.pinned ? b("unfeature", "Unpin") : b("feature", "Pin as Top Story"));
       out.push(s.archived ? b("unarchive", "Show in Top Stories again") : b("archive", "Archive (hide from Top Stories)"));
       if (s.x_url) out.push(`<a class="btn btn--ghost" href="${esc(s.x_url)}" target="_blank" rel="noopener noreferrer">Open on X</a>`);
       out.push(`<a class="btn btn--ghost" href="#stories/${encodeURIComponent(s.slug)}">Open story page</a>`);
     }
+    if (["published", "expired", "failed", "approved"].includes(s.status)) out.push(b("delete-story", "Delete story", "btn--ghost sr-danger"));
     return out.join("");
   }
 
@@ -327,7 +362,8 @@
         <button class="g-linkbtn" type="button" data-sr="publish-confirm">It didn't post: publish again</button></div>` : "";
     return `<a class="g-back" href="#studio">‹ Content Studio</a>
       <div class="sr-edit__head"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span><span class="sr-pill sr-pill--${esc(s.status)}">${esc(s.status)}${s.archived ? " · archived" : ""}</span>
-        <small class="g-muted">Created ${esc(ago(s.created_at))}${s.published_at ? ` · Published ${esc(ago(s.published_at))}` : ""}</small></div>
+        ${s.pinned ? `<span class="sr-pill is-ok">Pinned Top Story</span>` : ""}
+        <small class="g-muted">Created ${esc(ago(s.created_at))}${s.published_at ? ` · Published ${esc(ago(s.published_at))}` : ""}${s.expires_at && s.status === "published" ? ` · Leaves the site ${esc(new Date(s.expires_at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }))}` : ""}</small></div>
       ${st.notice ? `<p class="sr-notice ${st.notice.tone === "error" ? "is-error" : ""}" role="status">${esc(st.notice.text)}</p>` : ""}
       ${check}
       ${s.problems.length ? `<ul class="sr-problems">${s.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
@@ -428,12 +464,13 @@
   });
 
   root.addEventListener("change", async (e) => {
-    if (e.target.matches("[data-auto-row]")) {        // show the new mode right away (saved with Save settings)
-      const row = e.target.closest(".sr-auto__row");
-      row.classList.toggle("is-auto", e.target.checked);
-      const badge = row.querySelector("[data-auto-badge]");
-      badge.textContent = e.target.checked ? "Auto-publish" : "Manual approval";
-      badge.classList.toggle("is-ok", e.target.checked);
+    if (e.target.matches("[data-auto-cat]")) {        // saved the moment it's flipped; takes effect on the next scan
+      const key = e.target.dataset.autoCat, on = e.target.checked;
+      e.target.disabled = true;
+      try { await call("/api/studio/config", { method: "PUT", body: { auto_publish: { [key]: on } } }); await loadOverview();
+        toast(`${on ? "Auto-publish" : "Manual approval"}: ${e.target.closest("label").textContent.trim()}`); }
+      catch (err) { toast(err.message); }
+      render();
       return;
     }
     if (e.target.matches("[data-sr-thread]")) {
@@ -455,6 +492,25 @@
     const decision = (action, reason) => call(`/api/studio/stories/${id}/decision`, { method: "POST", body: { action, reason } });
     if (what === "tab") { if (st.tab !== el.dataset.v) { st.tab = el.dataset.v; loadList({ fresh: true }); } }
     else if (what === "settings") { st.showSettings = !st.showSettings; render(); }
+    else if (what === "settings-tab") { st.settingsTab = el.dataset.v; render(); }
+    else if (what === "open-auto") { st.showSettings = true; st.settingsTab = "auto"; if (st.id) location.hash = "#studio"; render(); }
+    else if (what === "kill") {
+      const on = el.dataset.v === "on";
+      try { await call("/api/studio/config", { method: "PUT", body: { auto_publish_paused: on } });
+        toast(on ? "Automatic posting stopped. New stories wait for approval." : "Automatic posting resumed (category choices unchanged).");
+        await loadOverview(); render(); }
+      catch (err) { toast(err.message); }
+    }
+    else if (what === "fresh-start") {
+      if (!confirm("Start fresh from now? Everything detected so far and any unreviewed Sportsroom drafts are set aside. Published stories stay.")) return;
+      try { const r = await call("/api/studio/fresh-start", { method: "POST" }); toast(`Fresh start: ${r.events} events and ${r.drafts} drafts set aside.`); await loadOverview(); loadList({ fresh: true }); }
+      catch (err) { toast(err.message); }
+    }
+    else if (what === "delete-story") {
+      if (!confirm("Delete this story from Bluff for good? It leaves Top Stories, the Stories page and its own page. Its X post stays on X.")) return;
+      try { await call(`/api/studio/stories/${id}?confirm=true`, { method: "DELETE" }); toast("Story deleted."); location.hash = "#studio"; }
+      catch (err) { st.notice = { tone: "error", text: err.message }; render(); }
+    }
     else if (what === "resolve") {
       await act(() => call(`/api/studio/stories/${id}/review/${el.dataset.v}/resolve`, { method: "POST" }), "Marked as reviewed.");
     }
@@ -476,7 +532,7 @@
       st.busy = false; await loadOverview(); loadList();
     } else if (what === "save-settings") {
       const body = {};
-      root.querySelectorAll("[data-cfg]:not(:disabled)").forEach((i) => {
+      root.querySelectorAll("#srSettings [data-cfg]:not(:disabled)").forEach((i) => {
         const path = i.dataset.cfg.split(".");
         const v = i.type === "checkbox" ? i.checked : i.type === "number" ? Number(i.value) : i.value;
         let o = body; path.slice(0, -1).forEach((k) => { o = o[k] = o[k] || {}; }); o[path[path.length - 1]] = v;

@@ -173,28 +173,6 @@ def test_only_confirmed_lineups_are_posted():
     assert detect_live.lineup_alerts(games(), fd, ROSTERS, ctx(), config.DEFAULTS, NOW)[0]["facts"]["verified"] is False
 
 
-def test_tournament_updates():
-    sf = [{"id": "c1", "scheduled_start": iso(NOW + timedelta(days=2)), "status_state": "pre", "visitor_abbreviation": "BOS",
-           "home_abbreviation": "ATL", "special": {"kind": "nba_cup", "label": "NBA Cup · Semifinal"}},
-          {"id": "c2", "scheduled_start": iso(NOW + timedelta(days=2)), "status_state": "pre", "visitor_abbreviation": "SAS",
-           "home_abbreviation": "MEM", "special": {"kind": "nba_cup", "label": "NBA Cup · Semifinal"}}]
-    qf = {"id": "q1", "scheduled_start": iso(NOW - timedelta(hours=3)), "status_state": "final", "visitor_abbreviation": "SAS",
-          "home_abbreviation": "HOU", "special": {"kind": "nba_cup", "label": "NBA Cup · Quarterfinal"}}
-    b = box(game_id="q1", home=("HOU", 104), away=("SAS", 112))
-    ev = detect_live.tournament_events(sf + [qf], [b], ctx(), config.DEFAULTS, NOW)
-    by = {e["facts"]["sub"]: e["facts"] for e in ev}
-    year = by["cup_set"]["year"]
-    assert writer.template_write(by["cup_result"], "k")["caption"] == f"The Spurs beat the Rockets 112-104 to advance to the {year} NBA Cup Semifinals."
-    s = writer.template_write(by["cup_set"], "k")
-    assert s["caption"] == f"The {year} NBA Cup Semifinals are set:\n\nCeltics @ Hawks\nSpurs @ Grizzlies"
-    for f in by.values():
-        assert writer.check(writer.template_write(f, "k"), f, ([], ALL)) == []
-    po = {"id": "p1", "scheduled_start": iso(NOW), "status_state": "final", "visitor_abbreviation": "BOS", "home_abbreviation": "ATL",
-          "special": {"kind": "playoffs", "label": "Playoffs - Round 2, Game 3"}}
-    f = detect_live.tournament_events([po], [box(game_id="p1", home=("ATL", 99), away=("BOS", 120))], ctx(), config.DEFAULTS, NOW)[0]["facts"]
-    assert writer.template_write(f, "k")["caption"] == "The Celtics beat the Hawks 120-99 in Game 3 of Round 2."
-
-
 def test_new_top_seed_and_surprising_stretch():
     def st(rows):
         return [{"team": {"abbreviation": a}, "conference": "Western", "conference_rank": r, "wins": w, "losses": l} for a, r, w, l in rows]

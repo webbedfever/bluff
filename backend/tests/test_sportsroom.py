@@ -2,6 +2,7 @@
 X publishing (success, failure, unknown outcome, no duplicates) and the public Top Stories feed."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +11,7 @@ from sqlalchemy import select
 
 import db as db_module
 from accounts import router as accounts_router
-from models import Story, StoryEvent, StoryPublish
+from models import Story, StoryEvent, StoryPublish, utcnow
 from rate_limit import limiter
 from sportsroom import api, config, detect, service, writer, xclient
 from tests.test_groups import user
@@ -27,7 +28,7 @@ def line(pts, reb=2, ast=2, stl=0, blk=0, fgm=None, fga=None):
 
 
 def box(game_id="401", home=("LAL", 129), away=("NOP", 123), players=None, plays=None, final=True):
-    return {"game_id": game_id, "date": "2026-12-03T01:00:00Z", "final": final, "postseason": False,
+    return {"game_id": game_id, "date": (utcnow() - timedelta(hours=3)).isoformat() + "Z", "final": final, "postseason": False,
             "home": {"abbr": home[0], "name": TEAMS[home[0]]["name"], "score": home[1]},
             "away": {"abbr": away[0], "name": TEAMS[away[0]]["name"], "score": away[1]},
             "teams": players or {}, "plays": plays or []}

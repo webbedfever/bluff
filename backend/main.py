@@ -2051,6 +2051,19 @@ async def settlement_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    try:
+        # Sportsroom: the first start of this version begins detection from a clean slate (only what
+        # happens from now on is news), and stories past their expiry leave the site right away.
+        with SessionLocal() as db:
+            from sportsroom import detect as sportsroom_detect
+            started = sportsroom_detect.ensure_baseline(db)
+            sportsroom_service.expire_stories(db)
+            db.commit()
+            if started:
+                print(f"Sportsroom fresh start at {started['at']}: {started['events']} waiting events and "
+                      f"{started['drafts']} unreviewed drafts set aside")
+    except Exception as error:   # noqa: BLE001  never block startup
+        print(f"Sportsroom startup check failed: {error}")
     game_data.configure(
         games=lambda: list(games_cache),
         props=build_player_props,

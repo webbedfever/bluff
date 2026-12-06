@@ -1,0 +1,114 @@
+/* Bluff — website story graphics (Top Stories, the Stories page, story pages and the Studio's previews).
+ *
+ * Draws the "art" description the backend attaches to a published story: team logos and colors, the
+ * player's headshot, and the right trophy for tournament games. WEBSITE ONLY: X posts stay text-only and
+ * nothing here is ever sent to X.
+ *
+ * Formats (add new ones to FORMATS):
+ *   tournament  premium matchup card: trophy in the middle, visitor left, home right; 1 or 2 games
+ *   matchup     two teams split on the diagonal (injury reports)
+ *   player      headshot on the team's color with its logo (status updates, statline performances)
+ *
+ * Every graphic is 16:9 and sized in container units, so the same markup works from a 190px thumbnail
+ * to the large lead story. Missing pictures fall back gracefully (a logo shows the team's abbreviation,
+ * a headshot shows a plain silhouette).
+ */
+(function () {
+  "use strict";
+
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const hex = (c, fb) => (/^[0-9a-f]{6}$/i.test(String(c || "")) ? `#${c}` : fb);
+  const TROPHIES = { "nba-cup": "assets/trophies/nba-cup.webp", "larry-obrien": "assets/trophies/larry-obrien.webp" };
+
+  function luminance(h) {
+    const n = parseInt(h.slice(1), 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  }
+  // The team's main color, unless it's nearly black (then its second color, so the panel still reads as the team).
+  function teamColor(t) {
+    const a = hex(t && t.color, "#2a2d36");
+    const b = hex(t && t.alt_color, a);
+    return luminance(a) < 0.012 && luminance(b) > luminance(a) ? b : a;
+  }
+  function logoSrc(abbr) {
+    const file = (window.BluffTeamLogos || {})[abbr];
+    return file ? `assets/logos/${file}` : "";
+  }
+  function logo(t, cls) {
+    const src = logoSrc(t.abbr);
+    return `<span class="sa-logo ${cls || ""}${src ? "" : " is-missing"}"><b class="sa-logo__abbr">${esc(t.abbr)}</b>${src
+      ? `<img src="${esc(src)}" alt="${esc(t.name)}" loading="lazy" decoding="async" onerror="this.parentNode.classList.add('is-missing');this.remove()">` : ""}</span>`;
+  }
+  // ESPN's official headshot, sized down for the web (the original PNG is ~200 KB).
+  function headshotSrc(id) {
+    return `https://a.espncdn.com/combiner/i?img=/i/headshots/nba/players/full/${encodeURIComponent(id)}.png&w=640&h=465&cquality=90`;
+  }
+  const SILHOUETTE = `<svg class="sa-player__silhouette" viewBox="0 0 120 100" aria-hidden="true"><circle cx="60" cy="36" r="20"/><path d="M18 100c2-24 20-38 42-38s40 14 42 38z"/></svg>`;
+
+  /* ---------- tournament ---------- */
+  function gameRow(g, single) {
+    const away = teamColor(g.away), home = teamColor(g.home);
+    const mid = g.final
+      ? `<span class="sa-t__score"><b>${esc(g.away.score)}</b><i>–</i><b>${esc(g.home.score)}</b></span><span class="sa-t__time">Final</span>`
+      : `<span class="sa-t__at">@</span><span class="sa-t__time">${esc(g.time)}</span>`;
+    return `<div class="sa-t__game${single ? " sa-t__game--single" : ""}" style="--away:${away};--home:${home}">
+      <div class="sa-t__team sa-t__team--away">${logo(g.away, "sa-logo--t")}<span class="sa-t__name">${esc(g.away.short || g.away.name)}</span></div>
+      <div class="sa-t__mid">${mid}</div>
+      <div class="sa-t__team sa-t__team--home">${logo(g.home, "sa-logo--t")}<span class="sa-t__name">${esc(g.home.short || g.home.name)}</span></div>
+    </div>`;
+  }
+
+  function tournament(a) {
+    const games = (a.games || []).slice(0, 2);
+    if (!games.length) return "";
+    const single = games.length === 1;
+    const g0 = games[0];
+    const trophy = TROPHIES[a.trophy];
+    return `<div class="sa sa--tournament sa--t${games.length}" style="--away:${teamColor(g0.away)};--home:${teamColor(g0.home)}" role="img"
+        aria-label="${esc([a.competition, a.stage, a.date, ...games.map((g) => `${g.away.name} at ${g.home.name}`)].join(", "))}">
+      <span class="sa-t__wash" aria-hidden="true"></span>
+      ${trophy ? `<img class="sa-t__trophy" src="${esc(trophy)}" alt="" aria-hidden="true" decoding="async">` : ""}
+      <span class="sa-t__frame" aria-hidden="true"></span>
+      <header class="sa-t__head">
+        <span class="sa-t__comp">${esc(a.competition)}</span>
+        <span class="sa-t__stage">${esc(a.stage)}</span>
+      </header>
+      ${a.date ? `<span class="sa-t__date">${esc(a.date)}</span>` : ""}
+      <div class="sa-t__games">${games.map((g) => gameRow(g, single)).join("")}</div>
+      <span class="sa-t__brand" aria-hidden="true">BLUFF</span>
+    </div>`;
+  }
+
+  /* ---------- matchup (injury reports) ---------- */
+  function matchup(a) {
+    return `<div class="sa sa--matchup" style="--away:${teamColor(a.away)};--home:${teamColor(a.home)}" role="img"
+        aria-label="${esc(`${a.label || ""} ${a.away.name} at ${a.home.name}`)}">
+      <span class="sa-m__side sa-m__side--away"><i class="sa-m__abbr">${esc(a.away.abbr)}</i>${logo(a.away, "sa-logo--m")}</span>
+      <span class="sa-m__side sa-m__side--home"><i class="sa-m__abbr">${esc(a.home.abbr)}</i>${logo(a.home, "sa-logo--m")}</span>
+      <span class="sa-m__at" aria-hidden="true">@</span>
+      ${a.label ? `<span class="sa-chip">${esc(a.label)}${a.date ? ` <em>${esc(a.date)}</em>` : ""}</span>` : ""}
+    </div>`;
+  }
+
+  /* ---------- player (status updates, statlines) ---------- */
+  function player(a) {
+    const color = teamColor(a.team);
+    return `<div class="sa sa--player" style="--team:${color}" role="img" aria-label="${esc(`${a.player.name}, ${a.team.name}${a.label ? `, ${a.label}` : ""}`)}">
+      <span class="sa-p__mark" aria-hidden="true">${logoSrc(a.team.abbr) ? `<img src="${esc(logoSrc(a.team.abbr))}" alt="" decoding="async">` : ""}</span>
+      ${logo(a.team, "sa-logo--badge")}
+      <span class="sa-player">${SILHOUETTE}<img class="sa-player__shot" src="${esc(headshotSrc(a.player.id))}" alt="" loading="lazy" decoding="async"
+        onload="this.parentNode.classList.add('has-shot')" onerror="this.remove()"></span>
+      <span class="sa-p__info"><b class="sa-p__name">${esc(a.player.name)}</b>${a.label ? `<span class="sa-chip sa-chip--p">${esc(a.label)}</span>` : ""}</span>
+    </div>`;
+  }
+
+  const FORMATS = { tournament, matchup, player };
+
+  function html(art) {
+    if (!art || !FORMATS[art.type]) return "";
+    try { return FORMATS[art.type](art); } catch (e) { return ""; }
+  }
+
+  window.BluffStoryArt = { html, FORMATS, teamColor, headshotSrc };
+})();

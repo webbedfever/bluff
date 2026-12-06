@@ -144,7 +144,9 @@ def _slate(games, now):
             continue
         if g.get("status_state") not in (None, "", "pre", "scheduled"):
             continue
-        if g.get("home_abbreviation") and g.get("visitor_abbreviation"):
+        from sportsroom.detect import PLACEHOLDER_TEAMS
+        teams = [str(g.get(k) or "").strip().upper() for k in ("home_abbreviation", "visitor_abbreviation")]
+        if all(t and t not in PLACEHOLDER_TEAMS for t in teams):
             out.append((start, g))
     return sorted(out, key=lambda x: x[0])
 
@@ -314,37 +316,87 @@ def _cup_stage(label):
     return m.group(1).lower() if m else None
 
 
+CUP_STAGE_LABEL = {"quarterfinal": "Quarterfinals", "semifinal": "Semifinals", "championship": "Championship", "final": "Championship"}
+COMPETITION = {"nba_cup": "NBA Cup", "play_in": "Play-In Tournament", "playoffs": "NBA Playoffs"}
+
+
+def _stage(kind, label):
+    """(stage key, display label) for a tournament game; (None, None) for an NBA Cup group-stage game."""
+    if kind == "nba_cup":
+        st = _cup_stage(label)
+        return (st, CUP_STAGE_LABEL[st]) if st else (None, None)
+    if kind == "play_in":
+        return "play_in", "Play-In Tournament"
+    game = re.search(r"Game (\d+)", label or "")
+    rnd = re.search(r"Round (\d+)", label or "")
+    where = "NBA Finals" if "Finals" in (label or "") else f"Round {rnd.group(1)}" if rnd else "Playoffs"
+    return "playoffs", f"{where}, Game {game.group(1)}" if game else where
+
+
+def _et(start):
+    return start.replace(tzinfo=timezone.utc).astimezone(ET)
+
+
+def _time_et(start):
+    d = _et(start)
+    return f"{d.strftime('%I').lstrip('0')}:{d.strftime('%M')} {d.strftime('%p')} ET"
+
+
+def _date_label(start):
+    d = _et(start)
+    return f"{d.strftime('%a').upper()}, {d.strftime('%b').upper()} {d.day}"
+
+
+def _side(ctx, abbr, score=None):
+    out = _team(ctx, abbr)
+    if score is not None:
+        out["score"] = score
+    return out
+
+
 def tournament_events(games, boxes, ctx, cfg, now):
+    """NBA Cup knockout games, the Play-In and the playoffs.
+
+    Results: one story per finished game (both teams real, whole-number scores).
+    Previews: posted as the games approach (within preview_hours_before of tip-off), never with a
+    placeholder team. Exactly two games of one competition on one day share one story; one game gets its
+    own; a day with three or more gets one story per game, so no matchup is ever left out."""
+    from sportsroom.detect import real_team, score as whole
     T = cfg["tournament"]
     if not T["enabled"]:
         return []
     out = []
     finals = {b["game_id"]: b for b in boxes}
-    by_stage = {}
+    days = {}
     for g in games or []:
         sp = g.get("special") or {}
         kind, label = sp.get("kind"), sp.get("label") or ""
-        if kind not in ("nba_cup", "play_in", "playoffs"):
+        if kind not in COMPETITION:
             continue
+        stage, stage_label = _stage(kind, label)
+        if not stage:
+            continue                                         # NBA Cup group stage: an ordinary game
         start = _utc(g.get("scheduled_start"))
-        year = (start or now).year
-        if kind == "nba_cup" and g.get("status_state") != "final" and _cup_stage(label) in ("semifinal", "championship", "final"):
-            by_stage.setdefault((year, _cup_stage(label)), []).append(g)
-        box = finals.get(str(g["id"]))
-        if not box:
+        if start is None:
             continue
-        hs, as_ = box["home"].get("score"), box["away"].get("score")
-        if hs is None or as_ is None or hs == as_:
+        confirmed = real_team(ctx, g.get("visitor_abbreviation")) and real_team(ctx, g.get("home_abbreviation"))
+        if g.get("status_state") in (None, "", "pre", "scheduled"):
+            days.setdefault((kind, _et(start).date()), []).append((start, g, stage, stage_label, confirmed))
+        box = finals.get(str(g["id"]))
+        if not box or not confirmed:
+            continue
+        hs, as_ = whole(box["home"].get("score")), whole(box["away"].get("score"))
+        if hs is None or as_ is None or hs == as_ or not (real_team(ctx, box["home"]["abbr"]) and real_team(ctx, box["away"]["abbr"])):
             continue
         win, lose = (box["home"], box["away"]) if hs > as_ else (box["away"], box["home"])
         facts = {"kind": "tournament", "final": True, "date": box["date"], "game_id": box["game_id"], "event": kind,
-                 "label": label, "year": year, "winner": _team(ctx, win["abbr"]), "loser": _team(ctx, lose["abbr"]),
+                 "competition": COMPETITION[kind], "stage": stage, "stage_label": stage_label, "label": label,
+                 "year": start.year, "date_label": _date_label(start),
+                 "winner": _team(ctx, win["abbr"]), "loser": _team(ctx, lose["abbr"]),
+                 "away": _side(ctx, box["away"]["abbr"], as_), "home": _side(ctx, box["home"]["abbr"], hs),
                  "score": {"winner": max(hs, as_), "loser": min(hs, as_)}, "verified": True, "verify_notes": []}
         if kind == "nba_cup":
-            stage = _cup_stage(label)
-            if not stage:
-                continue                                     # a group-stage game: an ordinary result
-            facts.update(sub="cup_result", stage=stage, next_round=NEXT_CUP_ROUND.get(stage))
+            facts.update(sub="cup_result", next_round=NEXT_CUP_ROUND.get(stage))
         elif kind == "play_in":
             facts.update(sub="play_in")
         else:
@@ -352,15 +404,30 @@ def tournament_events(games, boxes, ctx, cfg, now):
             facts.update(sub="playoff_game", game_number=int(m.group(1)) if m else None)
         out.append({"dedupe_key": f"tournament:{box['game_id']}", "kind": "tournament", "score": 92, "game_id": box["game_id"],
                     "player_id": None, "team_abbr": win["abbr"], "facts": facts})
-    for (year, stage), gs in by_stage.items():
-        need = 2 if stage == "semifinal" else 1
-        if len(gs) != need:
-            continue
-        matchups = [{"away": _team(ctx, g["visitor_abbreviation"]), "home": _team(ctx, g["home_abbreviation"])} for g in gs]
-        facts = {"kind": "tournament", "sub": "cup_set", "final": True, "date": _iso(now), "event": "nba_cup", "year": year,
-                 "stage": stage, "matchups": matchups, "verified": True, "verify_notes": []}
-        out.append({"dedupe_key": f"tournament:cup_set:{year}:{stage}", "kind": "tournament", "score": 92, "game_id": None,
-                    "player_id": None, "team_abbr": None, "facts": facts})
+    if T.get("previews", True):
+        for (kind, _day), rows in days.items():
+            rows.sort(key=lambda r: r[0])
+            if len(rows) == 2 and all(r[4] for r in rows):
+                groups = [rows]                              # exactly two on one day: one story, both games
+            elif len(rows) == 2:
+                continue                                     # a team isn't decided yet: wait, never post half a day
+            else:
+                groups = [[r] for r in rows if r[4]]         # one game, or 3+: each game on its own
+            for group in groups:
+                first, last = group[0][0], group[-1][0]
+                if not (first - timedelta(hours=T["preview_hours_before"]) <= now <= first - timedelta(minutes=5)):
+                    continue
+                stage_label = group[0][3] if len({r[3] for r in group}) == 1 else None
+                gl = [{"game_id": str(g["id"]), "away": _team(ctx, g["visitor_abbreviation"]), "home": _team(ctx, g["home_abbreviation"]),
+                       "start": _iso(st), "time": _time_et(st), "stage_label": sl} for st, g, _, sl, _ in group]
+                facts = {"kind": "tournament", "sub": "preview", "final": True, "date": _iso(now), "event": kind,
+                         "competition": COMPETITION[kind], "stage": group[0][2], "stage_label": stage_label or group[0][3],
+                         "year": first.year, "day": _day_name(first), "date_label": _date_label(first), "games": gl,
+                         "valid_until": _iso(first), "relevant_until": _iso(last + timedelta(hours=3)),
+                         "verified": True, "verify_notes": []}
+                ids = "-".join(x["game_id"] for x in gl)
+                out.append({"dedupe_key": f"tournament:preview:{ids}", "kind": "tournament", "score": 91, "game_id": gl[0]["game_id"],
+                            "player_id": None, "team_abbr": gl[0]["home"]["abbr"], "facts": facts})
     return out
 
 

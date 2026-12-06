@@ -8,18 +8,18 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from accounts import StrictModel, admin_user
 from db import get_db
-from models import NewsItem, NewsSource, Story, StoryEvent, User
+from models import NewsItem, NewsSource, Story, StoryEvent, User, utcnow
 from rate_limit import enforce
-from sportsroom import config, news, service, writer, xclient
+from sportsroom import config, detect, news, service, writer, xclient
 
 router = APIRouter(prefix="/api", tags=["sportsroom"])
 
-STATUSES = ("draft", "approved", "publishing", "published", "failed", "rejected")
+STATUSES = ("draft", "approved", "publishing", "published", "failed", "rejected", "expired")
 
 
 def _story_or_404(db, story_id):
@@ -104,6 +104,10 @@ def overview(user: User = Depends(admin_user), db: Session = Depends(get_db)):
             "writer": {"setting": cfg.get("writer"), "using": writer.chosen_writer(cfg.get("writer", "auto")),
                        "available": writer.available_writers()},
             "config": cfg,
+            "paused": bool(cfg.get("auto_publish_paused")),
+            "baseline": (config.get_setting(db, detect.BASELINE_KEY) or {}).get("at"),
+            "pinned": next(({"id": s.id, "headline": s.headline} for s in db.scalars(
+                select(Story).where(Story.featured_at.is_not(None), *service.visible())).all()), None),
             # For the Auto-publishing settings: every category, its label and whether it can be automatic.
             "categories": [{"key": k, "label": label, "auto": bool((cfg.get("auto_publish") or {}).get(k))}
                            for k, (label, _) in service.CATEGORIES.items()]
@@ -170,9 +174,10 @@ def decision(story_id: int, body: DecisionBody, user: User = Depends(admin_user)
 
 
 @router.delete("/studio/stories/{story_id}")
-def delete_story(story_id: int, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+def delete_story(story_id: int, confirm: bool = False, user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Admins only (enforced here, not just hidden in the page). A published story needs ?confirm=true."""
     story = _story_or_404(db, story_id)
-    _run(lambda: service.delete(db, story, user))
+    _run(lambda: service.delete(db, story, user, confirm))
     db.commit()
     return Response(status_code=204)
 
@@ -254,6 +259,52 @@ def scan_now(request: Request, user: User = Depends(admin_user), db: Session = D
     return service.run_detection(db)
 
 
+# Sample stories for the Studio's Graphics tab: drawn by the real website code from Bluff's real team data.
+# A development fixture: never stored as stories, never published, never sent to X.
+SAMPLES = [
+    ("tournament-2", "Tournament update · NBA Cup (two games)", "Two NBA Cup games on the same day: one story, NBA Cup trophy",
+     "tournament", {"sub": "preview", "event": "nba_cup", "stage_label": "Semifinals", "date_label": "SAT, DEC 13",
+                    "games": [{"away": "BOS", "home": "ATL", "time": "5:30 PM ET"}, {"away": "SAS", "home": "MEM", "time": "9:00 PM ET"}]}),
+    ("tournament-1", "Tournament update · Playoffs (one game)", "A single playoff game: Larry O'Brien Trophy",
+     "tournament", {"sub": "preview", "event": "playoffs", "stage_label": "Round 2, Game 3", "date_label": "FRI, MAY 8",
+                    "games": [{"away": "BOS", "home": "NYK", "time": "7:30 PM ET"}]}),
+    ("injury-report", "Injury report", "Team vs. team injury report: both teams' logos and colors",
+     "matchup_injury_report", {"away": "MIL", "home": "UTA", "start": "2026-12-07T02:00:00Z"}),
+    ("player-status", "Player status update", "One player's status change: headshot, team logo and colors (sample status)",
+     "player_status", {"player": {"id": "5104157", "name": "Victor Wembanyama"}, "team": "SAS", "status_label": "Questionable", "change": "downgraded"}),
+    ("statline", "Player statline performance", "A big night: headshot, team logo and colors (sample statline)",
+     "scoring", {"player": {"id": "3945274", "name": "Luka Doncic"}, "team": "LAL", "line": {"pts": 45, "reb": 12, "ast": 11, "stl": 2, "blk": 1}}),
+]
+
+
+@router.get("/studio/art-samples")
+def art_samples(user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    from sportsroom import art
+    ctx = detect.live_context()
+    def t(abbr):
+        return dict(ctx.team_info(abbr))
+    out = []
+    for key, label, note, kind, f in SAMPLES:
+        f = json.loads(json.dumps(f))
+        for g in f.get("games") or []:
+            g["away"], g["home"] = t(g["away"]), t(g["home"])
+        for k in ("away", "home", "team"):
+            if isinstance(f.get(k), str):
+                f[k] = t(f[k])
+        drawn = art.for_story(kind, f)
+        if drawn:
+            out.append({"key": key, "label": label, "note": note, "art": drawn})
+    return {"samples": out}
+
+
+@router.post("/studio/fresh-start")
+def fresh_start(user: User = Depends(admin_user), db: Session = Depends(get_db)):
+    """Make now the detection baseline: nothing that happened before it is drafted or posted."""
+    out = detect.fresh_start(db, by=user.id)
+    db.commit()
+    return out
+
+
 @router.get("/studio/config")
 def get_config(user: User = Depends(admin_user), db: Session = Depends(get_db)):
     return {"config": config.load(db), "defaults": config.DEFAULTS}
@@ -273,11 +324,15 @@ def put_config(body: dict, user: User = Depends(admin_user), db: Session = Depen
 # =========================================================
 
 def _public():
-    return select(Story).where(Story.status == service.PUBLIC, Story.archived_at.is_(None))
+    return select(Story).where(*service.visible())
 
 
 @router.get("/stories")
-def top_stories(limit: int = 8, offset: int = 0, db: Session = Depends(get_db)):
+def top_stories(limit: int = 8, offset: int = 0, home: bool = False, db: Session = Depends(get_db)):
+    """The pinned story first, then the newest. home=true: the homepage's Top Stories (home_limit stories);
+    the Stories page pages through all of them."""
+    if home:
+        limit, offset = config.load(db)["home_limit"], 0
     limit, offset = max(1, min(limit, 30)), max(0, offset)
     featured_first = case((Story.featured_at.is_not(None), 0), else_=1)
     rows = db.scalars(_public().order_by(featured_first, Story.featured_at.desc(), Story.published_at.desc())
@@ -287,7 +342,7 @@ def top_stories(limit: int = 8, offset: int = 0, db: Session = Depends(get_db)):
 
 @router.get("/stories/{key}")
 def story_page(key: str, db: Session = Depends(get_db)):
-    q = select(Story).where(Story.status == service.PUBLIC)
+    q = select(Story).where(Story.status == service.PUBLIC, or_(Story.expires_at.is_(None), Story.expires_at > utcnow()))
     story = db.scalar(q.where(Story.id == int(key)) if key.isdigit() else q.where(Story.slug == key))
     if story is None:
         raise HTTPException(status_code=404, detail="Story not found.")

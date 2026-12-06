@@ -12,6 +12,10 @@ DEFAULTS = {
     "min_score": 55,              # an event needs this priority to become a draft
     "record_floor": 40,           # weaker events aren't even recorded
     "stale_hours": 36,            # events older than this are no longer worth a draft
+    "max_event_age_hours": 12,    # a development older than this is old news: recorded, never drafted
+    "story_ttl_hours": 72,        # published stories leave the site this long after publishing...
+                                  # ...unless they carry a later "relevant until" (upcoming tournament games)
+    "home_limit": 5,              # stories in the homepage's Top Stories (the pinned one first); the rest are on #stories
     "player": {
         "scoring_abs": 40,        # 40+ points is a story for anyone
         "breakout_min": 25,       # a breakout needs at least this many points…
@@ -40,13 +44,14 @@ DEFAULTS = {
         "enabled": True,
     },
     "lineups": {"enabled": True},                 # confirmed starting fives (PropLine)
-    "tournament": {"enabled": True},              # NBA Cup knockouts, Play-In, playoffs
+    "tournament": {"enabled": True, "previews": True, "preview_hours_before": 24},              # NBA Cup knockouts, Play-In, playoffs
     "standings": {"enabled": True, "min_games": 15},
     "records": {"enabled": True, "min_n": 8, "min_season_games": 15, "cooldown_days": 7},
     "timely_daily_cap": 100,      # time-sensitive stories (lineups, injuries, status) have their own daily cap
     # Publish without waiting for an admin, per category. A story only goes out by itself after passing
     # every check (verified data, fact check, fits one post, still timely, X connected); otherwise it
     # waits for approval like any other draft. News from reporters always needs an admin.
+    "auto_publish_paused": False,  # Kill Switch: nothing publishes by itself while on (category choices are kept)
     "auto_publish": {
         "lineups": True, "player_status": True, "injury_reports": True, "tournament": True,
         "standings": False, "records": False, "performances": False, "team_results": False,

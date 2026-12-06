@@ -9,12 +9,12 @@ mark, one per night), stored once in story_events, so nothing is covered twice.
 
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from models import StoryEvent, utcnow
+from models import Story, StoryEvent, utcnow
 
 STAT_KEYS = {"PTS": "pts", "REB": "reb", "AST": "ast", "STL": "stl", "BLK": "blk", "TO": "to", "MIN": "min", "+/-": "pm"}
 
@@ -24,6 +24,30 @@ def _int(value):
         return int(float(str(value).replace("+", "")))
     except (TypeError, ValueError):
         return None
+
+
+def score(value):
+    """A final score is a whole number: 102.0 and "102" both become 102 (None stays None)."""
+    if value is None or value == "":
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f.is_integer() else f
+
+
+# Not a team yet: tournament brackets list these until a game decides who plays.
+PLACEHOLDER_TEAMS = {"", "TBD", "TBA", "TBC", "UNK", "UNKNOWN", "NONE", "NULL", "N/A", "NA", "?", "W1", "W2"}
+
+
+def real_team(ctx, abbr):
+    """True only for an actual NBA team Bluff knows (never TBD/TBA or a bracket slot)."""
+    a = str(abbr or "").strip().upper()
+    if a in PLACEHOLDER_TEAMS or not re.fullmatch(r"[A-Z]{2,4}", a):
+        return False
+    info = ctx.team_info(a) or {}
+    return bool(info.get("name")) and info["name"].upper() != a
 
 
 def _pair(value):
@@ -62,8 +86,8 @@ def box_from_compact(game_id, compact):
         teams[t.get("team")] = players
     return {"game_id": str(game_id), "date": head.get("date"), "final": final,
             "postseason": bool(head.get("postseason")),
-            "home": {"abbr": home["abbr"], "name": home.get("name"), "score": home.get("score")},
-            "away": {"abbr": away["abbr"], "name": away.get("name"), "score": away.get("score")},
+            "home": {"abbr": home["abbr"], "name": home.get("name"), "score": score(home.get("score"))},
+            "away": {"abbr": away["abbr"], "name": away.get("name"), "score": score(away.get("score"))},
             "teams": teams, "plays": compact.get("plays") or []}
 
 
@@ -352,17 +376,87 @@ def game_date(iso):
 # Recording (idempotent)
 # ---------------------------------------------------------
 
-def record(db, events, cfg):
-    """Store new events at or above the floor. Returns the newly stored rows. Re-running stores nothing twice."""
+# ---------------------------------------------------------
+# Fresh start: only developments from the baseline on are news
+# ---------------------------------------------------------
+
+BASELINE_KEY = "detection_baseline"
+
+
+def _when(value):
+    if not value:
+        return None
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d.replace(tzinfo=None) - (d.utcoffset() or timedelta(0)) if d.tzinfo else d
+
+
+def baseline(db):
+    """The moment detection started from a clean slate (None before the first fresh start)."""
+    from sportsroom import config
+    return _when((config.get_setting(db, BASELINE_KEY) or {}).get("at"))
+
+
+def fresh_start(db, now=None, by=None):
+    """Make *now* the baseline. Anything that happened before it is never drafted or posted: waiting events are
+    set aside and the detector's unreviewed drafts are rejected (kept, restorable). Published stories and all
+    history are untouched."""
+    from sportsroom import config
+    now = now or utcnow()
+    config.put_setting(db, BASELINE_KEY, {"at": now.isoformat() + "Z", "by": by})
+    waiting = db.scalars(select(StoryEvent).where(StoryEvent.status == "new")).all()
+    for row in waiting:
+        row.status, row.reason = "skipped", "Before the fresh start: not new"
+    drafts = db.scalars(select(Story).where(Story.status.in_(("draft", "approved")), Story.created_by.is_(None))).all()
+    for story in drafts:
+        story.status, story.rejected_at, story.reject_reason = "rejected", now, "Fresh start: detected before the new baseline"
+    return {"at": now.isoformat() + "Z", "events": len(waiting), "drafts": len(drafts)}
+
+
+def ensure_baseline(db):
+    """Run once after this system is deployed: the first start gets a fresh slate."""
+    if baseline(db) is None:
+        return fresh_start(db, by="deploy")
+    return None
+
+
+def occurred_at(event):
+    """When the development itself happened: the game for game stories, detection time for state changes."""
+    f = event.get("facts") or {}
+    return _when(f.get("occurred_at") or f.get("date"))
+
+
+def too_old(event, cfg, base, now):
+    """Why this event isn't news any more (None if it is)."""
+    when = occurred_at(event)
+    if when is None:
+        return None
+    if base is not None and when < base:
+        return "Before the fresh start: not new"
+    if (now - when).total_seconds() > cfg["max_event_age_hours"] * 3600:
+        return f"Old news: it happened {int((now - when).total_seconds() // 3600)}h ago"
+    return None
+
+
+def record(db, events, cfg, now=None):
+    """Store new events at or above the floor. Returns the newly stored rows. Re-running stores nothing twice.
+    Old news (before the fresh start, or older than max_event_age_hours) is stored as skipped, so it is
+    never drafted and never comes back as "new"."""
+    now = now or utcnow()
+    base = baseline(db)
     fresh = []
     known = set(db.scalars(select(StoryEvent.dedupe_key).where(StoryEvent.dedupe_key.in_([e["dedupe_key"] for e in events]))).all()) if events else set()
     for e in events:
         if e["score"] < cfg["record_floor"] or e["dedupe_key"] in known:
             continue
+        reason = too_old(e, cfg, base, now)
+        if reason is None and e["score"] < cfg["min_score"]:
+            reason = f"Below the priority bar ({e['score']} < {cfg['min_score']})"
         row = StoryEvent(dedupe_key=e["dedupe_key"], kind=e["kind"], score=e["score"], game_id=e["game_id"],
                          player_id=e["player_id"], team_abbr=e["team_abbr"], facts_json=json.dumps(e["facts"]),
-                         status="new" if e["score"] >= cfg["min_score"] else "skipped",
-                         reason=None if e["score"] >= cfg["min_score"] else f"Below the priority bar ({e['score']} < {cfg['min_score']})")
+                         status="new" if reason is None else "skipped", reason=reason)
         try:
             with db.begin_nested():
                 db.add(row)

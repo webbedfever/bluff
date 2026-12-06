@@ -877,7 +877,10 @@ class Story(Base):
     review_json: Mapped[str] = mapped_column(Text, default="[]", server_default=sa_text("'[]'"))                # flags an admin must look at
     follow_up_of: Mapped[int | None] = mapped_column(Integer, nullable=True)     # earlier published story this updates
     x_thread_mode: Mapped[str] = mapped_column(String(12), default="reply", server_default=sa_text("'reply'"))  # reply · standalone
-    featured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    featured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # the pinned Top Story (one at a time)
+    # When a published story leaves the site: 72h after publishing by default, later for upcoming games
+    # (until they've been played). Expired stories are kept (status "expired") but never shown publicly.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)   # None = the Sportsroom
     approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

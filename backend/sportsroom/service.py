@@ -12,10 +12,10 @@ import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from models import Story, StoryEvent, StoryPublish, StoryRevision, utcnow
-from sportsroom import config, detect, writer, xclient
+from sportsroom import art, config, detect, writer, xclient
 
 EDITABLE = ("headline", "description", "caption", "hashtags")
 PUBLIC = "published"
@@ -82,7 +82,8 @@ def _apply_text(story, draft):
 # Categories and automatic publishing
 # ---------------------------------------------------------
 
-AUTO = SimpleNamespace(id="auto")          # who approved/published when nobody had to press a button
+AUTO = SimpleNamespace(id="auto")
+PAUSED = "automatic posting is paused (Kill Switch)"          # who approved/published when nobody had to press a button
 
 # Category -> (label, story kinds). The Settings page lists these; "news" is never automatic.
 CATEGORIES = {
@@ -114,6 +115,8 @@ def auto_blockers(db, story, cfg):
         return ["this kind of story always needs an admin"]
     if not (cfg.get("auto_publish") or {}).get(cat):
         return ["automatic publishing is off for this category"]
+    if cfg.get("auto_publish_paused"):                 # Kill Switch: overrides every category; choices are kept
+        return [PAUSED]
     reasons = []
     facts = json.loads(story.facts_json or "{}")
     if facts.get("verified") is False or (facts.get("verified") is None and not facts.get("final")):
@@ -126,6 +129,9 @@ def auto_blockers(db, story, cfg):
     reasons += quality_problems(story, db)
     if story.writer != "template" and not str(story.writer).startswith(("anthropic", "openai")):
         reasons.append("unknown writer")
+    if story.caption.strip() and db.scalar(select(Story.id).where(Story.id != story.id, Story.caption == story.caption,
+                                                                   Story.status.in_((PUBLIC, "publishing", "expired")))):
+        reasons.append("the same post has already been published")
     if not xclient.mode(db):
         reasons.append("X isn't connected")
     return reasons
@@ -136,7 +142,7 @@ def auto_publish(db, story, cfg):
     Returns True if it went out. Never raises: a story that can't go out stays a draft with a note."""
     reasons = auto_blockers(db, story, cfg)
     if reasons:
-        if reasons != ["automatic publishing is off for this category"] and reasons != ["this kind of story always needs an admin"]:
+        if reasons not in (["automatic publishing is off for this category"], ["this kind of story always needs an admin"]):
             flags = json.loads(story.review_json or "[]")
             flags.append({"text": "Not published automatically: " + "; ".join(reasons)[:400], "blocking": False, "auto": True})
             story.review_json = json.dumps(flags)
@@ -229,6 +235,7 @@ def run_detection(db, limit=None):
     except Exception as error:   # noqa: BLE001  never let a news source stop game stories
         print(f"Sportsroom news error: {error}")
     detect.expire_stale(db, cfg)
+    expire_stories(db)
     db.commit()
     return {"recorded": len(recorded), "drafted": draft_pending(db, cfg, limit)}
 
@@ -344,8 +351,11 @@ def decide(db, story, user, action, reason=None):
         if story.status != "rejected":
             raise StudioError("Only rejected stories can be restored.")
         story.status, story.rejected_at, story.reject_reason = "draft", None, None
-    elif action == "feature":
+    elif action == "feature":                        # pin as the Top Story; replaces any other pin
         _need_public(story)
+        if story.archived_at is not None or (story.expires_at is not None and story.expires_at <= now):
+            raise StudioError("Archived or expired stories can't be pinned.")
+        db.execute(update(Story).where(Story.id != story.id, Story.featured_at.is_not(None)).values(featured_at=None))
         story.featured_at = now
     elif action == "unfeature":
         story.featured_at = None
@@ -365,12 +375,18 @@ def _need_public(story):
         raise StudioError("Only published stories can be featured or archived.")
 
 
-def delete(db, story, user):
-    if story.status not in ("draft", "rejected"):
-        raise StudioError("Only drafts and rejected stories can be deleted.")
-    log(db, story.id, "delete", user.id, "headline", story.headline, None)
+def delete(db, story, user, confirm=False):
+    """Drafts and rejected stories delete straight away. A story that is (or was) on the site needs confirm=True:
+    it is removed for good from Top Stories, the Stories page and its own page (its X post stays on X).
+    The event is set aside so the detector never drafts it again."""
+    if story.status in ("publishing",):
+        raise StudioError("This story is being published right now. Try again in a moment.", 409)
+    if story.status not in ("draft", "rejected") and not confirm:
+        raise StudioError("Deleting a published story needs confirmation.", 409)
+    log(db, story.id, "delete", user.id, "headline", story.headline, story.status)
     if story.event_id:
-        db.execute(update(StoryEvent).where(StoryEvent.id == story.event_id).values(status="skipped", reason="Draft deleted", story_id=None))
+        db.execute(update(StoryEvent).where(StoryEvent.id == story.event_id)
+                   .values(status="skipped", reason="Draft deleted" if story.status in ("draft", "rejected") else "Story deleted", story_id=None))
     db.delete(story)
 
 
@@ -392,6 +408,8 @@ def quality_problems(story, db=None):
         draft = {"headline": story.headline, "description": story.description, "caption": story.caption,
                  "hashtags": (story.hashtags or "").split()}
         problems += [f"text check: {p}" for p in writer.check(draft, facts, limit=limit)]
+    else:                                  # manual stories: no source facts, but never a placeholder or a "102.0" score
+        problems += [f"text check: {p}" for p in writer.incomplete(" \n ".join([story.headline or "", story.description or "", story.caption or ""]))]
     if story.data_state != "final" and "live" not in (story.headline + story.caption).lower():
         problems.append("built on live numbers but doesn't say it's live")
     return problems
@@ -488,7 +506,7 @@ def publish(db, story_id, user, confirm_retry=False):
         raise StudioError("Something went wrong while publishing. Check the X account before retrying.", 502)
     url = xclient.post_url(post_id)
     attempt.status, attempt.post_id, attempt.post_url, attempt.finished_at = "sent", post_id, url, utcnow()
-    _mark_published(story, user, post_id, url)
+    _mark_published(story, user, post_id, url, db)
     log(db, story_id, "publish", user.id, None, None, url)
     db.commit()
     return story
@@ -506,14 +524,53 @@ def record_manual_post(db, story, user, url):
     post_id = m.group(1) or m.group(2)
     db.execute(update(StoryPublish).where(StoryPublish.story_id == story.id, StoryPublish.status == "unknown")
                .values(status="sent", post_id=post_id, post_url=url.strip(), finished_at=utcnow(), error="Recorded by an admin"))
-    _mark_published(story, user, post_id, url.strip())
+    _mark_published(story, user, post_id, url.strip(), db)
     log(db, story.id, "publish_recorded", user.id, None, None, url.strip())
 
 
-def _mark_published(story, user, post_id, url):
+def _mark_published(story, user, post_id, url, db=None):
     now = utcnow()
     story.status, story.x_post_id, story.x_url = PUBLIC, post_id, url
     story.published_by, story.published_at, story.updated_at = user.id, now, now
+    story.expires_at = expiry_for(story, config.load(db)["story_ttl_hours"] if db is not None else 72)
+
+
+# ---------------------------------------------------------
+# Expiration (automatic) — separate from deletion (an admin's choice)
+# ---------------------------------------------------------
+
+def expiry_for(story, ttl_hours=72):
+    """72 hours after publishing; a story about games still to be played (relevant_until) stays until
+    those games are done, even past 72 hours, and then expires too."""
+    base = (story.published_at or utcnow()) + timedelta(hours=ttl_hours)
+    until = json.loads(story.facts_json or "{}").get("relevant_until")
+    if until:
+        try:
+            return datetime.fromisoformat(until.replace("Z", ""))
+        except ValueError:
+            return base
+    return base
+
+
+def expire_stories(db, now=None):
+    """Take expired stories off the site: status "expired", no pin. Stories published before expiry existed
+    get their expiry first. Safe to run any time (and after restarts): the public lists also filter on
+    expires_at, so nothing expired shows even between runs."""
+    now = now or utcnow()
+    ttl = config.load(db)["story_ttl_hours"]
+    for story in db.scalars(select(Story).where(Story.status == PUBLIC, Story.expires_at.is_(None))).all():
+        story.expires_at = expiry_for(story, ttl)
+    due = db.scalars(select(Story).where(Story.status == PUBLIC, Story.expires_at <= now)).all()
+    for story in due:
+        story.status, story.featured_at, story.updated_at = "expired", None, now
+        log(db, story.id, "expire", AUTO.id, None, None, None)
+    return len(due)
+
+
+def visible():
+    """Stories the public may see: published, not archived, not expired."""
+    now = utcnow()
+    return (Story.status == PUBLIC, Story.archived_at.is_(None), or_(Story.expires_at.is_(None), Story.expires_at > now))
 
 
 # ---------------------------------------------------------
@@ -541,6 +598,7 @@ def public_payload(story, full=False):
     out = {"id": story.id, "slug": story.slug, "kind": story.kind, "headline": story.headline,
            "excerpt": (story.description or "")[:220], "poster": poster_url(story), "players": refs.get("players", []),
            "teams": refs.get("teams", []), "published_at": _iso(story.published_at), "featured": story.featured_at is not None,
+           "pinned": story.featured_at is not None, "expires_at": _iso(story.expires_at), "art": art.for_story(story.kind, facts),
            "x_url": story.x_url, "category": CATEGORY.get(story.kind, "Sportsroom"),
            # Posts are text only now: the site shows the post itself where older stories showed a poster.
            "post_text": writer.caption_with_tags(story.caption, (story.hashtags or "").split()) if story.status == PUBLIC else None}

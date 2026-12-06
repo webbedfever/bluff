@@ -354,16 +354,31 @@ def _playoff_phrase(label):
     return f"Game {game.group(1)} of {where}" if game else where
 
 
+def _whole(n):
+    """Scores are whole numbers: 102.0 -> 102."""
+    try:
+        f = float(n)
+    except (TypeError, ValueError):
+        return n
+    return int(f) if f.is_integer() else f
+
+
 def _tournament_write(facts, key, recent, limit=CAPTION_MAX):
     sub = facts["sub"]
-    if sub == "cup_set":
-        stage = "Semifinals" if facts["stage"] == "semifinal" else "Championship"
-        rows = [f"{_short(m['away'])} @ {_short(m['home'])}" for m in facts["matchups"]]
-        line = f"The {facts['year']} NBA Cup {stage} {'are' if stage == 'Semifinals' else 'is'} set:\n\n" + "\n".join(rows)
-        return {"headline": f"NBA Cup {stage} set: " + ", ".join(rows), "description": line.replace("\n\n", " ").replace("\n", ", "),
-                "caption": line, "hashtags": []}
+    if sub == "preview":
+        games = facts["games"]
+        title = facts["stage_label"] if facts["event"] != "nba_cup" else f"NBA Cup {facts['stage_label']}"
+        if facts["event"] == "playoffs" and not title.startswith("NBA Finals"):
+            title = f"NBA Playoffs, {title}"
+        rows = [f"{_short(g['away'])} @ {_short(g['home'])}" for g in games]
+        if len(games) == 1:
+            line = f"{title}: {rows[0]}, {facts['day']} at {games[0]['time']}."
+        else:
+            line = f"{title}, {facts['day']}:\n\n" + "\n".join(f"{r}, {g['time']}" for r, g in zip(rows, games))
+        return {"headline": f"{title}: {', '.join(rows)}"[:HEADLINE_MAX],
+                "description": line.replace(":\n\n", ": ").replace("\n", "; "), "caption": line, "hashtags": []}
     w, l, sc = _short(facts["winner"]), _short(facts["loser"]), facts["score"]
-    score = f"{sc['winner']}-{sc['loser']}"
+    score = f"{_whole(sc['winner'])}-{_whole(sc['loser'])}"
     if sub == "cup_result" and facts.get("next_round"):
         line = f"The {w} beat the {l} {score} to advance to the {facts['year']} NBA Cup {facts['next_round']}."
         head = f"{w} advance to the NBA Cup {facts['next_round']}"
@@ -669,6 +684,26 @@ def verified_quotes(text, facts):
     return out
 
 
+# Text that means a piece of the story is missing. A post waits for the real value instead.
+PLACEHOLDER = re.compile(r"\b(?:TBD|TBA|TBC|N/A|unknown|undefined|null|NaN|lorem ipsum)\b|\?\s*@|@\s*\?|\{[a-z_]+\}|\[[A-Z_ ]+\]", re.I)
+DECIMAL_SCORE = re.compile(r"\b\d+\.\d+\s*[-–]\s*\d+(?:\.\d+)?\b|\b\d+\s*[-–]\s*\d+\.\d+\b")
+
+
+def incomplete(text):
+    """Placeholders (TBD, unknown, template slots, a bare 'None' where a name belongs) and scores with decimals.
+    A line that is exactly 'None' is the injury report's 'no one listed' and is fine."""
+    problems = []
+    hits = {m.group(0).strip() for m in PLACEHOLDER.finditer(text)}
+    for line in text.split("\n"):
+        if line.strip() != "None" and re.search(r"\bNone\b", line):
+            hits.add("None")
+    if hits:
+        problems.append("contains a placeholder or missing value: " + ", ".join(sorted(hits))[:80])
+    if DECIMAL_SCORE.search(text):
+        problems.append("a score has decimals (scores are whole numbers)")
+    return problems
+
+
 def check(draft, facts, known=None, limit=CAPTION_MAX):
     """Problems with a draft, or [] if it may be used."""
     problems = []
@@ -688,6 +723,7 @@ def check(draft, facts, known=None, limit=CAPTION_MAX):
     if not cap or x_length(full_caption) > limit:
         problems.append(f"caption must be 1-{limit} characters on X (with hashtags)")
     text = " \n ".join([head, desc, cap])
+    problems += incomplete(text)
     fact_lower = json.dumps(facts, ensure_ascii=False).lower()
     quotes = verified_quotes(text, facts)
     if any(not ok for _, ok in quotes):
