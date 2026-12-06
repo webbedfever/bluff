@@ -20,7 +20,7 @@
   const KIND = { triple_double: "Triple-double", scoring: "Scoring", breakout: "Breakout", efficient: "Efficiency", big_double: "Double-double",
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
-    news_signing: "Signing (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News" };
+    news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,
     notice: null, form: null, showSettings: false, showX: false, news: null, photos: null, pick: null, picks: [], creating: false, preview: "x", xNotice: null };

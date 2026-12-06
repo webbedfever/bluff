@@ -37,7 +37,8 @@ def _rx(words):
 
 
 PROMO = _rx([r"tune in", r"watch(?:ing)? (?:live|now|here|tonight)", r"live on", r"(?:join|joined|joining) (?:me|us|@\w+)",
-             r"on (?:@?\w+ )?(?:sportscenter|nba countdown|nba today|get up|first take|inside the nba|the pat mcafee show|mcafee)",
+             r"(?:on|for|during) (?:@?\w+ )?(?:sportscenter|nba countdown|nba today|get up|first take|inside the nba|the pat mcafee show|mcafee|the hoop collective|the starters)",
+             r"details for", r"more (?:on|at|here)", r"(?:read|watch|listen)(?: more)?:",
              r"podcast", r"episode", r"subscribe", r"my (?:latest|full) (?:story|report|piece|column)", r"full (?:story|details|report) (?:at|on|here)",
              r"(?:story|column|piece) (?:at|for|on) (?:@?espn|the athletic|nytimes)", r"breaking down", r"discuss(?:ed|es|ing)?",
              r"appear(?:ed|s|ing)? on", r"sit-?down", r"interview", r"in studio", r"preview(?:ing)?", r"giveaway", r"promo code",
@@ -65,7 +66,11 @@ STAGES = [  # first match wins
 # Words that claim more certainty than a softer report: allowed in a draft only if the report uses them.
 CERTAIN = [r"traded", r"has been traded", r"completed", r"finalized", r"official(?:ly)?", r"signed", r"has agreed", r"agreed",
            r"will return", r"returned", r"cleared", r"is available", r"will play", r"done deal", r"confirmed"]
-BASE = {"transaction": 80, "signing": 62, "injury": 66, "return": 64, "other": 45}
+COACHING = _rx([r"fir(?:e|es|ed|ing)", r"dismiss(?:ed|es|ing)?", r"part(?:ed|ing|s)? ways", r"(?:head|interim) coach\w*", r"coaching (?:staff|search|change)",
+                r"hir(?:e|es|ed|ing)", r"named (?:the )?(?:new )?(?:head coach|coach|president|general manager|gm)", r"general manager",
+                r"front office", r"president of basketball operations", r"resign(?:s|ed|ing)?", r"step(?:s|ped|ping)? down",
+                r"candidate", r"finalists?", r"interview(?:ed|s|ing)? for"])
+BASE = {"transaction": 80, "coaching": 76, "signing": 62, "injury": 66, "return": 64, "other": 45}
 URL = re.compile(r"https?://\S+")
 
 
@@ -77,7 +82,7 @@ def classify(text, extra_block=()):
     for word in extra_block or ():
         if word and word.lower() in t.lower():
             return "promo", None, f"Matches a blocked phrase ({word})."
-    hard = TRANSACTION.search(t) or SIGNING.search(t) or INJURY.search(t) or RETURN.search(t)
+    hard = TRANSACTION.search(t) or SIGNING.search(t) or INJURY.search(t) or RETURN.search(t) or COACHING.search(t)
     promo = PROMO.search(t)
     if promo and not (hard and re.search(r"\bsources?\b|\bper\b|\bannounced\b", t, re.I)):
         return "promo", None, f"Promotion or commentary (\"{promo.group(0)}\")."
@@ -93,6 +98,8 @@ def classify(text, extra_block=()):
         cat = "signing"
     elif INJURY.search(t):
         cat = "injury"
+    elif COACHING.search(t) and re.search(r"\b(?:coach\w*|general manager|gm|front office|president)\b", t, re.I):
+        cat = "coaching"
     else:
         return "other", stage, "Not a transaction, signing, injury or return."
     if cat in ("injury",):
@@ -193,7 +200,7 @@ def relevance(category, stage, player, directory):
         score += int(min(float(ppg), 32) * 0.8)
         if float(ppg) >= 20:
             score += 6
-    elif not player:
+    elif not player and category != "coaching":
         score -= 10
     return int(score)
 
@@ -224,6 +231,18 @@ def template_draft(facts):
         else:
             line = f"A trade involving {name} is being finalized" + (f", with the {_short(to)} as the destination" if to else "") + "."
             head = f"Trade news: {name}"
+    elif cat == "coaching":
+        team = _short(facts.get("team")) or "team"
+        src = facts.get("source_text") or ""
+        if re.search(r"\bfir(?:e|es|ed|ing)\b|\bdismiss", src, re.I):
+            line = f"The {team} have fired their head coach."
+            head = f"{team} make a coaching change"
+        elif re.search(r"\bhir(?:e|es|ed|ing)\b|\bnamed\b", src, re.I):
+            line = f"The {team} have a new hire on the bench or in the front office."
+            head = f"{team} make a hire"
+        else:
+            line = f"Coaching and front office news from the {team}."
+            head = f"{team} coaching search update"
     elif cat == "signing":
         head = f"Contract news: {name}"
         line = f"Contract news for {name}" + (f" and the {_short(facts.get('team'))}" if facts.get("team") else "") + "."
@@ -346,6 +365,25 @@ def process(db, source, post, directory, cfg, now=None):
     earlier = db.scalars(select(NewsItem).where(NewsItem.event_key == item.event_key, NewsItem.story_id.is_not(None),
                                                 NewsItem.detected_at >= window, NewsItem.id != item.id).order_by(NewsItem.id.desc())).first()
     story = db.get(Story, earlier.story_id) if earlier else None
+    if story is None:
+        # Same event earlier in this batch, not drafted yet: fold this report into that pending event.
+        waiting = db.scalars(select(NewsItem).where(NewsItem.event_key == item.event_key, NewsItem.status == "queued",
+                                                    NewsItem.detected_at >= window, NewsItem.id != item.id).order_by(NewsItem.id)).first()
+        ev = db.scalar(select(StoryEvent).where(StoryEvent.dedupe_key == f"news:{source.platform}:{waiting.external_id}",
+                                                StoryEvent.status == "new")) if waiting else None
+        if ev is not None:
+            pending = json.loads(ev.facts_json)
+            changed = category != "coaching" and (pending.get("stage"), pending.get("status_word")) != (stage, facts.get("status_word"))
+            pending["source_text"] += ("\n\n[Later report] " if changed else "\n\n[Also reported] ") + facts["source_text"]
+            pending.setdefault("extra_sources", []).append({k: src[k] for k in ("reporter", "handle", "url", "published_at", "detected_at")})
+            if changed:
+                pending["stage"], pending["status_word"] = stage, facts.get("status_word")
+                pending.setdefault("_review", []).append({"text": "Two reports in a row gave different statuses; the draft follows the later one. "
+                                                                  "Check both before approving.", "blocking": True})
+            ev.facts_json = json.dumps(pending)
+            item.status, item.reason = "merged", f"Same event as the post at {waiting.url}."
+            db.flush()
+            return item
     if story is None and player and category == "transaction":
         story = _roster_move_story(db, player["id"], window)
     if story is not None and story.status not in ("published", "rejected"):
@@ -390,7 +428,10 @@ def merge_into(db, story, item, facts, earlier):
                                "re-write it if it should say more (or credit the report).", "blocking": False})
         old.setdefault("reports", []).append({"text": facts["source_text"], "stage": facts.get("stage"), "url": facts["source"]["url"]})
     else:
-        before, after = (old.get("stage"), old.get("status_word")), (facts.get("stage"), facts.get("status_word"))
+        if story.kind == "news_coaching":
+            before = after = None          # details accumulate (interim coach, candidates); nothing to contradict
+        else:
+            before, after = (old.get("stage"), old.get("status_word")), (facts.get("stage"), facts.get("status_word"))
         if before != after:
             old["status_word"] = facts.get("status_word")
             before, after = " / ".join(x for x in before if x), " / ".join(x for x in after if x)
@@ -399,7 +440,7 @@ def merge_into(db, story, item, facts, earlier):
             old["stage"] = facts.get("stage")
             old["source_text"] = old.get("source_text", "") + "\n\n[Later report] " + facts["source_text"]
         else:
-            review.append({"text": f"Also reported at {facts['source']['url']} (same status).", "blocking": False})
+            review.append({"text": f"More reporting at {facts['source']['url']}: consider adding it to the story.", "blocking": False})
             old["source_text"] = old.get("source_text", "") + "\n\n[Also reported] " + facts["source_text"]
     story.facts_json = json.dumps(old)
     story.review_json = json.dumps(review)

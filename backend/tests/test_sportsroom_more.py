@@ -428,3 +428,37 @@ def test_news_endpoints_are_admin_only(client, outbox):  # noqa: F811
     assert client.patch(f"/api/studio/news/sources/{sid}", json={"enabled": True, "poll_minutes": 15}, headers=boss).json()["enabled"]
     assert client.post("/api/studio/news/poll", headers=boss).status_code == 409        # news switched off in settings
     assert client.post("/api/studio/news/sources", json={"handle": "@wojespn", "name": "Adrian Wojnarowski"}, headers=boss).status_code == 201
+
+
+# Posts written in the style of real reports (Bluff's own wording, not copies).
+CURRY = "Sources: Warriors guard Stephen Curry should be back Monday against the Pelicans; he is expected to return after nearly a month out with an abdominal tear."
+FIRED = "BREAKING: The Kings have fired head coach Doug Christie after a 2-19 start, sources tell ESPN. Assistant Mike Woodson takes over as interim head coach."
+SEARCH = "The Kings plan a broad search for a permanent coach after the season, sources added; Tom Thibodeau is expected to be a strong candidate."
+SHOW = "Details for NBA Today on the Kings coaching change and the search that comes next: https://t.co/abc"
+
+
+def test_coaching_changes_and_returns_are_news_and_tv_spots_are_not(db_url, monkeypatch):
+    db_module.init_db(db_url)
+    kings = {"abbr": "SAC", "name": "Sacramento Kings", "short": "Kings", "color": "5a2d81", "alt_color": "63727a"}
+    gsw = {"abbr": "GSW", "name": "Golden State Warriors", "short": "Warriors", "color": "1d428a", "alt_color": "ffc72c"}
+    d = news.Directory(players=DIRECTORY.players + [{"id": "77", "name": "Stephen Curry", "team": "GSW", "jersey": "30"}],
+                       teams=DIRECTORY.teams + [kings, gsw], ppg=lambda pid: {"77": 26.0}.get(pid))
+    assert news.classify(CURRY)[:2] == ("return", "expected")
+    assert news.classify(FIRED)[0] == "coaching" and news.classify(SEARCH)[0] == "coaching"
+    assert news.classify(SHOW)[0] == "promo"
+    monkeypatch.setattr(writer, "_known_names", lambda: ([p["name"] for p in d.players], [kings, gsw]))
+    cfg = cfg_news()
+    with db_module.SessionLocal() as db:
+        source = news_source(db)
+        results = [news.process(db, source, post(400 + i, text), d, cfg) for i, text in enumerate([CURRY, FIRED, SHOW, SEARCH])]
+        assert [r.status for r in results] == ["queued", "queued", "filtered", "merged"]
+        service.draft_pending(db, cfg)
+        db.commit()
+        coach = db.scalars(select(Story).where(Story.kind == "news_coaching")).one()
+        assert "fired" in coach.caption.lower() and coach.caption.rstrip().endswith("Per @ShamsCharania")
+        # The follow-up (candidate report) joined the same story for the admin, without blocking it.
+        assert len(json.loads(coach.sources_json)) == 2
+        assert "Thibodeau" in json.loads(coach.facts_json)["source_text"]
+        assert not any(f["blocking"] for f in json.loads(coach.review_json))
+        curry = db.scalars(select(Story).where(Story.kind == "news_return")).one()
+        assert "Stephen Curry" in curry.headline and "will return" not in curry.caption.lower()

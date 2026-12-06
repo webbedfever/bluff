@@ -123,7 +123,8 @@ def create_from_event(db, event, cfg=None):
     review = facts.pop("_review", []) if "_review" in facts else []
     if facts.get("source"):
         src = facts["source"]
-        story.sources_json = json.dumps([{k: src.get(k) for k in ("reporter", "handle", "url", "published_at", "detected_at")}])
+        story.sources_json = json.dumps([{k: src.get(k) for k in ("reporter", "handle", "url", "published_at", "detected_at")}]
+                                        + list(facts.get("extra_sources") or []))
         review.append({"text": "Built from a reporter's post: compare every sentence with the original (shown below) before approving.",
                        "blocking": False})
         if label == "template":
@@ -505,7 +506,7 @@ CATEGORY = {"triple_double": "Player performance", "scoring": "Player performanc
             "streak": "Team result", "blowout": "Team result", "offense": "Team result", "defense": "Team result",
             "night": "League", "manual": "Sportsroom", "stretch": "Player performance", "injury": "Injury update",
             "return": "Availability", "roster_move": "Transaction", "news_injury": "Injury update", "news_return": "Availability",
-            "news_transaction": "Transaction", "news_signing": "Transaction", "news_other": "News"}
+            "news_transaction": "Transaction", "news_signing": "Transaction", "news_coaching": "Coaching", "news_other": "News"}
 
 
 def _public_stats(facts):

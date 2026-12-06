@@ -363,7 +363,7 @@ DEFAULT_TITLES = {
     "offense": "Offensive explosion", "defense": "Lockdown defense", "night": "Nightly leaders", "manual": "Bluff Sportsroom",
     "stretch": "Last {n} games", "injury": "Injury update", "return": "Back in action", "roster_move": "Roster move",
     "news_injury": "Injury news", "news_return": "Return news", "news_transaction": "Breaking: trade", "news_signing": "Signing",
-    "news_other": "NBA news",
+    "news_coaching": "Coaching news", "news_other": "NBA news",
 }
 
 
