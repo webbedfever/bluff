@@ -404,6 +404,14 @@ def fetch_espn_injury_report():
         return injury_report_cache
 
 
+def sportsroom_injury_feed(max_age_seconds=900):
+    """(ESPN injury report, when it was fetched) for the Sportsroom. Refetches a report older than
+    max_age_seconds so game-day posts never carry forward an old status; ESPN's feed is free."""
+    if not injury_report_last_updated or time.time() - injury_report_last_updated > max_age_seconds:
+        fetch_espn_injury_report()
+    return injury_report_cache, injury_report_last_updated
+
+
 def extract_espn_athlete_id(athlete):
     """Return an ESPN athlete ID from an athlete object's id, uid or links."""
 
@@ -2060,6 +2068,10 @@ async def lifespan(app: FastAPI):
         depth_charts=lambda: dict(depth_charts_cache),
         session_factory=SessionLocal,
     )
+    # The Sportsroom reads the same caches (no extra providers or paid calls): ESPN's league injury
+    # report, refreshed here if it's older than the Sportsroom allows, and PropLine's lineups.
+    nba_data._providers["injury_feed"] = sportsroom_injury_feed
+    nba_data._providers["lineups"] = lambda: (list(lineups_cache), lineups_last_updated)
     nba_data_task = asyncio.create_task(nba_data_loop())
     games_task = asyncio.create_task(refresh_games_loop())
     standings_task = asyncio.create_task(refresh_standings_loop())

@@ -406,5 +406,7 @@ def scan_live(db, cfg):
     events = detect(boxes, ctx, cfg, all_final)
     from sportsroom import detect_more
     events += detect_more.extra_events(db, boxes, ctx, cfg, games=games)
+    from sportsroom import detect_live
+    events += detect_live.scan(db, games, boxes, ctx, cfg)
     events.sort(key=lambda e: -e["score"])
     return record(db, events, cfg)

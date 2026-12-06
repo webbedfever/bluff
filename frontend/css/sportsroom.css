@@ -168,3 +168,11 @@ a.feature__media--poster:hover img { transform: scale(1.015); }
 .sr-caption { font-variant-numeric: tabular-nums; }
 .sr-loading { min-height: 240px; }
 .feature__media--post { display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--r-md); }
+
+/* Auto-publishing settings */
+.sr-auto { margin: var(--s-2) 0 var(--s-4); padding-top: var(--s-3); border-top: 1px solid var(--line); }
+.sr-auto__title { margin: 0 0 6px; font-size: var(--fs-md, 16px); }
+.sr-auto__list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.sr-auto__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.sr-auto__row.is-auto { border-color: rgba(69, 212, 131, 0.45); background: rgba(69, 212, 131, 0.06); }
+.sr-auto__row label { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); }

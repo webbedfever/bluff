@@ -103,7 +103,11 @@ def overview(user: User = Depends(admin_user), db: Session = Depends(get_db)):
     return {"counts": counts, "events": events, "x": xclient.status(db),
             "writer": {"setting": cfg.get("writer"), "using": writer.chosen_writer(cfg.get("writer", "auto")),
                        "available": writer.available_writers()},
-            "config": cfg}
+            "config": cfg,
+            # For the Auto-publishing settings: every category, its label and whether it can be automatic.
+            "categories": [{"key": k, "label": label, "auto": bool((cfg.get("auto_publish") or {}).get(k))}
+                           for k, (label, _) in service.CATEGORIES.items()]
+                          + [{"key": "news", "label": "News from reporters", "auto": False, "locked": True}]}
 
 
 @router.get("/studio/stories")

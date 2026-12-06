@@ -87,33 +87,6 @@ def test_quotes_must_be_word_for_word_from_the_report():
     assert any("emoji" in p for p in writer.check(emoji, facts, ([], [TEAMS["MEM"]])))
 
 
-def test_daily_injury_report_lists_every_team_on_the_slate():
-    c = ctx(avg={"1": {"pts": 22.0}, "2": {"pts": 4.0}, "3": {"pts": 15.5}})
-    now = datetime(2026, 12, 6, 20, 30)                                       # 3:30 PM Eastern, 3.5 hours before tip
-    games = [{"id": "g1", "scheduled_start": "2026-12-07T00:00:00Z", "visitor_abbreviation": "POR", "home_abbreviation": "MEM"},
-             {"id": "g2", "scheduled_start": "2026-12-07T01:00:00Z", "visitor_abbreviation": "LAL", "home_abbreviation": "SAS"}]
-    rosters = {"MEM": {"players": [rp(pid="1", name="Ja Morant", status="Out", detail="Knee"), rp(pid="2", name="Bench Guy", status="Questionable")]},
-               "POR": {"players": [rp(pid="3", name="Deni Avdija", status="Questionable")]},
-               "LAL": {"players": [rp(pid="9", name="Healthy Guy")]}, "SAS": {"players": []}}
-    early = detect_more.injury_report_event(games, rosters, c, config.DEFAULTS, now=datetime(2026, 12, 6, 14, 0))
-    assert early == []                                                         # too early: statuses still moving
-    ev = detect_more.injury_report_event(games, rosters, c, config.DEFAULTS, now=now)
-    assert len(ev) == 1 and ev[0]["dedupe_key"] == "injury_report:2026-12-06"
-    f = ev[0]["facts"]
-    draft = writer.template_write(f, "k")
-    assert draft["caption"] == ("Injuries 12/6\n\nPOR:\nDeni Avdija - Questionable\n\nMEM:\nJa Morant - Out\nBench Guy - Questionable"
-                                "\n\nLAL:\nNone\n\nSAS:\nNone")
-    assert writer.check(draft, f, (["Ja Morant", "Bench Guy", "Deni Avdija", "Healthy Guy"], [])) == []
-    # Too long for one post: the key players stay and the title says so.
-    big = {**f, "teams": [{"abbr": t["abbr"], "players": t["players"] * 12} for t in f["teams"]], "listed": 36}
-    short = writer.template_write(big, "k")
-    assert short["caption"].startswith("Key injuries 12/6") and writer.x_length(short["caption"]) <= writer.CAPTION_MAX
-    assert "Bench Guy" not in short["caption"]                                # 4 PPG: dropped first
-    assert writer.x_length(writer.template_write(big, "k", limit=writer.LONG_POST_MAX)["caption"]) > writer.CAPTION_MAX   # X Premium
-    # A team's roster missing: no report rather than an incomplete one.
-    assert detect_more.injury_report_event(games, {k: v for k, v in rosters.items() if k != "SAS"}, c, config.DEFAULTS, now=now) == []
-
-
 # ---------------------------------------------------------
 # Multi-game recap
 # ---------------------------------------------------------

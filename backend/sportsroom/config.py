@@ -33,8 +33,24 @@ DEFAULTS = {
     "night": {"enabled": True, "top": 3, "min_games": 3},
     "writer": "auto",             # auto · anthropic · openai · template
     "x_long_posts": False,        # Bluff's X account has Premium: posts may run past 280 characters
-    "injury_report": {            # one "Injuries M/D" roundup per game day, from the teams' injury reports
-        "enabled": True, "hours_before_first_game": 4, "min_ppg_when_short": 8,
+    "injury_report": {            # one report per game on today's slate (only the two teams in it)
+        "enabled": True, "hours_before_tip": 2, "max_feed_age_min": 30,
+    },
+    "player_status": {            # designation changes on game day, posted on their own
+        "enabled": True, "min_ppg": 8, "reply_to_report": True,
+    },
+    "lineups": {"enabled": True},                 # confirmed starting fives (PropLine)
+    "tournament": {"enabled": True},              # NBA Cup knockouts, Play-In, playoffs
+    "standings": {"enabled": True, "min_games": 15},
+    "records": {"enabled": True, "min_n": 8, "min_season_games": 15, "cooldown_days": 7},
+    "timely_daily_cap": 60,      # time-sensitive stories (lineups, injuries, status) have their own daily cap
+    # Publish without waiting for an admin, per category. A story only goes out by itself after passing
+    # every check (verified data, fact check, fits one post, still timely, X connected); otherwise it
+    # waits for approval like any other draft. News from reporters always needs an admin.
+    "auto_publish": {
+        "lineups": True, "player_status": True, "injury_reports": True, "tournament": True,
+        "standings": False, "records": False, "performances": False, "team_results": False,
+        "multi_game": False, "availability": False,
     },
     "stretch": {                  # multi-game recaps
         "enabled": True, "games": 6, "min_avg_pts": 27, "min_over_season": 6, "thirty_run": 3, "cooldown_days": 7,

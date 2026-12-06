@@ -281,32 +281,122 @@ def _move_write(facts, key, recent, limit=CAPTION_MAX):
     return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
 
 
-def _injury_report_write(facts, key, recent, limit=CAPTION_MAX):
-    """A slate's injury report, team by team, in the order of the games."""
-    label = facts["date_short"]
+def _matchup_report_write(facts, key, recent, limit=CAPTION_MAX):
+    """One game's injury report, both teams. Tries the roomiest layout first and only tightens it
+    (grouping by status, then last names) when it wouldn't fit in one post; nobody is dropped."""
+    away, home = facts["away"], facts["home"]
+    head = f"Injury report: {_short(away)} @ {_short(home)} ({facts['date_short']})"
+    from sportsroom.detect_live import last_name
 
-    def build(teams, title):
-        blocks = []
-        for t in teams:
-            rows = [f"{x['name']} - {x['status']}" for x in t["players"]] or ["None"]
-            blocks.append(f"{t['abbr']}:\n" + "\n".join(rows))
-        return f"{title} {label}\n\n" + "\n\n".join(blocks)
+    def listing(side):
+        rows = [f"{x['name']} - {x['status_label']}" for x in side["players"]]
+        return f"{side['abbr']}:\n" + ("\n".join(rows) if rows else "None")
 
-    caption = build(facts["teams"], "Injuries")
-    if x_length(caption) > limit:
-        # Too long for one post: keep the players who matter most, and say it's the key ones.
-        floor = facts.get("min_ppg_when_short", 8)
-        teams = [{"abbr": t["abbr"], "players": [x for x in t["players"] if (x.get("ppg") or 0) >= floor]} for t in facts["teams"]]
-        teams = [t for t in teams if t["players"]]
-        while teams and x_length(build(teams, "Key injuries")) > limit:
-            weakest = min(((ti, pi) for ti, t in enumerate(teams) for pi, _ in enumerate(t["players"])),
-                          key=lambda ij: teams[ij[0]]["players"][ij[1]].get("ppg") or 0)
-            teams[weakest[0]]["players"].pop(weakest[1])
-            teams = [t for t in teams if t["players"]]
-        caption = build(teams, "Key injuries")
-    headline = f"Injury report for {label}: {facts['listed']} players listed"
-    desc = f"Players on the injury report for the {label} slate, by team, from the teams' official injury listings."
-    return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
+    def grouped(side, short=False):
+        if not side["players"]:
+            return f"{side['abbr']}: None"
+        groups = {}
+        for x in side["players"]:
+            groups.setdefault(x["status_label"], []).append(last_name(x["name"]) if short else x["name"])
+        return side["abbr"] + "\n" + "\n".join(f"{label}: {', '.join(names)}" for label, names in groups.items())
+
+    caption = head
+    for build in (lambda s: listing(s), lambda s: grouped(s), lambda s: grouped(s, True)):
+        caption = head + "\n\n" + "\n\n".join(build(s) for s in (away, home))
+        if x_length(caption) <= limit:
+            break
+    n = sum(len(s["players"]) for s in (away, home))
+    headline = f"{_short(away)} @ {_short(home)} injury report: {n} listed"
+    desc = (f"Injury report for {_team_name(away)} at {_team_name(home)} on {facts['day']}: "
+            + "; ".join(f"{s['abbr']}: " + (", ".join(f"{x['name']} ({x['status_label']})" for x in s["players"]) or "none") for s in (away, home)) + ".")
+    return {"headline": headline[:HEADLINE_MAX], "description": desc[:DESCRIPTION_MAX], "caption": caption, "hashtags": []}
+
+
+def _status_update_write(facts, key, recent, limit=CAPTION_MAX):
+    p = facts["player"]
+    who = f"{p['name']} ({facts['body']})" if facts.get("body") else p["name"]
+    status = (facts.get("status_label") or "").lower()
+    day = facts["day"]
+    change = facts["change"]
+    if change == "downgraded":
+        line = f"{who} downgraded to {status} {day}."
+        head = f"{p['name']} downgraded to {status}"
+    elif change == "upgraded":
+        line = f"{who} upgraded to {status} {day}."
+        head = f"{p['name']} upgraded to {status}"
+    elif change == "listed":
+        line = f"{who} is {status} {day}."
+        head = f"{p['name']} is {status} {day}"
+    else:
+        line = f"{who} is off the injury report {day}."
+        head = f"{p['name']} is off the injury report"
+    desc = line + (f" He was listed as {facts['previous_label'].lower()}." if facts.get("previous_label") and change != "listed" else "")
+    return {"headline": head[:HEADLINE_MAX], "description": desc, "caption": line, "hashtags": []}
+
+
+def _lineup_write(facts, key, recent, limit=CAPTION_MAX):
+    team = _short(facts["team"])
+    names = [x["last"] for x in facts["starters"]]
+    line = f"Lineup alert: {team} will start {', '.join(names)} on {facts['day']}."
+    if x_length(line) > limit:
+        line = f"{team} starters {facts['day']}: {', '.join(names)}."
+    opp = facts.get("opponent")
+    desc = f"The {_team_name(facts['team'])} confirmed their starting lineup" + (f" against the {_short(opp)}" if opp else "") \
+        + ": " + ", ".join(x["name"] for x in facts["starters"]) + "."
+    return {"headline": f"{team} starting lineup for {facts['day']}", "description": desc, "caption": line, "hashtags": []}
+
+
+def _playoff_phrase(label):
+    """'NBA Finals, Game 4' -> 'Game 4 of the NBA Finals'; 'Playoffs - Round 2, Game 3' -> 'Game 3 of Round 2'."""
+    game = re.search(r"Game (\d+)", label or "")
+    rnd = re.search(r"Round (\d+)", label or "")
+    where = "the NBA Finals" if "Finals" in (label or "") else f"Round {rnd.group(1)}" if rnd else "the playoffs"
+    return f"Game {game.group(1)} of {where}" if game else where
+
+
+def _tournament_write(facts, key, recent, limit=CAPTION_MAX):
+    sub = facts["sub"]
+    if sub == "cup_set":
+        stage = "Semifinals" if facts["stage"] == "semifinal" else "Championship"
+        rows = [f"{_short(m['away'])} @ {_short(m['home'])}" for m in facts["matchups"]]
+        line = f"The {facts['year']} NBA Cup {stage} {'are' if stage == 'Semifinals' else 'is'} set:\n\n" + "\n".join(rows)
+        return {"headline": f"NBA Cup {stage} set: " + ", ".join(rows), "description": line.replace("\n\n", " ").replace("\n", ", "),
+                "caption": line, "hashtags": []}
+    w, l, sc = _short(facts["winner"]), _short(facts["loser"]), facts["score"]
+    score = f"{sc['winner']}-{sc['loser']}"
+    if sub == "cup_result" and facts.get("next_round"):
+        line = f"The {w} beat the {l} {score} to advance to the {facts['year']} NBA Cup {facts['next_round']}."
+        head = f"{w} advance to the NBA Cup {facts['next_round']}"
+    elif sub == "cup_result":
+        line = f"The {w} win the {facts['year']} NBA Cup, beating the {l} {score}."
+        head = f"{w} win the {facts['year']} NBA Cup"
+    elif sub == "play_in":
+        line = f"The {w} beat the {l} {score} in the Play-In Tournament."
+        head = f"{w} beat the {l} in the Play-In"
+    else:
+        line = f"The {w} beat the {l} {score} in {_playoff_phrase(facts.get('label'))}."
+        head = f"{w} take {_playoff_phrase(facts.get('label'))}"
+    return {"headline": head[:HEADLINE_MAX], "description": line, "caption": line, "hashtags": []}
+
+
+def _standings_write(facts, key, recent, limit=CAPTION_MAX):
+    t, r = facts["team"], facts["record"]
+    conf = f"{facts['conference']} Conference"
+    line = f"The {_team_name(t)} have moved to the top of the {conf} as the No. 1 seed ({r['wins']}-{r['losses']})."
+    return {"headline": f"{_short(t)} take the No. 1 seed in the {facts['conference']}", "description": line, "caption": line, "hashtags": []}
+
+
+def _records_write(facts, key, recent, limit=CAPTION_MAX):
+    t, n, w, l = facts["team"], facts["last_n"], facts["wins"], facts["losses"]
+    se = facts["season"]
+    if facts["sub"] == "cold":
+        line = f"The {_team_name(t)} are {w}-{l} in their last {n} games."
+        head = f"{_short(t)} are {w}-{l} in their last {n}"
+    else:
+        line = f"The {_team_name(t)} have won {w} of their last {n} games."
+        head = f"{_short(t)} have won {w} of their last {n}"
+    caption = line + f"\n\n{se['wins']}-{se['losses']} on the season."
+    return {"headline": head, "description": caption.replace("\n\n", " "), "caption": caption, "hashtags": []}
 
 
 def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
@@ -317,8 +407,18 @@ def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
             raise ValueError("news story without a template draft")
         return _with_credit({"headline": draft["headline"], "description": draft.get("description", ""),
                              "caption": draft["caption"], "hashtags": []}, facts)
-    if k == "injury_report":
-        return _injury_report_write(facts, key, recent, limit)
+    if k == "matchup_injury_report":
+        return _matchup_report_write(facts, key, recent, limit)
+    if k == "player_status":
+        return _status_update_write(facts, key, recent, limit)
+    if k == "lineup":
+        return _lineup_write(facts, key, recent, limit)
+    if k == "tournament":
+        return _tournament_write(facts, key, recent, limit)
+    if k == "standings":
+        return _standings_write(facts, key, recent, limit)
+    if k == "records":
+        return _records_write(facts, key, recent, limit)
     if k == "stretch":
         return _stretch_write(facts, key, recent, limit)
     if k in ("injury", "return"):
@@ -641,10 +741,15 @@ def x_length(text):
     return sum(2 if ord(ch) > 0x10FF else 1 for ch in text)
 
 
+TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "lineup", "tournament", "standings", "records"}
+
+
 def write(facts, setting="auto", key="", recent=(), known=None, limit=CAPTION_MAX):
     """Write a story. Returns (draft, writer_label, notes). Never returns an unchecked AI draft."""
     name = chosen_writer(setting)
     notes = []
+    if facts.get("kind") in TEMPLATE_ONLY:
+        name = "template"           # fixed formats (reports, lineups, status lines): exact and instant
     if name in AI:
         for attempt in range(2):
             try:

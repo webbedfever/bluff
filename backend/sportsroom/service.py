@@ -6,6 +6,7 @@ un-archived stories are ever shown publicly.
 """
 
 import json
+from types import SimpleNamespace
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -77,6 +78,98 @@ def _apply_text(story, draft):
     story.hashtags = " ".join(draft.get("hashtags") or [])
 
 
+# ---------------------------------------------------------
+# Categories and automatic publishing
+# ---------------------------------------------------------
+
+AUTO = SimpleNamespace(id="auto")          # who approved/published when nobody had to press a button
+
+# Category -> (label, story kinds). The Settings page lists these; "news" is never automatic.
+CATEGORIES = {
+    "injury_reports": ("Team vs. team injury reports", ("matchup_injury_report",)),
+    "player_status": ("Player status updates", ("player_status",)),
+    "lineups": ("Lineup alerts", ("lineup",)),
+    "tournament": ("Tournament updates (NBA Cup, Play-In, playoffs)", ("tournament",)),
+    "standings": ("Notable standings updates", ("standings",)),
+    "records": ("Notable and surprising records", ("records",)),
+    "performances": ("Player performances", ("triple_double", "scoring", "breakout", "efficient", "big_double")),
+    "multi_game": ("Multi-game recaps", ("stretch",)),
+    "team_results": ("Team results and nightly leaders", ("comeback", "streak", "blowout", "offense", "defense", "night")),
+    "availability": ("Injuries with a game line, returns, roster moves", ("injury", "return", "roster_move")),
+}
+TIMELY = {"matchup_injury_report", "player_status", "lineup", "tournament"}   # own daily cap; stale quickly
+
+
+def category_of(kind):
+    if str(kind).startswith("news_"):
+        return "news"
+    return next((c for c, (_, kinds) in CATEGORIES.items() if kind in kinds), None)
+
+
+def auto_blockers(db, story, cfg):
+    """Why this story must wait for an admin ([] = it may publish itself). Accuracy over speed: anything
+    unverified, flagged, failing a check, too long, late or unconnected goes to the normal queue."""
+    cat = category_of(story.kind)
+    if cat is None or cat == "news" or story.kind == "manual":
+        return ["this kind of story always needs an admin"]
+    if not (cfg.get("auto_publish") or {}).get(cat):
+        return ["automatic publishing is off for this category"]
+    reasons = []
+    facts = json.loads(story.facts_json or "{}")
+    if facts.get("verified") is False or (facts.get("verified") is None and not facts.get("final")):
+        reasons += facts.get("verify_notes") or ["the data couldn't be verified"]
+    until = facts.get("valid_until")
+    if until and utcnow() >= datetime.fromisoformat(until.replace("Z", "")):
+        reasons.append("it's no longer timely (the game has started)")
+    if json.loads(story.review_json or "[]"):
+        reasons.append("it has review notes")
+    reasons += quality_problems(story, db)
+    if story.writer != "template" and not str(story.writer).startswith(("anthropic", "openai")):
+        reasons.append("unknown writer")
+    if not xclient.mode(db):
+        reasons.append("X isn't connected")
+    return reasons
+
+
+def auto_publish(db, story, cfg):
+    """Publish a fresh draft without an admin when its category allows it and every check passes.
+    Returns True if it went out. Never raises: a story that can't go out stays a draft with a note."""
+    reasons = auto_blockers(db, story, cfg)
+    if reasons:
+        if reasons != ["automatic publishing is off for this category"] and reasons != ["this kind of story always needs an admin"]:
+            flags = json.loads(story.review_json or "[]")
+            flags.append({"text": "Not published automatically: " + "; ".join(reasons)[:400], "blocking": False, "auto": True})
+            story.review_json = json.dumps(flags)
+            db.commit()
+        return False
+    now = utcnow()
+    claimed = db.execute(update(Story).where(Story.id == story.id, Story.status == "draft")
+                         .values(status="approved", approved_by=AUTO.id, approved_at=now, updated_at=now)).rowcount
+    if claimed != 1:
+        return False
+    log(db, story.id, "approve", AUTO.id, None, None, "automatic")
+    db.commit()
+    try:
+        publish(db, story.id, AUTO)
+        return True
+    except StudioError as error:
+        db.rollback()
+        log(db, story.id, "auto_publish_failed", AUTO.id, None, None, str(error)[:300])
+        db.commit()
+        return False
+
+
+def matchup_report_story(db, game_id):
+    """The game's injury report that went out on X (the one a status update belongs under), if any."""
+    if not game_id:
+        return None
+    for s in db.scalars(select(Story).where(Story.kind == "matchup_injury_report", Story.status == PUBLIC)
+                        .order_by(Story.id.desc())).all():
+        if json.loads(s.refs_json or "{}").get("game_id") == str(game_id) and s.x_post_id:
+            return s
+    return None
+
+
 def create_from_event(db, event, cfg=None):
     """One event -> one draft story. Idempotent: an event that already has a story is left alone."""
     cfg = cfg or config.load(db)
@@ -107,6 +200,10 @@ def create_from_event(db, event, cfg=None):
         if label == "template":
             review.append({"text": "Written by the cautious template (no AI key or the AI draft failed its checks): "
                                    "consider rewriting it in fuller sentences.", "blocking": False})
+    if event.kind == "player_status" and cfg["player_status"].get("reply_to_report"):
+        report = matchup_report_story(db, facts.get("game_id"))
+        if report is not None:
+            story.follow_up_of, story.x_thread_mode = report.id, "reply"
     story.review_json = json.dumps(review)
     story.facts_json = json.dumps(facts)
     _apply_text(story, draft)
@@ -152,20 +249,30 @@ def run_detection(db, limit=None):
 
 
 def draft_pending(db, cfg=None, limit=None):
+    """Draft the best new events. Time-sensitive kinds (reports, status updates, lineups, tournament news)
+    have their own daily cap so a busy night of game stories never crowds them out. A fresh draft whose
+    category is set to auto-publish goes out right away if it passes every check."""
     cfg = cfg or config.load(db)
     since = utcnow() - timedelta(hours=24)
-    made_today = db.scalar(select(func.count()).select_from(Story).where(Story.created_by.is_(None), Story.created_at >= since)) or 0
-    room = max(0, cfg["daily_cap"] - made_today)
+    made = db.execute(select(Story.kind, func.count()).where(Story.created_by.is_(None), Story.created_at >= since)
+                      .group_by(Story.kind)).all()
+    timely_made = sum(n for k, n in made if k in TIMELY)
+    room = {"timely": max(0, cfg["timely_daily_cap"] - timely_made), "other": max(0, cfg["daily_cap"] - (sum(n for _, n in made) - timely_made))}
     if limit is not None:
-        room = min(room, limit)
+        room = {k: min(v, limit) for k, v in room.items()}
     drafted = 0
     for event in db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all():
-        if drafted >= room:
-            break
+        lane = "timely" if event.kind in TIMELY else "other"
+        if room[lane] <= 0:
+            continue
         try:
-            if create_from_event(db, event, cfg):
+            story = create_from_event(db, event, cfg)
+            if story:
                 drafted += 1
+                room[lane] -= 1
             db.commit()
+            if story:
+                auto_publish(db, story, cfg)
         except Exception as error:   # noqa: BLE001  one bad event never blocks the rest
             db.rollback()
             db.execute(update(StoryEvent).where(StoryEvent.id == event.id).values(status="skipped", reason=f"Draft failed: {str(error)[:150]}"))
@@ -305,6 +412,11 @@ def quality_problems(story, db=None):
 
 def thread_parent(db, story):
     """The X post a follow-up replies under, or None (standalone)."""
+    if story.kind == "player_status" and not story.follow_up_of and story.x_thread_mode == "reply" \
+            and config.load(db)["player_status"].get("reply_to_report"):
+        report = matchup_report_story(db, json.loads(story.facts_json or "{}").get("game_id"))
+        if report is not None:
+            story.follow_up_of = report.id
     if not story.follow_up_of or story.x_thread_mode != "reply":
         return None
     parent = db.get(Story, story.follow_up_of)
@@ -450,7 +562,9 @@ def public_payload(story, full=False):
     return out
 
 
-CATEGORY = {"triple_double": "Player performance", "scoring": "Player performance", "breakout": "Player performance",
+CATEGORY = {"matchup_injury_report": "Injury report", "player_status": "Player status", "lineup": "Lineups",
+            "tournament": "Tournament", "standings": "Standings", "records": "Records",
+            "triple_double": "Player performance", "scoring": "Player performance", "breakout": "Player performance",
             "efficient": "Player performance", "big_double": "Player performance", "comeback": "Team result",
             "streak": "Team result", "blowout": "Team result", "offense": "Team result", "defense": "Team result",
             "night": "League", "manual": "Sportsroom", "stretch": "Player performance", "injury": "Injury update",
@@ -502,6 +616,7 @@ def _public_stats(facts):
 def admin_payload(db, story, with_history=False):
     out = public_payload(story, full=True)
     out.update(status=story.status, caption=story.caption, hashtags=story.hashtags, writer=story.writer,
+               auto=story.approved_by == AUTO.id, publish_category=category_of(story.kind),
                facts=json.loads(story.facts_json or "{}"), created_at=_iso(story.created_at), updated_at=_iso(story.updated_at),
                approved_at=_iso(story.approved_at), rejected_at=_iso(story.rejected_at), reject_reason=story.reject_reason,
                archived=story.archived_at is not None,

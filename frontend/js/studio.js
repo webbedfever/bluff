@@ -21,7 +21,9 @@
   const KIND = { triple_double: "Triple-double", scoring: "Scoring", breakout: "Breakout", efficient: "Efficiency", big_double: "Double-double",
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
-    news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News", injury_report: "Injury report" };
+    news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News", injury_report: "Injury report",
+    matchup_injury_report: "Injury report", player_status: "Player status", lineup: "Lineup alert", tournament: "Tournament",
+    standings: "Standings", records: "Records" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,
     notice: null, form: null, showSettings: false, showX: false, news: null, creating: false, preview: "x", xNotice: null };
@@ -99,7 +101,7 @@
   function card(s) {
     return `<li><a class="sr-card" href="#studio/${s.id}">
       <span class="sr-card__body">
-        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.featured ? `<span class="sr-pill is-ok">Featured</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
+        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.featured ? `<span class="sr-pill is-ok">Featured</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.auto ? `<span class="sr-pill is-ok">Auto-published</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
         <b>${esc(s.headline)}</b>
         <small>${esc(s.writer === "manual" ? "Manual" : s.writer.startsWith("template") ? "Template" : "AI")} · ${esc(ago(s.status === "published" ? s.published_at : s.updated_at))}</small>
       </span></a></li>`;
@@ -136,7 +138,14 @@
         ${num("team.blowout_margin", "Blowout margin")}
         ${num("team.comeback_deficit", "Comeback deficit")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="x_long_posts" ${c.x_long_posts ? "checked" : ""}><span>Bluff's X account has Premium (posts longer than 280 characters)</span></label>
-        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="injury_report.enabled" ${c.injury_report.enabled ? "checked" : ""}><span>Daily injury report before the first game</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="injury_report.enabled" ${c.injury_report.enabled ? "checked" : ""}><span>Team vs. team injury report before each game</span></label>
+        ${num("injury_report.hours_before_tip", "Injury report: hours before tip-off")}
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.enabled" ${c.player_status.enabled ? "checked" : ""}><span>Player status updates (game day)</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.reply_to_report" ${c.player_status.reply_to_report ? "checked" : ""}><span>Post status updates as replies under that game's injury report</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="lineups.enabled" ${c.lineups.enabled ? "checked" : ""}><span>Confirmed lineup alerts</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="tournament.enabled" ${c.tournament.enabled ? "checked" : ""}><span>NBA Cup, Play-In and playoff updates</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="standings.enabled" ${c.standings.enabled ? "checked" : ""}><span>New No. 1 seeds</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="records.enabled" ${c.records.enabled ? "checked" : ""}><span>Surprising team stretches</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="stretch.enabled" ${c.stretch.enabled ? "checked" : ""}><span>Multi-game recaps</span></label>
         ${num("stretch.min_avg_pts", "Recap: points per game over the stretch")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="availability.enabled" ${c.availability.enabled ? "checked" : ""}><span>Injury, return and roster-move stories</span></label>
@@ -145,8 +154,23 @@
         ${num("news.min_relevance", "News: relevance needed for a draft")}
         ${num("news.monthly_read_cap", "News: most posts read per month", "Reading stops here (cost control)")}
       </div>
+      ${autoHTML()}
       <div class="btn-row"><button class="btn btn--accent btn--sm" type="button" data-sr="save-settings">Save settings</button></div>
     </section>`;
+  }
+
+  // Auto-publishing: one switch per category. A story only publishes itself after passing every check
+  // (verified data, fact check, fits one post, still timely); otherwise it waits here for approval.
+  function autoHTML() {
+    const cats = (st.overview && st.overview.categories) || [];
+    return `<div class="sr-auto" id="srAuto">
+      <h3 class="sr-auto__title">Auto-publishing</h3>
+      <p class="acct-hint">On: new posts in that category go to X by themselves once every check passes (verified data, fact check, fits one post, still timely). Anything that fails a check waits for your approval. Off: you approve and publish as usual.</p>
+      <ul class="sr-auto__list">${cats.map((c) => `<li class="sr-auto__row${c.auto ? " is-auto" : ""}">
+        <label class="sr-field--check"><input type="checkbox" data-cfg="auto_publish.${esc(c.key)}" data-auto-row ${c.auto ? "checked" : ""} ${c.locked ? "disabled" : ""}${c.locked ? "" : ""}>
+          <span>${esc(c.label)}</span></label>
+        <span class="sr-pill ${c.auto ? "is-ok" : ""}" data-auto-badge>${c.locked ? "Always needs approval" : c.auto ? "Auto-publish" : "Manual approval"}</span></li>`).join("")}</ul>
+    </div>`;
   }
 
   function newHTML() {
@@ -404,6 +428,14 @@
   });
 
   root.addEventListener("change", async (e) => {
+    if (e.target.matches("[data-auto-row]")) {        // show the new mode right away (saved with Save settings)
+      const row = e.target.closest(".sr-auto__row");
+      row.classList.toggle("is-auto", e.target.checked);
+      const badge = row.querySelector("[data-auto-badge]");
+      badge.textContent = e.target.checked ? "Auto-publish" : "Manual approval";
+      badge.classList.toggle("is-ok", e.target.checked);
+      return;
+    }
     if (e.target.matches("[data-sr-thread]")) {
       await act(() => call(`/api/studio/stories/${st.id}/thread`, { method: "POST", body: { mode: e.target.value } }),
         e.target.value === "reply" ? "Will post as a reply under the earlier post." : "Will post on its own.");
@@ -444,7 +476,7 @@
       st.busy = false; await loadOverview(); loadList();
     } else if (what === "save-settings") {
       const body = {};
-      root.querySelectorAll("[data-cfg]").forEach((i) => {
+      root.querySelectorAll("[data-cfg]:not(:disabled)").forEach((i) => {
         const path = i.dataset.cfg.split(".");
         const v = i.type === "checkbox" ? i.checked : i.type === "number" ? Number(i.value) : i.value;
         let o = body; path.slice(0, -1).forEach((k) => { o = o[k] = o[k] || {}; }); o[path[path.length - 1]] = v;

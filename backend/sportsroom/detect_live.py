@@ -1,0 +1,472 @@
+"""Time-sensitive Sportsroom stories, from feeds Bluff already loads (no new providers):
+
+  matchup_injury_report  one report per game on today's slate, only the two teams in that game
+                         (ESPN's league injury report, cross-checked against Bluff's rosters)
+  player_status          a player's designation changes after that (downgrade, upgrade, newly
+                         listed, off the report): a short standalone post, linked to the game's report
+  lineup                 a team's starting five once PropLine marks the lineup "confirmed"
+  tournament             NBA Cup knockout results and "Semifinals are set", Play-In and playoff results
+                         (ESPN's game labels)
+  standings              a new No. 1 seed in a conference (ESPN standings)
+  records                a stretch that runs against a team's season ("1-8 in their last 9")
+
+Every event says whether its data was verified (facts["verified"] + the reasons when not) and until
+when it's worth posting (facts["valid_until"]). Only verified, still-timely stories can be published
+automatically; anything else waits in the Content Studio for an admin.
+"""
+
+import re
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+
+from models import StoryEvent, utcnow
+from sportsroom import config
+from sportsroom.detect import game_date
+
+ET = ZoneInfo("America/New_York")
+SEVERITY = {"out": 4, "doubtful": 3, "questionable": 2, "day-to-day": 2, "probable": 1}
+STATUS_LABEL = {"out": "Out", "doubtful": "Doubtful", "questionable": "Questionable", "day-to-day": "Day-To-Day", "probable": "Probable"}
+SUFFIXES = {"jr.", "jr", "sr.", "sr", "ii", "iii", "iv", "v"}
+
+
+def _utc(value):
+    """Naive UTC datetime from an ISO string (with or without Z/offset)."""
+    if not value:
+        return None
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
+
+
+def _iso(d):
+    return d.isoformat() + "Z" if d else None
+
+
+def _day_name(start):
+    return start.replace(tzinfo=timezone.utc).astimezone(ET).strftime("%A")
+
+
+def _md(start):
+    d = start.replace(tzinfo=timezone.utc).astimezone(ET)
+    return f"{d.month}/{d.day}"
+
+
+def norm_status(value):
+    v = str(value or "").strip().lower()
+    if v.startswith("out"):
+        return "out"
+    for key in ("doubtful", "questionable", "probable"):
+        if key in v:
+            return key
+    if "day" in v:
+        return "day-to-day"
+    return None
+
+
+def last_name(name):
+    parts = str(name or "").split()
+    if len(parts) >= 3 and parts[-1].lower() in SUFFIXES:
+        return " ".join(parts[-2:])
+    return parts[-1] if parts else ""
+
+
+def _pid(athlete):
+    if not isinstance(athlete, dict):
+        return None
+    if athlete.get("id") not in (None, ""):
+        return str(athlete["id"])
+    for text in [athlete.get("uid") or ""] + [str((l or {}).get("href") or "") for l in athlete.get("links") or []]:
+        m = re.search(r"/id/(\d+)|~a:(\d+)", text)
+        if m:
+            return m.group(1) or m.group(2)
+    return None
+
+
+# ---------------------------------------------------------
+# Feeds
+# ---------------------------------------------------------
+
+def parse_injury_feed(raw, teams):
+    """ESPN's league injury report -> {abbr: [{"id", "name", "status", "body"}]}. Entries whose team or
+    status can't be read are dropped (never guessed)."""
+    by_name = {}
+    for t in teams:
+        for label in (t.get("name"), t.get("short"), t.get("nickname")):
+            if label:
+                by_name[label.lower()] = t["abbr"]
+    out = {}
+    for block in (raw or {}).get("injuries") or []:
+        abbr = str(block.get("abbreviation") or "").upper() or by_name.get(str(block.get("displayName") or "").lower())
+        for inj in block.get("injuries") or []:
+            ath = inj.get("athlete") or {}
+            team_abbr = abbr or str(((ath.get("team") or {}).get("abbreviation")) or "").upper()
+            status = norm_status(inj.get("status") or (inj.get("type") or {}).get("description"))
+            pid, name = _pid(ath), ath.get("displayName") or ath.get("fullName")
+            if not (team_abbr and status and pid and name):
+                continue
+            details = inj.get("details") if isinstance(inj.get("details"), dict) else {}
+            body = details.get("type") or details.get("location")
+            out.setdefault(team_abbr, []).append({"id": pid, "name": name, "status": status,
+                                                  "body": str(body).lower() if body and str(body).lower() not in ("other", "not specified") else None})
+    for rows in out.values():
+        rows.sort(key=lambda r: (-SEVERITY[r["status"]], r["name"]))
+    return out
+
+
+def live_feeds():
+    import nba_data
+    feeds = {"injuries": None, "injuries_at": None, "lineups": [], "lineups_at": None}
+    try:
+        raw, at = nba_data._providers["injury_feed"]()
+        feeds["injuries"] = parse_injury_feed(raw, nba_data.teams()) if raw else None
+        feeds["injuries_at"] = datetime.fromtimestamp(at, timezone.utc).replace(tzinfo=None) if at else None
+    except Exception:   # noqa: BLE001  feed unavailable: these stories simply aren't made
+        pass
+    try:
+        games, at = nba_data._providers["lineups"]()
+        feeds["lineups"], feeds["lineups_at"] = games or [], _utc(at) if at else None
+    except Exception:   # noqa: BLE001
+        pass
+    return feeds
+
+
+def _slate(games, now):
+    """Today's games (Eastern date) that haven't started, with their start times."""
+    today = now.replace(tzinfo=timezone.utc).astimezone(ET).strftime("%Y-%m-%d")
+    out = []
+    for g in games or []:
+        start = _utc(g.get("scheduled_start"))
+        if not start or game_date(g.get("scheduled_start")) != today:
+            continue
+        if g.get("status_state") not in (None, "", "pre", "scheduled"):
+            continue
+        if g.get("home_abbreviation") and g.get("visitor_abbreviation"):
+            out.append((start, g))
+    return sorted(out, key=lambda x: x[0])
+
+
+def _team(ctx, abbr):
+    return dict(ctx.team_info(abbr))
+
+
+# ---------------------------------------------------------
+# Matchup injury reports
+# ---------------------------------------------------------
+
+def matchup_reports(games, feeds, rosters, ctx, cfg, now):
+    R = cfg["injury_report"]
+    if not R["enabled"] or feeds.get("injuries") is None:
+        return []
+    out = []
+    for start, g in _slate(games, now):
+        if not (start - timedelta(hours=R["hours_before_tip"]) <= now <= start - timedelta(minutes=5)):
+            continue
+        reasons = []
+        age = (now - feeds["injuries_at"]).total_seconds() / 60 if feeds.get("injuries_at") else None
+        if age is None or age > R["max_feed_age_min"]:
+            reasons.append(f"the injury report data is {int(age) if age is not None else '?'} minutes old")
+        sides = []
+        for abbr in (g["visitor_abbreviation"], g["home_abbreviation"]):
+            listed = feeds["injuries"].get(abbr, [])
+            roster = rosters.get(abbr)
+            if not roster:
+                reasons.append(f"Bluff has no current {abbr} roster to check names against")
+            else:
+                on_roster = {p["id"] for p in roster.get("players") or []}
+                for x in listed:
+                    if x["id"] not in on_roster:
+                        reasons.append(f"{x['name']} isn't on the {abbr} roster in Bluff's data")
+            sides.append({**_team(ctx, abbr), "players": [{**x, "status_label": STATUS_LABEL[x["status"]]} for x in listed]})
+        if not any(s["players"] for s in sides):
+            continue                                         # nobody listed for either team: nothing to report
+        facts = {"kind": "matchup_injury_report", "final": True, "date": _iso(now), "game_id": str(g["id"]),
+                 "away": sides[0], "home": sides[1], "date_short": _md(start), "day": _day_name(start),
+                 "start": _iso(start), "valid_until": _iso(start), "feed_updated": _iso(feeds.get("injuries_at")),
+                 "listed": sum(len(s["players"]) for s in sides), "verified": not reasons, "verify_notes": reasons}
+        out.append({"dedupe_key": f"matchup_injuries:{g['id']}", "kind": "matchup_injury_report", "score": 95,
+                    "game_id": str(g["id"]), "player_id": None, "team_abbr": sides[1]["abbr"], "facts": facts})
+    return out
+
+
+# ---------------------------------------------------------
+# Player status updates (changes after the report)
+# ---------------------------------------------------------
+
+def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
+    """Compare the injury feed with the last snapshot. Returns (events, new_snapshot). A player leaving the
+    report has to stay off it for two checks in a row before it counts (one missing row is not news)."""
+    P = cfg["player_status"]
+    feed = feeds.get("injuries")
+    if feed is None:
+        return [], previous
+    snap = {"players": dict((previous or {}).get("players") or {}), "at": _iso(feeds.get("injuries_at"))}
+    if previous and previous.get("at") == snap["at"]:
+        return [], previous                                  # same feed as last time: nothing can have changed
+    first = not (previous or {}).get("players")
+    playing = {}
+    for start, g in _slate(games, now):
+        for abbr in (g["visitor_abbreviation"], g["home_abbreviation"]):
+            playing.setdefault(abbr, (start, g))
+    current = {x["id"]: {**x, "team": abbr} for abbr, rows in feed.items() for x in rows}
+    events = []
+    fresh = feeds.get("injuries_at") and (now - feeds["injuries_at"]).total_seconds() / 60 <= cfg["injury_report"]["max_feed_age_min"]
+    for pid in set(current) | set(snap["players"]):
+        now_row, before = current.get(pid), snap["players"].get(pid)
+        if now_row:
+            snap["players"][pid] = {"team": now_row["team"], "status": now_row["status"], "name": now_row["name"],
+                                    "body": now_row["body"], "missing": 0}
+        elif before:
+            missing = int(before.get("missing") or 0) + 1
+            if missing < 2:
+                snap["players"][pid] = {**before, "missing": missing}
+                continue
+            snap["players"].pop(pid, None)
+        if first or not P["enabled"]:
+            continue
+        old = (before or {}).get("status")
+        new = now_row["status"] if now_row else None
+        if old == new:
+            continue
+        row = now_row or before
+        team = row["team"]
+        if team not in playing:
+            continue                                         # only game-day news
+        avg = ctx.season_avg(pid) or {}
+        if float(avg.get("pts") or 0) < P["min_ppg"]:
+            continue
+        start, g = playing[team]
+        if new is None:
+            change = "removed"
+        elif old is None:
+            change = "listed"
+        else:
+            change = "downgraded" if SEVERITY[new] > SEVERITY[old] else "upgraded" if SEVERITY[new] < SEVERITY[old] else "changed"
+        if change == "changed":
+            continue
+        reasons = [] if fresh else ["the injury report data isn't fresh"]
+        roster = rosters.get(team)
+        if not roster or pid not in {p["id"] for p in roster.get("players") or []}:
+            reasons.append(f"{row['name']} isn't on the {team} roster in Bluff's data")
+        facts = {"kind": "player_status", "final": True, "date": _iso(now), "game_id": str(g["id"]),
+                 "player": {"id": pid, "name": row["name"], "team": team}, "team": _team(ctx, team),
+                 "status": new, "previous": old, "change": change, "body": row.get("body"),
+                 "status_label": STATUS_LABEL.get(new) if new else None, "previous_label": STATUS_LABEL.get(old) if old else None,
+                 "day": _day_name(start), "valid_until": _iso(start), "verified": not reasons, "verify_notes": reasons,
+                 "matchup": {"away": g["visitor_abbreviation"], "home": g["home_abbreviation"]}}
+        events.append({"dedupe_key": f"status:{pid}:{g['id']}:{old or 'none'}>{new or 'none'}", "kind": "player_status",
+                       "score": 80 + int(float(avg.get("pts") or 0)), "game_id": str(g["id"]), "player_id": pid, "team_abbr": team,
+                       "facts": facts})
+    return events, snap
+
+
+# ---------------------------------------------------------
+# Confirmed lineups
+# ---------------------------------------------------------
+
+def lineup_alerts(games, feeds, rosters, ctx, cfg, now):
+    L = cfg["lineups"]
+    if not L["enabled"]:
+        return []
+    out = []
+    slate = {frozenset((g["home_abbreviation"], g["visitor_abbreviation"])): (start, g) for start, g in _slate(games, now)}
+    for lg in feeds.get("lineups") or []:
+        teams = lg.get("teams") or []
+        key = frozenset(t.get("team_abbr") for t in teams)
+        if key not in slate:
+            continue
+        start, g = slate[key]
+        if now >= start:
+            continue
+        for t in teams:
+            if str(t.get("status") or "").lower() != "confirmed":
+                continue                                     # "expected" lineups are projections: never posted
+            abbr = t.get("team_abbr")
+            starters = [p for p in t.get("players") or [] if p.get("role") == "starter"]
+            names = [p.get("name") or p.get("player_name") for p in starters]
+            reasons = []
+            if len(names) != 5 or not all(names):
+                reasons.append(f"PropLine lists {len(names)} starters")
+            roster = {p["name"].lower() for p in (rosters.get(abbr) or {}).get("players") or []}
+            for n in names:
+                if n and roster and n.lower() not in roster:
+                    reasons.append(f"{n} isn't on the {abbr} roster in Bluff's data")
+            if not roster:
+                reasons.append(f"Bluff has no current {abbr} roster to check names against")
+            facts = {"kind": "lineup", "final": True, "date": _iso(now), "game_id": str(g["id"]), "team": _team(ctx, abbr),
+                     "starters": [{"name": n, "last": last_name(n)} for n in names], "day": _day_name(start),
+                     "opponent": _team(ctx, next(iter(key - {abbr}))) if len(key) == 2 else None,
+                     "valid_until": _iso(start), "verified": not reasons, "verify_notes": reasons}
+            out.append({"dedupe_key": f"lineup:{g['id']}:{abbr}", "kind": "lineup", "score": 90, "game_id": str(g["id"]),
+                        "player_id": None, "team_abbr": abbr, "facts": facts})
+    return out
+
+
+# ---------------------------------------------------------
+# Tournaments: NBA Cup, Play-In, playoffs
+# ---------------------------------------------------------
+
+NEXT_CUP_ROUND = {"quarterfinal": "Semifinals", "semifinal": "Championship"}
+
+
+def _cup_stage(label):
+    m = re.search(r"\b(Quarterfinal|Semifinal|Championship|Final)", label or "", re.I)
+    return m.group(1).lower() if m else None
+
+
+def tournament_events(games, boxes, ctx, cfg, now):
+    T = cfg["tournament"]
+    if not T["enabled"]:
+        return []
+    out = []
+    finals = {b["game_id"]: b for b in boxes}
+    by_stage = {}
+    for g in games or []:
+        sp = g.get("special") or {}
+        kind, label = sp.get("kind"), sp.get("label") or ""
+        if kind not in ("nba_cup", "play_in", "playoffs"):
+            continue
+        start = _utc(g.get("scheduled_start"))
+        year = (start or now).year
+        if kind == "nba_cup" and g.get("status_state") != "final" and _cup_stage(label) in ("semifinal", "championship", "final"):
+            by_stage.setdefault((year, _cup_stage(label)), []).append(g)
+        box = finals.get(str(g["id"]))
+        if not box:
+            continue
+        hs, as_ = box["home"].get("score"), box["away"].get("score")
+        if hs is None or as_ is None or hs == as_:
+            continue
+        win, lose = (box["home"], box["away"]) if hs > as_ else (box["away"], box["home"])
+        facts = {"kind": "tournament", "final": True, "date": box["date"], "game_id": box["game_id"], "event": kind,
+                 "label": label, "year": year, "winner": _team(ctx, win["abbr"]), "loser": _team(ctx, lose["abbr"]),
+                 "score": {"winner": max(hs, as_), "loser": min(hs, as_)}, "verified": True, "verify_notes": []}
+        if kind == "nba_cup":
+            stage = _cup_stage(label)
+            if not stage:
+                continue                                     # a group-stage game: an ordinary result
+            facts.update(sub="cup_result", stage=stage, next_round=NEXT_CUP_ROUND.get(stage))
+        elif kind == "play_in":
+            facts.update(sub="play_in")
+        else:
+            m = re.search(r"Game (\d+)", label)
+            facts.update(sub="playoff_game", game_number=int(m.group(1)) if m else None)
+        out.append({"dedupe_key": f"tournament:{box['game_id']}", "kind": "tournament", "score": 92, "game_id": box["game_id"],
+                    "player_id": None, "team_abbr": win["abbr"], "facts": facts})
+    for (year, stage), gs in by_stage.items():
+        need = 2 if stage == "semifinal" else 1
+        if len(gs) != need:
+            continue
+        matchups = [{"away": _team(ctx, g["visitor_abbreviation"]), "home": _team(ctx, g["home_abbreviation"])} for g in gs]
+        facts = {"kind": "tournament", "sub": "cup_set", "final": True, "date": _iso(now), "event": "nba_cup", "year": year,
+                 "stage": stage, "matchups": matchups, "verified": True, "verify_notes": []}
+        out.append({"dedupe_key": f"tournament:cup_set:{year}:{stage}", "kind": "tournament", "score": 92, "game_id": None,
+                    "player_id": None, "team_abbr": None, "facts": facts})
+    return out
+
+
+# ---------------------------------------------------------
+# Standings: a new No. 1 seed
+# ---------------------------------------------------------
+
+def standings_events(standings, previous, ctx, cfg, now):
+    S = cfg["standings"]
+    rows = {}
+    for r in standings or []:
+        abbr = ((r.get("team") or {}).get("abbreviation") or "").upper()
+        if abbr and r.get("conference") and r.get("conference_rank"):
+            rows[abbr] = r
+    snap = {abbr: {"conference": r["conference"], "rank": r["conference_rank"]} for abbr, r in rows.items()}
+    if not S["enabled"] or not previous or not rows:
+        return [], snap if rows else previous
+    out = []
+    for abbr, r in rows.items():
+        before = previous.get(abbr)
+        games = (r.get("wins") or 0) + (r.get("losses") or 0)
+        if r["conference_rank"] != 1 or not before or before.get("rank") == 1 or games < S["min_games"]:
+            continue
+        day = now.replace(tzinfo=timezone.utc).astimezone(ET).strftime("%Y-%m-%d")
+        facts = {"kind": "standings", "sub": "top_seed", "final": True, "date": _iso(now), "team": _team(ctx, abbr),
+                 "conference": r["conference"], "seed": 1, "previous_seed": before.get("rank"),
+                 "record": {"wins": r["wins"], "losses": r["losses"]}, "verified": True, "verify_notes": []}
+        out.append({"dedupe_key": f"standings:top:{r['conference']}:{abbr}:{day}", "kind": "standings", "score": 70,
+                    "game_id": None, "player_id": None, "team_abbr": abbr, "facts": facts})
+    return out, snap
+
+
+# ---------------------------------------------------------
+# Notable and surprising records
+# ---------------------------------------------------------
+
+def record_events(boxes, ctx, cfg, recent=lambda abbr: False):
+    """A stretch that runs against the team's season: a winning team going 1-8, a losing team going 8-1.
+    Built only from the cached schedule, and only once it includes tonight's game."""
+    R = cfg["records"]
+    if not R["enabled"]:
+        return []
+    out = []
+    for box in boxes:
+        for side in ("home", "away"):
+            abbr = box[side]["abbr"]
+            if recent(abbr):
+                continue
+            sched = ctx.schedule(abbr) or []
+            done = [g for g in sched if g.get("result") in ("W", "L")]
+            if not done or str(done[-1].get("id")) != str(box["game_id"]) or len(done) < R["min_season_games"]:
+                continue
+            results = [g["result"] for g in done]
+            season_w = results.count("W")
+            season_pct = season_w / len(results)
+            best = None
+            for n in range(R["min_n"], min(15, len(results)) + 1):
+                last = results[-n:]
+                w = last.count("W")
+                prior = results[:-n]
+                prior_pct = (prior.count("W") / len(prior)) if prior else season_pct
+                if w / n <= 0.2 and prior_pct >= 0.55:
+                    best = ("cold", n, w, n - w)
+                elif w / n >= 0.8 and prior_pct <= 0.45:
+                    best = ("hot", n, w, n - w)
+            if not best:
+                continue
+            mood, n, w, l = best
+            facts = {"kind": "records", "sub": mood, "final": True, "date": box["date"], "game_id": box["game_id"],
+                     "team": _team(ctx, abbr), "last_n": n, "wins": w, "losses": l,
+                     "season": {"wins": season_w, "losses": len(results) - season_w}, "verified": True, "verify_notes": []}
+            out.append({"dedupe_key": f"records:{abbr}:{box['game_id']}", "kind": "records", "score": 60 + n,
+                        "game_id": box["game_id"], "player_id": None, "team_abbr": abbr, "facts": facts})
+    return out
+
+
+# ---------------------------------------------------------
+# Entry point (one scan)
+# ---------------------------------------------------------
+
+def scan(db, games, boxes, ctx, cfg, rosters=None, feeds=None, standings=None, now=None):
+    now = now or utcnow()
+    feeds = feeds if feeds is not None else live_feeds()
+    if rosters is None:
+        from sportsroom.detect_more import live_rosters
+        rosters = live_rosters()
+    events = matchup_reports(games, feeds, rosters, ctx, cfg, now)
+    prev = config.get_setting(db, "injury_feed_state", {}) or {}
+    more, snap = status_updates(games, feeds, prev, rosters, ctx, cfg, now)
+    if snap is not prev:
+        config.put_setting(db, "injury_feed_state", snap)
+    events += more
+    events += lineup_alerts(games, feeds, rosters, ctx, cfg, now)
+    events += tournament_events(games, boxes, ctx, cfg, now)
+    if standings is None:
+        import nba_data
+        standings = nba_data._providers["standings"]() or []
+    prev_st = config.get_setting(db, "standings_state", {}) or {}
+    more, snap = standings_events(standings, prev_st, ctx, cfg, now)
+    if snap is not prev_st and snap:
+        config.put_setting(db, "standings_state", snap)
+    events += more
+    week = now - timedelta(days=cfg["records"]["cooldown_days"])
+    recent = set(db.scalars(select(StoryEvent.team_abbr).where(StoryEvent.kind == "records", StoryEvent.detected_at >= week)).all())
+    events += record_events(boxes, ctx, cfg, lambda abbr: abbr in recent)
+    return events
