@@ -24,6 +24,7 @@ import follow_alerts
 import headshots
 import promos
 import slips
+from sportsroom import api as sportsroom_api, service as sportsroom_service
 import social
 import nba_compare
 import nba_data
@@ -1978,6 +1979,7 @@ async def game_updates_loop():
 
 
 FOLLOW_ALERTS_SECONDS = 20
+SPORTSROOM_SECONDS = 600
 
 
 async def follow_alerts_loop():
@@ -1990,6 +1992,21 @@ async def follow_alerts_loop():
             print(f"Unexpected follow alerts error: {error}")
 
         await asyncio.sleep(FOLLOW_ALERTS_SECONDS)
+
+
+async def sportsroom_loop():
+    """Every 10 minutes: look for NBA stories in Bluff's own caches and draft the best ones
+    for review in the Content Studio. Nothing is ever published automatically."""
+
+    await asyncio.sleep(90)   # let the caches warm up after a restart
+    while True:
+        try:
+            with SessionLocal() as db:
+                await asyncio.to_thread(sportsroom_service.run_detection, db)
+        except Exception as error:
+            print(f"Unexpected Sportsroom error: {error}")
+
+        await asyncio.sleep(SPORTSROOM_SECONDS)
 
 
 async def draft_clock_loop():
@@ -2033,6 +2050,7 @@ async def lifespan(app: FastAPI):
     draft_clock_task = asyncio.create_task(draft_clock_loop())
     settlement_task = asyncio.create_task(settlement_loop())
     follow_alerts_task = asyncio.create_task(follow_alerts_loop())
+    sportsroom_task = asyncio.create_task(sportsroom_loop())
     game_updates_task = asyncio.create_task(game_updates_loop())
     nba_data.configure(
         games=lambda: list(games_cache),
@@ -2062,6 +2080,7 @@ async def lifespan(app: FastAPI):
         draft_clock_task,
         settlement_task,
         follow_alerts_task,
+        sportsroom_task,
         game_updates_task,
         nba_data_task,
         games_task,
@@ -2785,3 +2804,4 @@ app.include_router(user_settings.router)
 app.include_router(social.router)
 app.include_router(promos.router)
 app.include_router(slips.router)
+app.include_router(sportsroom_api.router)

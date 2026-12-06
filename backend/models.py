@@ -787,3 +787,112 @@ class GameFinal(Base):
 
     espn_game_id: Mapped[str] = mapped_column(String(20), primary_key=True)
     first_final_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# =========================================================
+# Sportsroom: detected NBA events, stories (drafts → published),
+# X publishing attempts, and the editorial log.
+# =========================================================
+
+class StoryEvent(Base):
+    """Something noteworthy the detector found in Bluff's NBA caches. One row per event, ever."""
+
+    __tablename__ = "story_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dedupe_key: Mapped[str] = mapped_column(String(160), unique=True)       # e.g. perf:401910081:3945274
+    kind: Mapped[str] = mapped_column(String(30))
+    score: Mapped[int] = mapped_column(Integer, default=0)                  # priority, higher = more interesting
+    game_id: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    player_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    team_abbr: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    facts_json: Mapped[str] = mapped_column(Text)                           # the verified numbers and names
+    status: Mapped[str] = mapped_column(String(12), default="new")          # new · drafted · skipped · stale
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    story_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class Story(Base):
+    """A Sportsroom story: draft → approved → published (or rejected / failed / archived)."""
+
+    __tablename__ = "stories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slug: Mapped[str] = mapped_column(String(90), unique=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    status: Mapped[str] = mapped_column(String(12), default="draft", index=True)
+    data_state: Mapped[str] = mapped_column(String(10), default="final")    # final · live · historical
+    headline: Mapped[str] = mapped_column(String(140))
+    description: Mapped[str] = mapped_column(Text, default="")
+    caption: Mapped[str] = mapped_column(Text, default="")
+    hashtags: Mapped[str] = mapped_column(String(200), default="")
+    facts_json: Mapped[str] = mapped_column(Text, default="{}")
+    refs_json: Mapped[str] = mapped_column(Text, default="{}")              # players, teams, game (Bluff ids)
+    event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    writer: Mapped[str] = mapped_column(String(60), default="template")
+    poster: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    poster_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    poster_template: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    poster_style: Mapped[str] = mapped_column(String(30), default="")       # background seed / variant
+    poster_title: Mapped[str | None] = mapped_column(String(60), nullable=True)   # the poster's banner line (editable)
+    poster_bg: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # an AI background, reused on re-render
+    photo: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # licensed photo an admin uploaded
+    photo_credit: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    featured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)   # None = the Sportsroom
+    approved_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    x_post_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    x_url: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class StoryPublish(Base):
+    """One attempt to post a story to a platform. A unique attempt key per story keeps retries from doubling up."""
+
+    __tablename__ = "story_publishes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    story_id: Mapped[int] = mapped_column(Integer, index=True)
+    platform: Mapped[str] = mapped_column(String(12), default="x")
+    attempt_key: Mapped[str] = mapped_column(String(60), unique=True)       # story:<id>:<n>
+    status: Mapped[str] = mapped_column(String(12), default="sending")      # sending · sent · failed · unknown
+    media_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    post_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    post_url: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class StoryRevision(Base):
+    """Every editorial action and edit, kept so Bluff can learn house preferences later."""
+
+    __tablename__ = "story_revisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    story_id: Mapped[int] = mapped_column(Integer, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    action: Mapped[str] = mapped_column(String(20))       # create · edit · regen_text · regen_poster · approve · reject …
+    field: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after: Mapped[str | None] = mapped_column(Text, nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class SportsroomSetting(Base):
+    """Small key → JSON settings: detection thresholds, the rotated X OAuth 2 refresh token."""
+
+    __tablename__ = "sportsroom_settings"
+
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

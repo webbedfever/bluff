@@ -891,6 +891,9 @@
     if (changed) { render(); refresh(); window.scrollTo(0, 0); }
   }
 
+  // The pick pieces Your Predictions uses, shared so other pages (the group Draft Board) show picks the same way.
+  window.BluffPickCard = { legPic, legWhat, progressHTML, periodText, timeLabel, odds, sideMark: SIDE_MARK };
+
   window.addEventListener("hashchange", onRoute);
   window.addEventListener("bluff:auth", () => { if (active) { if (!st.mine) refresh(); else render(); } });
   window.addEventListener("bluff:inbox", () => { if (active && st.view === "board") loadMine().then(render); });

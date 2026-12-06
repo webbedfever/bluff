@@ -1553,6 +1553,42 @@
     return { pl: lastName, pk: `${sideName(pk.side).charAt(0)} ${pk.line} ${marketInfo(pk.market).short} · ${fmtCredits(pk.wager)}` };
   }
 
+  // A made pick, drawn like a pick in Your Predictions: headshot, name, the market and line with Over/Under,
+  // credits, the progress bar toward the line and the game's state. Falls back to plain text if that page's
+  // pieces aren't loaded.
+  function pickCardHTML(pk, d, tag = "") {
+    const P = window.BluffPickCard;
+    if (!P) { const t = cellText(pk); return `${tag}<span class="g-cell__pl">${esc(t.pl)}</span><span class="g-cell__pk">${esc(t.pk)}</span>`; }
+    const leg = { ...pk, game: pk.game || `${d.game.away_abbr} @ ${d.game.home_abbr}`, game_start: pk.game_start || d.game.start };
+    const ml = pk.kind === "moneyline";
+    const teamName = ml ? (pk.team_abbr === d.game.home_abbr ? d.game.home_name : pk.team_abbr === d.game.away_abbr ? d.game.away_name : "") || pk.team_abbr : "";
+    const side = ml ? `<span class="g-pick__side is-ml">To win</span>`
+      : `<span class="g-pick__side is-${pk.side === "under" ? "under" : "over"}">${P.sideMark[pk.side === "under" ? "under" : "over"]}${pk.side === "under" ? "Under" : "Over"}</span>`;
+    const bet = ml ? `Moneyline ${esc(P.odds(pk.odds))}` : `<b>${esc(String(pk.line))}</b> ${esc(marketInfo(pk.market).short || "")} · ${esc(P.odds(pk.odds))}`;
+    const chip = pk.status === "won" ? `<span class="sk-chip is-won">✓ Won</span>`
+      : pk.status === "lost" ? `<span class="sk-chip is-lost">✕ Lost</span>`
+      : pk.status === "push" ? `<span class="sk-chip">Push</span>`
+      : pk.status === "void" ? `<span class="sk-chip">No action</span>`
+      : leg.game_state === "live" ? `<span class="sk-chip is-live"><i></i>${esc(P.periodText(leg))}</span>`
+      : leg.game_state === "final" ? `<span class="sk-chip">Final</span>`
+      : `<span class="sk-chip">Open</span>`;
+    const money = pk.status === "won" ? `Won <b>+${fmtCredits((pk.payout || 0) - pk.wager)}</b>`
+      : pk.status === "push" || pk.status === "void" ? `${fmtCredits(pk.wager)} returned`
+      : pk.status === "lost" ? `Lost ${fmtCredits(pk.wager)}`
+      : `To win <b>${fmtCredits(profitFor(pk.wager, pk.odds))}</b>`;
+    const what = P.legWhat(leg).replace(/<[^>]+>/g, "");
+    return `<div class="g-cell__top">${tag}${chip}</div>
+      <div class="g-pick" title="${esc(what)}">
+        ${P.legPic(leg)}
+        <span class="g-pick__body">
+          <b class="g-pick__name">${esc(ml ? teamName : pk.player_name)}</b>
+          <span class="g-pick__bet">${side}<span>${bet}</span></span>
+        </span>
+      </div>
+      ${P.progressHTML(leg, { compact: true })}
+      <small class="g-pick__sub"><span>${fmtCredits(pk.wager)} credits</span><span>${money}</span></small>`;
+  }
+
   function boardHTML() {
     const d = draft();
     if (!d) return "";
@@ -1567,14 +1603,15 @@
         const n = (r - 1) * len + (forward ? col + 1 : len - col);
         const pk = pickByNumber(n);
         const tag = `<span class="no">${r}.${((n - 1) % len) + 1} · #${n}</span>`;
-        if (pk) {
+        if (pk && pk.kind !== "skip") {
+          rows += `<div class="g-cell g-cell--pick is-${esc(pk.status || "pending")}${n === freshPick ? " is-fresh" : ""}">${pickCardHTML(pk, d, tag)}</div>`;
+        } else if (pk) {
           const t = cellText(pk);
-          const res = pk.status === "won" ? ` <span class="g-res g-res--win">✓</span>` : pk.status === "lost" ? ` <span class="g-res g-res--loss">✗</span>` : "";
-          rows += `<div class="g-cell${n === freshPick ? " is-fresh" : ""}${pk.kind === "skip" ? " is-skip" : ""}">${tag}<span class="pl">${esc(t.pl)}${res}</span><span class="pk">${esc(t.pk)}</span></div>`;
+          rows += `<div class="g-cell is-skip${n === freshPick ? " is-fresh" : ""}">${tag}<span class="g-cell__pl">${esc(t.pl)}</span><span class="g-cell__pk">${esc(t.pk)}</span></div>`;
         } else if (draftActive() && n === d.current_pick) {
-          rows += `<div class="g-cell is-now">${tag}<span class="pl">${secondsLeft() <= 0 ? "TIME EXPIRED" : "ON THE CLOCK"}</span><span class="pk">${esc(o.username)}</span></div>`;
+          rows += `<div class="g-cell is-now">${tag}<span class="g-cell__pl">${secondsLeft() <= 0 ? "TIME EXPIRED" : "ON THE CLOCK"}</span><span class="g-cell__pk">${esc(o.username)}</span></div>`;
         } else {
-          rows += `<div class="g-cell is-next">${tag}<span class="pl">${draftActive() ? "Upcoming" : "—"}</span></div>`;
+          rows += `<div class="g-cell is-next">${tag}<span class="g-cell__pl">${draftActive() ? "Upcoming" : "—"}</span></div>`;
         }
       });
       rows += "</div>";

@@ -17,13 +17,13 @@
 
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account",
-    "notifications", "settings", "friends", "following"];
+    "notifications", "settings", "friends", "following", "stories", "studio"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
   const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare",
-    predictions: "predictions", users: "user" };
+    predictions: "predictions", users: "user", stories: "stories", studio: "studio" };
   // Team and player pages live under the Stats tab; people's profiles under Friends.
-  const NAV_FOR = { teams: "stats", players: "stats", compare: "stats", users: "friends" };
+  const NAV_FOR = { teams: "stats", players: "stats", compare: "stats", users: "friends", stories: "home" };
 
   const views = document.querySelectorAll("[data-view]");
   const navLinks = document.querySelectorAll("[data-route]");

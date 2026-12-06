@@ -788,3 +788,35 @@ def test_a_group_of_one_cannot_schedule_or_begin_a_draft(client, outbox):
     b = user(TestClient(client.app), outbox, "Pal")
     assert client.post("/api/groups/join", json={"code": group["code"]}, headers=b).status_code == 200
     assert client.post(f"/api/groups/{group['id']}/schedule", json={"espn_game_id": GAME_ID}, headers=a).status_code == 200
+
+
+def test_draft_board_picks_carry_live_progress(client, trio, fake, monkeypatch):
+    """The Draft Board shows picks like Your Predictions: game, state, quarter/clock and the stat right now."""
+    import espn_provider
+
+    start(client, trio)
+    for body in (dict(kind="prop", player_id="wemby", market="player_rebounds", side="under"),
+                 dict(kind="moneyline", team_abbr="SAS")):
+        headers, _ = current_headers(client, trio)
+        assert pick(client, trio, headers, **body).status_code == 201
+
+    before = {p["kind"]: p for p in state(client, trio)["draft"]["picks"]}
+    assert before["prop"]["game"] == "SAC @ SAS" and before["prop"]["game_start"]
+    assert before["prop"]["game_state"] == "scheduled" and before["prop"]["actual"] is None
+    assert before["prop"]["side"] == "under" and float(before["prop"]["line"]) == 10.5 and before["prop"]["stat"] == "REB"
+
+    def live_games():
+        game = fake.games()[0]
+        game.update(status_state="in_progress", period=3, time="5:32", home_team_score=61, visitor_team_score=58)
+        return [game]
+    game_data.configure(games=live_games, props=fake.props, summary=lambda _gid: None)
+    box = final_summary(61, 58, {"5104157": ["24", "14", "7", "1", "0", "2"]})
+    monkeypatch.setattr(espn_provider, "get_cached_espn_summary", lambda _gid: box)
+
+    picks = {p["kind"]: p for p in state(client, trio)["draft"]["picks"]}
+    assert picks["prop"]["game_state"] == "live" and picks["prop"]["period"] == 3 and picks["prop"]["clock"] == "5:32"
+    assert picks["prop"]["actual"] == "7" and picks["prop"]["status"] == "pending"
+    assert picks["moneyline"]["actual"] == "61-58"
+    # Reading the board changes nothing about the picks themselves.
+    assert [(p["n"], p["wager"], p["odds"], p["status"]) for p in picks.values()] == \
+           [(p["n"], p["wager"], p["odds"], p["status"]) for p in before.values()]

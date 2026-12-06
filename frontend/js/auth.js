@@ -218,7 +218,7 @@
       if (show) {
         banner.innerHTML = `
           <span class="verify-note__icon" aria-hidden="true"><svg class="icon"><use href="#i-signal"/></svg></span>
-          <p><b>Verify your email</b> to unlock Groups, Predictions and daily credits. We sent a link to <span class="verify-note__email">${esc(me.email)}</span> · deleted in ${esc(fmtLeft(me.deletes_at))} if unverified.</p>
+          <p><b>Verify your email</b> to unlock Groups, Predictions and daily credits. We sent a link to <span class="verify-note__email">${esc(me.email)}</span> (check Spam or Junk if it isn't in your inbox) · deleted in ${esc(fmtLeft(me.deletes_at))} if unverified.</p>
           <button class="btn btn--ghost" type="button" data-auth-action="resend">Resend email</button>`;
       }
     }

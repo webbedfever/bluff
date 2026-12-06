@@ -1,0 +1,79 @@
+"""Sportsroom settings. Defaults live here; admins override any of them from the
+Content Studio (saved in sportsroom_settings), so thresholds can be tuned without a deploy."""
+
+import copy
+import json
+
+from models import SportsroomSetting, utcnow
+
+DEFAULTS = {
+    "enabled": True,              # the background detector
+    "daily_cap": 6,               # most new drafts per day (the best ones win)
+    "min_score": 55,              # an event needs this priority to become a draft
+    "record_floor": 40,           # weaker events aren't even recorded
+    "stale_hours": 36,            # events older than this are no longer worth a draft
+    "player": {
+        "scoring_abs": 40,        # 40+ points is a story for anyone
+        "breakout_min": 25,       # a breakout needs at least this many points…
+        "breakout_over_avg": 12,  # …and this many above the player's season average
+        "breakout_min_gp": 5,     # (only once a player has this many games, so the average means something)
+        "efficient_fga": 12,
+        "efficient_fg_pct": 70,
+        "efficient_pts": 25,
+        "big_double_pts": 30,
+        "big_double_reb": 15,
+    },
+    "team": {
+        "blowout_margin": 30,
+        "comeback_deficit": 18,
+        "offense_pts": 140,
+        "defense_opp_pts": 85,
+        "streak_marks": [5, 7, 10, 12, 15, 20],
+    },
+    "night": {"enabled": True, "top": 3, "min_games": 3},
+    "writer": "auto",             # auto · anthropic · openai · template
+    "ai_backgrounds": False,      # AI-made abstract poster backgrounds (paid, optional)
+    "x_post_hashtags": True,
+}
+
+
+def _merge(base, extra):
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+            out[k] = _merge(out[k], v)
+        elif k in out:
+            out[k] = v
+    return out
+
+
+def get_setting(db, key, default=None):
+    row = db.get(SportsroomSetting, key)
+    if row is None:
+        return default
+    try:
+        return json.loads(row.value)
+    except ValueError:
+        return default
+
+
+def put_setting(db, key, value):
+    row = db.get(SportsroomSetting, key)
+    text = json.dumps(value)
+    if row is None:
+        db.add(SportsroomSetting(key=key, value=text, updated_at=utcnow()))
+    else:
+        row.value = text
+        row.updated_at = utcnow()
+
+
+def load(db):
+    return _merge(DEFAULTS, get_setting(db, "config", {}))
+
+
+def save(db, changes):
+    """Only known keys are kept, with the default's type."""
+    current = get_setting(db, "config", {}) or {}
+    merged = _merge(DEFAULTS, _merge(_merge(DEFAULTS, current), changes))
+    put_setting(db, "config", merged)
+    return merged

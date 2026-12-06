@@ -559,6 +559,39 @@ def pick_payload(pick, names):
     }
 
 
+def with_live(items, picks, draft):
+    """Add what Your Predictions shows for a leg: the game, its state, the quarter and clock,
+    and the player's stat (or the score) right now. Read-only, from the cached box score."""
+
+    import slips   # slips imports this module
+    from types import SimpleNamespace
+
+    game = game_data.find_game(draft.espn_game_id)
+    summaries = {}
+    live = game is not None and slips._state(game) == "live"
+    for item, pick in zip(items, picks):
+        item["game"] = f"{draft.away_abbr} @ {draft.home_abbr}"
+        item["game_start"] = iso(pick.game_start or draft.game_start)
+        if pick.kind not in ("prop", "moneyline"):
+            continue
+        state = "final" if pick.status != "pending" else slips._state(game)
+        leg = SimpleNamespace(status=pick.status, actual_value=pick.actual_value, espn_game_id=pick.espn_game_id,
+                              kind=pick.kind, team_abbr=pick.team_abbr, home_abbr=draft.home_abbr,
+                              market=pick.market, espn_athlete_id=pick.espn_athlete_id)
+        try:
+            actual = slips._live_value(leg, game, summaries)
+        except Exception:   # noqa: BLE001  a bad box score never breaks the group page
+            actual = pick.actual_value
+        item.update({
+            "actual": actual,
+            "game_state": state,
+            "period": game.get("period") if live and state == "live" else None,
+            "clock": game.get("time") if live and state == "live" else None,
+            "stat": game_data.MARKET_STATS.get(pick.market) if pick.market else None,
+        })
+    return items
+
+
 def leaderboard(db, group_id, ids):
     rows = db.execute(
         select(DraftPick.user_id, DraftPick.status, func.count(), func.sum(DraftPick.wager), func.sum(DraftPick.payout))
@@ -619,7 +652,7 @@ def draft_payload(db, draft, viewer_id):
         "your_turn": bool(current_user and current_user == viewer_id),
         "deadline": iso(draft.turn_deadline) if active else None,
         "pick_seconds": PICK_SECONDS,
-        "picks": [pick_payload(p, names) for p in picks],
+        "picks": with_live([pick_payload(p, names) for p in picks], picks, draft),
         "claimed": [{"outcome_key": key, "user_id": uid, "username": names.get(uid, "Former member")} for key, uid in claimed],
         "started_at": iso(draft.created_at),
     }
