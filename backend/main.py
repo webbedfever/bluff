@@ -20,7 +20,11 @@ from groups import advance_due_drafts, router as groups_router
 from predictions import router as predictions_router
 import game_updates
 import game_views
+import follow_alerts
 import headshots
+import promos
+import slips
+import social
 import nba_compare
 import nba_data
 import user_settings
@@ -1266,6 +1270,7 @@ def build_player_props(include_diagnostics=False):
                 "commence_time": event.get("commence_time"),
                 "players": game_players,
                 "moneyline": {},
+                "milestones": {},
                 "seen_outcomes": set()
             }
             results_by_game[espn_game_id] = result
@@ -1290,10 +1295,14 @@ def build_player_props(include_diagnostics=False):
                     add_moneyline(result, game, bookmaker, market)
                     continue
 
-                if market.get("line_type") != "main":
+                if market_key not in PLAYER_PROP_MARKETS:
                     continue
 
-                if market_key not in PLAYER_PROP_MARKETS:
+                if market.get("line_type") == "milestone":
+                    collect_milestones(result, bookmaker, market)
+                    continue
+
+                if market.get("line_type") != "main":
                     continue
 
                 for outcome in market.get("outcomes", []) or []:
@@ -1343,6 +1352,7 @@ def build_player_props(include_diagnostics=False):
     results = []
 
     for result in results_by_game.values():
+        add_milestone_overs(result)
         results.append({
             "event_id": result["event_id"],
             "espn_game_id": result["espn_game_id"],
@@ -1358,6 +1368,56 @@ def build_player_props(include_diagnostics=False):
         return results, diagnostics
 
     return results
+
+
+MILESTONE_NAME = re.compile(r"^\s*(\d+)\s*\+")
+
+
+def collect_milestones(result, bookmaker, market):
+    """
+    Keep DraftKings' one-sided "N+ Assists" lines for each eligible player.
+
+    Some players get no two-way (Over/Under) line for a stat, only milestones.
+    "1+ Assists" is the same bet as Over 0.5 assists, so when a player has no
+    main line for a market, the milestone closest to even odds is offered as
+    an Over (and the Under is shown as not offered).
+    """
+
+    for outcome in market.get("outcomes", []) or []:
+        player = result["players"].get(str(outcome.get("player_id")))
+        price = outcome.get("price")
+        match = MILESTONE_NAME.match(str(outcome.get("name") or ""))
+        if not player or not match or isinstance(price, bool) or not isinstance(price, (int, float)):
+            continue
+        threshold = int(match.group(1))
+        if threshold < 1 or float(price) != int(price) or abs(int(price)) < 100:
+            continue
+        result["milestones"].setdefault((str(outcome.get("player_id")), market.get("key")), []).append({
+            "sportsbook": bookmaker.get("title"),
+            "sportsbook_key": bookmaker.get("key"),
+            "book_event_id": bookmaker.get("book_event_id"),
+            "market": market.get("key"),
+            "side": "Over",
+            "line": threshold - 0.5,
+            "odds": int(price),
+            "book_outcome_id": outcome.get("book_outcome_id"),
+            "milestone": True,
+        })
+
+
+def implied_probability(odds):
+    return 100 / (odds + 100) if odds > 0 else -odds / (-odds + 100)
+
+
+def add_milestone_overs(result):
+    """Offer a milestone as an Over only where the player has no main line for that stat."""
+
+    for (player_id, market_key), options in result.pop("milestones", {}).items():
+        player = result["players"].get(player_id)
+        if not player or player["props"].get(market_key):
+            continue
+        best = min(options, key=lambda o: (abs(implied_probability(o["odds"]) - 0.5), o["line"]))
+        player["props"][market_key] = [best]
 
 
 def add_moneyline(result, game, bookmaker, market):
@@ -1843,7 +1903,7 @@ async def refresh_pregame_depth_charts_loop():
 # =========================================================
 
 DRAFT_CLOCK_SECONDS = 1
-SETTLEMENT_SECONDS = 120
+SETTLEMENT_SECONDS = 30   # slips settle 90 s after a final box score is first seen
 
 
 def fetch_final_summary(game_id):
@@ -1917,6 +1977,21 @@ async def game_updates_loop():
         await asyncio.sleep(GAME_UPDATES_SECONDS)
 
 
+FOLLOW_ALERTS_SECONDS = 20
+
+
+async def follow_alerts_loop():
+    """Every 20 seconds: alerts people turned on for teams and players they follow (cached data only)."""
+
+    while True:
+        try:
+            await asyncio.to_thread(follow_alerts.run, SessionLocal, list(games_cache))
+        except Exception as error:
+            print(f"Unexpected follow alerts error: {error}")
+
+        await asyncio.sleep(FOLLOW_ALERTS_SECONDS)
+
+
 async def draft_clock_loop():
     """Every second: expire turns whose 60 seconds ran out and close drafts at tipoff."""
 
@@ -1930,7 +2005,7 @@ async def draft_clock_loop():
 
 
 async def settlement_loop():
-    """Every two minutes: settle bets on games that have gone final."""
+    """Every 30 seconds: settle bets on games that have gone final (and auto-claim old slips)."""
 
     from realtime import hub
 
@@ -1957,6 +2032,7 @@ async def lifespan(app: FastAPI):
     account_jobs_task = asyncio.create_task(account_jobs_loop())
     draft_clock_task = asyncio.create_task(draft_clock_loop())
     settlement_task = asyncio.create_task(settlement_loop())
+    follow_alerts_task = asyncio.create_task(follow_alerts_loop())
     game_updates_task = asyncio.create_task(game_updates_loop())
     nba_data.configure(
         games=lambda: list(games_cache),
@@ -1985,6 +2061,7 @@ async def lifespan(app: FastAPI):
         account_jobs_task,
         draft_clock_task,
         settlement_task,
+        follow_alerts_task,
         game_updates_task,
         nba_data_task,
         games_task,
@@ -2705,3 +2782,6 @@ app.include_router(nba_data.router)
 app.include_router(nba_compare.router)
 app.include_router(headshots.router)
 app.include_router(user_settings.router)
+app.include_router(social.router)
+app.include_router(promos.router)
+app.include_router(slips.router)

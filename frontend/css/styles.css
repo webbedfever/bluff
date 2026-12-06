@@ -128,14 +128,14 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .app {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  min-height: 100vh;
+  min-height: calc(100vh / var(--z, 1));
 }
 
 /* ---------- Sidebar ---------- */
 .sidebar {
   position: sticky;
   top: 0;
-  height: 100vh;
+  height: calc(100vh / var(--z, 1));
   display: flex;
   flex-direction: column;
   padding: var(--s-5) var(--s-3) var(--s-5);
@@ -903,8 +903,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   .nav { align-items: center; gap: var(--s-1); }
   .nav__item { width: 44px; height: 44px; justify-content: center; padding: 0; }
   .nav__item.is-active::before { left: -16px; }
-  .nav__item:nth-of-type(4),
-  .nav__item:nth-of-type(6) { margin-top: var(--s-4); }
+  .nav__item ~ .nav__group + .nav__item { margin-top: var(--s-4); }
   .content { padding: var(--s-5) var(--s-5) var(--s-8); }
   .topbar { padding: 0 var(--s-5); }
 }
@@ -1138,7 +1137,10 @@ select:disabled { opacity: 0.5; cursor: not-allowed; }
 select option { background: var(--surface); color: var(--text); }
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
-  select { background-image: none; padding-right: 12px; }
+  /* A customizable select lays out like a flex button and doesn't center its
+     text by itself, so a select taller than its text showed it at the top. */
+  select { background-image: none; padding-right: 12px; align-items: center; justify-content: space-between; gap: 8px; }
+  select::picker-icon { align-self: center; }
   select::picker-icon { color: var(--text-2); transition: rotate 0.2s var(--ease); }
   select:open::picker-icon { rotate: 180deg; }
   ::picker(select) { margin-top: 4px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6); }
@@ -1146,4 +1148,15 @@ select option { background: var(--surface); color: var(--text); }
   select option:hover, select option:focus-visible { background: var(--surface-2); outline: none; }
   select option:checked { color: var(--accent); }
   select option::checkmark { color: var(--accent); }
+}
+
+/* ---------- San Antonio Spurs logo ----------
+   The Spurs mark has a black outline that disappears on Bluff's black
+   background, so it alone gets a thin white edge (the logo file itself is
+   unchanged). Rules that already give logos a shadow include var(--logo-ring)
+   so the edge adds to that shadow instead of replacing it. */
+img { filter: var(--logo-ring, none); }
+img[src$="san-antonio-spurs.svg"] {
+  --logo-ring: drop-shadow(0.75px 0 0 rgba(255, 255, 255, 0.7)) drop-shadow(-0.75px 0 0 rgba(255, 255, 255, 0.7))
+    drop-shadow(0 0.75px 0 rgba(255, 255, 255, 0.7)) drop-shadow(0 -0.75px 0 rgba(255, 255, 255, 0.7));
 }

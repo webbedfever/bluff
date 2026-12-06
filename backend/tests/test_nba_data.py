@@ -83,8 +83,9 @@ def test_all_30_team_pages(nba):
     c = nba["client"]
     listing = c.get("/api/nba/teams").json()["teams"]
     assert len(listing) == 30
-    assert {t["conference"] for t in listing} == {"Eastern Conference", "Western Conference"}
-    assert sum(t["conference"] == "Eastern Conference" for t in listing) == 15
+    # ESPN's standings call them "Eastern" and "Western" (what the live API returns).
+    assert {t["conference"] for t in listing} == {"Eastern", "Western"}
+    assert sum(t["conference"] == "Eastern" for t in listing) == 15
     for team in listing:
         page = c.get(f"/api/nba/teams/{team['abbr']}").json()
         assert page["team"]["name"] == team["name"] and page["roster"], team["abbr"]
@@ -191,7 +192,8 @@ def test_follows_and_private_nicknames(nba, outbox):
     assert ok.status_code == 200 and ok.json()["nicknames"] == {"4277961": "Trip 🐻"}
     bad = c.put("/api/nicknames/4277961", json={"nickname": "sh1t head"}, headers=me)
     assert bad.status_code == 422 and "isn't allowed" in bad.json()["detail"]
-    assert c.get("/api/follows", headers=other).json() == {"follows": [], "nicknames": {}}
+    theirs = c.get("/api/follows", headers=other).json()
+    assert theirs["follows"] == [] and theirs["nicknames"] == {}
     # The official name never changes for anyone.
     assert c.get("/api/nba/players/4277961").json()["name"] == "Jaren Jackson Jr."
     off = c.put("/api/follows", json={"kind": "player", "target_id": "4277961", "on": False}, headers=me).json()

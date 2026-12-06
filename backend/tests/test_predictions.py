@@ -1,10 +1,11 @@
 """
-Solo predictions: placing slips, the server-side checks, and settlement.
+Predictions placed before slips existed still settle (placing new ones is in test_slips).
 Uses the same fake games and lines as test_groups (no ESPN or PropLine calls).
 """
 
 from datetime import timedelta
 
+import credits
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,7 +16,7 @@ import game_data
 import settlement
 from accounts import router as accounts_router
 from groups import router as groups_router
-from models import CreditTransaction, SoloBet, utcnow
+from models import GameFinal, SoloBet, utcnow
 from predictions import router as predictions_router
 from rate_limit import limiter
 from tests.conftest import auth, register
@@ -61,89 +62,26 @@ def balance(client, headers):
 
 
 def place(client, headers, *bets):
-    return client.post("/api/predictions", json={"bets": list(bets)}, headers=headers)
-
-
-def test_place_a_slip_takes_wagers_through_the_ledger(client, outbox):
-    me = user(client, outbox, "Carlos")
-    start = balance(client, me)
-    r = place(client, me,
-              bet(kind="prop", player_id="wemby", market="player_rebounds", side="over", wager=100, expected_line=10.5, expected_odds=-115),
-              bet(kind="prop", player_id="wemby", market="player_rebounds", side="under", wager=60),
-              bet(kind="moneyline", team_abbr="SAS", wager=50))
-    assert r.status_code == 201, r.text
-    data = r.json()
-    assert len(data["placed"]) == 3 and data["total_wager"] == 210
-    assert balance(client, me) == start - 210 == data["balance"]
+    """Predictions placed before slips existed (written straight to the old table)."""
+    import groups
+    from types import SimpleNamespace
+    me = client.get("/api/auth/me", headers=headers).json()
+    ctx = SimpleNamespace(espn_game_id=GAME_ID, home_abbr="SAS", away_abbr="SAC", home_name="Spurs", away_name="Kings")
     with db_module.SessionLocal() as s:
-        wagers = s.scalars(select(CreditTransaction).where(CreditTransaction.kind == "wager")).all()
-        assert sorted(t.amount for t in wagers) == [-100, -60, -50]
-    listing = client.get("/api/predictions", headers=me).json()
-    assert listing["summary"]["open_count"] == 3 and listing["summary"]["open_wager"] == 210
-    history = client.get("/api/bets", headers=me).json()
-    assert {b["source"] for b in history} == {"solo"} and len(history) == 3
-
-
-def test_no_draft_order_and_unlimited_independent_bets(client, outbox):
-    me = user(client, outbox, "Carlos")
-    for body in (
-        bet(kind="prop", player_id="wemby", market="player_points", side="over", wager=50),
-        bet(kind="prop", player_id="fox", market="player_assists", side="under", wager=50),
-        bet(kind="prop", player_id="sabonis", market="player_rebounds", side="over", wager=50),
-        bet(kind="moneyline", team_abbr="SAC", wager=50),
-        bet(kind="moneyline", team_abbr="SAS", wager=50),
-    ):
-        assert place(client, me, body).status_code == 201
-    # Another person can bet the same outcome: solo bets don't take outcomes away from anyone.
-    other = user(TestClient(client.app), outbox, "Caleb")
-    assert place(client, other, bet(kind="moneyline", team_abbr="SAC")).status_code == 201
-
-
-def test_duplicates_are_refused_and_nothing_is_placed(client, outbox):
-    me = user(client, outbox, "Carlos")
-    start = balance(client, me)
-    same = bet(kind="moneyline", team_abbr="SAS")
-    r = place(client, me, same, same)
-    assert r.status_code == 409 and r.json()["detail"]["errors"][0]["code"] == "duplicate"
-    assert balance(client, me) == start
-    assert place(client, me, same).status_code == 201
-    again = place(client, me, same, bet(kind="moneyline", team_abbr="SAC"))
-    assert again.status_code == 409
-    assert again.json()["detail"]["errors"] == [{"index": 0, "code": "duplicate", "message": "You already have this prediction. Pick a different outcome."}]
-    assert balance(client, me) == start - 100   # the SAC bet wasn't placed either
-
-
-def test_server_checks_wager_balance_odds_and_eligibility(client, outbox, fake):
-    me = user(client, outbox, "Carlos")
-    assert place(client, me, bet(kind="moneyline", team_abbr="SAS", wager=49)).status_code == 409
-    assert place(client, me, bet(kind="moneyline", team_abbr="SAS", wager=10001)).status_code == 409
-    too_much = place(client, me, bet(kind="moneyline", team_abbr="SAS", wager=200), bet(kind="moneyline", team_abbr="SAC", wager=200))
-    assert too_much.status_code == 400 and "needs 400" in too_much.json()["detail"]
-
-    moved = place(client, me, bet(kind="prop", player_id="wemby", market="player_points", side="over", expected_line=24.5, expected_odds=120))
-    err = moved.json()["detail"]["errors"][0]
-    assert moved.status_code == 409 and err["code"] == "odds_changed" and err["odds"] == 110
-
-    nobody = place(client, me, bet(kind="prop", player_id="ghost", market="player_points", side="over"))
-    assert nobody.status_code == 409
-    wrong_team = place(client, me, bet(kind="moneyline", team_abbr="LAL"))
-    assert wrong_team.status_code == 409
-    other_game = place(client, me, bet(espn_game_id="999", kind="moneyline", team_abbr="SAS"))
-    assert other_game.json()["detail"]["errors"][0]["code"] == "closed"
-    sneaky = client.post("/api/predictions", json={"bets": [bet(kind="moneyline", team_abbr="SAS", odds=5000)]}, headers=me)
-    assert sneaky.status_code == 422   # unknown fields (like a made-up price) are rejected
-
-    fake.start = utcnow() + timedelta(hours=6)      # before the window opens
-    early = place(client, me, bet(kind="moneyline", team_abbr="SAS"))
-    assert "open 4 hours before" in early.json()["detail"]["errors"][0]["message"]
-    fake.start = utcnow() - timedelta(minutes=10)   # game underway
-    late = place(client, me, bet(kind="moneyline", team_abbr="SAS"))
-    assert "started" in late.json()["detail"]["errors"][0]["message"]
-
-
-def test_unverified_accounts_cannot_place_predictions(client):
-    token, _ = register(client)
-    assert place(client, auth(token), bet(kind="moneyline", team_abbr="SAS")).status_code == 403
+        for b in bets:
+            body = SimpleNamespace(kind=b["kind"], player_id=b.get("player_id"), market=b.get("market"), side=b.get("side"),
+                                   team_abbr=b.get("team_abbr"), expected_line=None, expected_odds=None)
+            r = groups.resolve_pick(ctx, body)
+            row = SoloBet(user_id=me["id"], kind=r["kind"], espn_game_id=GAME_ID, home_abbr="SAS", away_abbr="SAC",
+                          home_name="Spurs", away_name="Kings", outcome_key=r["outcome_key"], player_id=r["player_id"],
+                          player_name=r["player_name"], espn_athlete_id=r["espn_athlete_id"], team_abbr=r["team_abbr"],
+                          market=r["market"], side=r["side"], line=r["line"], odds=r["odds"], wager=b["wager"],
+                          status="pending", game_start=utcnow())
+            s.add(row)
+            s.flush()
+            credits.apply_credit(s, me["id"], -b["wager"], "wager", "legacy", f"solo-wager:{row.id}")
+        s.commit()
+    return SimpleNamespace(status_code=201)
 
 
 def test_settlement_pays_solo_bets_once_and_notifies(client, outbox, fake):
@@ -164,6 +102,10 @@ def test_settlement_pays_solo_bets_once_and_notifies(client, outbox, fake):
     })
     with db_module.SessionLocal() as s:
         s.query(SoloBet).update({SoloBet.game_start: utcnow() - timedelta(hours=3)})
+        s.commit()
+    assert settlement.settle_due(db_module.SessionLocal) == 0      # final just seen: waits 90 seconds
+    with db_module.SessionLocal() as s:
+        s.query(GameFinal).update({GameFinal.first_final_at: utcnow() - timedelta(seconds=95)})
         s.commit()
     assert settlement.settle_due(db_module.SessionLocal) == 5
     assert settlement.settle_due(db_module.SessionLocal) == 0

@@ -159,7 +159,10 @@
   }
 
   function avatarFor(id, name, size = "") {
-    return `<span class="g-av ${size}" style="--h:${hueFor(id)}" title="${esc(name)}" aria-hidden="true">${esc(String(name || "?").charAt(0).toUpperCase())}</span>`;
+    const m = member(id);
+    const base = (window.BluffAuth && window.BluffAuth.API_BASE) || "";
+    const pic = m && m.avatar ? `<img src="${esc(base + m.avatar)}" alt="" loading="lazy" onerror="this.remove()">` : "";
+    return `<span class="g-av ${size}${pic ? " has-photo" : ""}" style="--h:${hueFor(id)}" title="${esc(name)}" aria-hidden="true">${esc(String(name || "?").charAt(0).toUpperCase())}${pic}</span>`;
   }
 
   function member(id) {
@@ -196,7 +199,7 @@
 
   function headshot(player, small = false) {
     const url = player.espn_athlete_id
-      ? `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(player.espn_athlete_id)}.png`
+      ? (window.BluffNBA ? window.BluffNBA.headshot(player.espn_athlete_id) : `https://a.espncdn.com/i/headshots/nba/players/full/${encodeURIComponent(player.espn_athlete_id)}.png`)
       : null;
     const team = player.team_abbr || "";
     const img = url ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.parentNode.classList.add('is-empty');this.remove()">` : "";
@@ -1270,7 +1273,7 @@
     const menu = state.menuOpen ? `
       <div class="g-menu" role="menu">
         <button role="menuitem" type="button" data-action="copy-code">${icon("copy")}Copy group code</button>
-        <button role="menuitem" type="button" data-action="tab" data-tab="members">${icon("userplus")}Invite members</button>
+        <button role="menuitem" type="button" data-invite-group="${esc(data().id)}">${icon("userplus")}Invite friends</button>
         <button role="menuitem" type="button" class="is-danger" data-action="leave">${icon("door")}Leave group</button>
       </div>` : "";
 
@@ -1883,7 +1886,7 @@
     const g = data();
     const rows = g.members.map((m) => `
       <li>${avatarFor(m.user_id, m.username, "g-av--lg")}
-        <span class="nm">${esc(m.username)}${m.user_id === youId() ? "<small>You</small>" : ""}<span>${m.online ? `<i class="g-online"></i>Online` : "Offline"} · ${m.wins}–${m.losses}</span></span>
+        <span class="nm">${m.user_id === youId() ? `${esc(m.username)}<small>You</small>` : `<a class="g-mlink" href="#users/${encodeURIComponent(m.user_id)}">${esc(m.username)}</a>${m.nickname ? `<small title="Only you see this nickname">@${esc(m.handle || "")}</small>` : ""}`}<span>${m.online ? `<i class="g-online"></i>Online` : "Offline"} · ${m.wins}–${m.losses}</span></span>
         <span class="g-role${m.role === "Owner" ? " g-role--owner" : ""}">${m.role === "Owner" ? "Leader" : "Member"}</span>
         <span class="g-muted g-small g-joined">${esc(fmtDate(m.joined_at))}</span>
         <span class="bal">${fmtNet(m.net)} <small>NET</small></span>
@@ -1896,7 +1899,8 @@
         </section>
         <aside class="g-col g-col--tight">
           <section class="g-panel"><div class="g-panel__head"><h2 class="g-panel__title">Invite friends</h2></div>
-            <p class="g-muted g-small" style="margin-bottom:var(--s-3)">Share this code. Friends join from Groups → Join a Group. Groups hold up to ${g.max_members} members.</p>
+            <button class="btn btn--accent g-invite-btn" type="button" data-invite-group="${esc(g.id)}" ${g.members.length >= g.max_members ? "disabled" : ""}><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Invite Friends</button>
+            <p class="g-muted g-small" style="margin:var(--s-3) 0">They get an invitation in their Inbox and join only if they accept. Or share the code; anyone can join from Groups → Join a Group. Groups hold up to ${g.max_members} members.</p>
             <div class="g-code"><b>${esc(g.code)}</b><button class="btn btn--ghost" type="button" data-action="copy-code" data-key="copy">${icon("copy")}Copy</button></div>
           </section>
           <section class="g-panel"><div class="g-panel__head"><h2 class="g-panel__title">Group settings</h2></div>

@@ -6,6 +6,24 @@
   <title>Bluff — NBA hub</title>
   <link rel="icon" type="image/jpeg" href="assets/bluff-logos/b_bluff_logo.jpg">
   <meta name="theme-color" content="#000000" />
+  <script>
+    /* Wide screens: Bluff is laid out for up to 1600 px of width. Wider windows
+       scale the whole page up by the same factor instead of leaving empty space
+       on the right, so a 1920 or 2560 monitor looks like a laptop, just bigger.
+       Narrower windows are untouched. CSS divides viewport units by --z. */
+    (function () {
+      var BASE = 1600, MAX = 2.4, root = document.documentElement;
+      function fit() {
+        var w = window.innerWidth;   // the real window width (zoom never changes it)
+        var z = Math.min(MAX, Math.max(1, Math.floor((w / BASE) * 100) / 100));
+        if (root.style.getPropertyValue("--z") === String(z)) return;
+        root.style.setProperty("--z", String(z));
+        root.style.zoom = z === 1 ? "" : String(z);
+      }
+      fit();
+      window.addEventListener("resize", fit);
+    })();
+  </script>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,6 +39,7 @@
   <link rel="stylesheet" href="css/predictions.css" />
   <link rel="stylesheet" href="css/games.css" />
   <link rel="stylesheet" href="css/nba.css" />
+  <link rel="stylesheet" href="css/social.css" />
 </head>
 
 <body>
@@ -44,6 +63,10 @@
     <symbol id="i-news" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M7 9h10M7 12.5h10M7 16h6"/></symbol>
     <symbol id="i-compare" viewBox="0 0 24 24"><path d="M8 4v16M16 4v16M4 8l4-4 4 4M12 16l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9zM10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-friends" viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c.8-4 3.6-6 7-6s6.2 2 7 6M16 3.5a4 4 0 0 1 0 7.5M18.5 15c1.8.8 3 2.7 3.5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
     <symbol id="i-revert" viewBox="0 0 24 24"><path d="M9 7H4V2M4.5 7A8.5 8.5 0 1 1 3.5 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.8 2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z"/></symbol>
     <symbol id="i-signal" viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 13v7"/></symbol>
@@ -93,6 +116,9 @@
         <a class="nav__item" href="#stats" data-route="stats">
           <svg class="icon"><use href="#i-stats"/></svg><span>Stats</span>
         </a>
+        <a class="nav__item" href="#following" data-route="following">
+          <svg class="icon"><use href="#i-star"/></svg><span>Following</span>
+        </a>
 
         <p class="nav__group">Compete</p>
         <a class="nav__item" href="#groups" data-route="groups">
@@ -100,6 +126,9 @@
         </a>
         <a class="nav__item" href="#predictions" data-route="predictions">
           <svg class="icon"><use href="#i-predict"/></svg><span>Predictions</span>
+        </a>
+        <a class="nav__item" href="#friends" data-route="friends">
+          <svg class="icon"><use href="#i-friends"/></svg><span>Friends</span><span class="nav__badge" id="friendsBadge" hidden></span>
         </a>
 
         <p class="nav__group">Tools</p>
@@ -141,6 +170,15 @@
           <span class="visually-hidden">credits</span>
         </a>
         <a class="btn btn--primary topbar__login" id="topbarLogin" href="#login">Log in</a>
+
+        <div class="hb" id="inboxBell" hidden>
+          <button class="hb__btn" id="inboxBellButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="inboxDrop" title="Notifications">
+            <svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>
+            <span class="hb__count" id="inboxBellCount" hidden></span>
+            <span class="visually-hidden" id="inboxBellLabel">Notifications</span>
+          </button>
+          <div class="hb__drop" id="inboxDrop" role="dialog" aria-label="Recent notifications" hidden></div>
+        </div>
 
         <div class="profile">
           <button class="avatar" id="profileButton" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenu">
@@ -396,6 +434,11 @@
         <section class="view nba" data-view="compare" hidden>
           <div id="compareRoot"></div>
         </section>
+        <section class="view" data-view="notifications" hidden><div id="inboxRoot"></div></section>
+        <section class="view" data-view="settings" hidden><div id="settingsRoot"></div></section>
+        <section class="view" data-view="friends" hidden><div id="friendsRoot"></div></section>
+        <section class="view" data-view="user" hidden><div id="userRoot"></div></section>
+        <section class="view nba" data-view="following" hidden><div id="followingRoot"></div></section>
 
         <!-- ================= GROUPS ================= -->
         <section class="view" data-view="groups" hidden>
@@ -460,10 +503,10 @@
           <div class="pr-hero">
             <div>
               <h1 class="page-title" id="predictionsTitle">Predictions</h1>
-              <p class="page-lede">Your own picks on game winners and player stat lines. No draft, no turns, no limit on how many.</p>
+              <p class="page-lede">Build slips on game winners and player stat lines: one parlay that has to hit every leg, or a set of singles.</p>
             </div>
           </div>
-          <div id="predictionsRoot" aria-live="polite"></div>
+          <div id="predictionsRoot"></div>
         </section>
 
         <section class="view view--placeholder" data-view="matchup" hidden>
@@ -503,5 +546,9 @@
   <script src="js/team.js"></script>
   <script src="js/player.js"></script>
   <script src="js/compare.js"></script>
+  <script src="js/social.js"></script>
+  <script src="js/friends.js"></script>
+  <script src="js/following.js"></script>
+  <script src="js/settings.js"></script>
 </body>
 </html>

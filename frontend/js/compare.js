@@ -5,8 +5,11 @@
  *
  * A's numbers sit in the left column and B's in the right, with the stat names
  * between them. A small triangle points at whoever leads a row (none on ties).
- * "Hide identity" hides the names (pictures stay) and "Hide settings" hides the
- * controls for a clean screenshot. Both only change what's on screen.
+ * "Hide identity" is a picking mode: press it, then click a player's (or team's)
+ * picture to hide that side only, both its name and its picture (official,
+ * custom or nickname alike). Click the hidden side again, or its Reveal button,
+ * to show it. "Hide settings" hides the controls for a clean screenshot. Both
+ * only change what's on screen; the comparison itself never changes.
  */
 (function () {
   "use strict";
@@ -15,14 +18,11 @@
   if (!root) return;
   const N = () => window.BluffNBA;
 
-  const PREFS_KEY = "bluff.compareDisplay";
-  const st = { kind: null, a: null, b: null, period: "current", season: null, data: null, error: "", hideIdentity: false, hideSettings: false };
-  try { st.hideIdentity = Boolean(JSON.parse(localStorage.getItem(PREFS_KEY) || "{}").hideIdentity); } catch (e) { /* defaults */ }
+  const st = { kind: null, a: null, b: null, period: "current", season: null, data: null, error: "",
+    hidden: { a: false, b: false }, picking: false, hideSettings: false };
   let timer = null;
 
-  function savePrefs() {
-    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ hideIdentity: st.hideIdentity })); } catch (e) { /* ignore */ }
-  }
+  function savePrefs() { /* display choices last for this comparison only */ }
 
   function url() {
     if (st.kind === "teams") return `/api/nba/compare/teams?a=${encodeURIComponent(st.a)}&b=${encodeURIComponent(st.b)}`;
@@ -76,7 +76,7 @@
   function sideName(side) {
     const d = st.data;
     if (!d) return side.toUpperCase();
-    if (st.hideIdentity) return st.kind === "teams" ? `Team ${side.toUpperCase()}` : `Player ${side.toUpperCase()}`;
+    if (st.hidden[side]) return st.kind === "teams" ? `Team ${side.toUpperCase()}` : `Player ${side.toUpperCase()}`;
     return d[side].name || d[side].abbr;
   }
 
@@ -86,19 +86,30 @@
   }
 
   /* ---------- Sections ---------- */
+  const SILHOUETTE = `<svg class="cmp-id__ghost" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="15.5" r="7"/><path d="M6.5 38c1.6-8 6.8-12 13.5-12s11.9 4 13.5 12"/></svg>`;
+
   function identityHTML(side) {
     const nba = N();
     const p = st.data[side];
-    if (st.kind === "teams") {
-      return `<div class="cmp-id cmp-id--${side}" style="${nba.teamStyle(p)}">
-        <span class="cmp-id__shot cmp-id__shot--team"><img src="${nba.logo(p.abbr)}" alt=""></span>
-        ${st.hideIdentity ? `<b>${nba.esc(sideName(side))}</b>` : `<a href="#teams/${encodeURIComponent(p.abbr)}"><b>${nba.esc(p.name)}</b></a><small>${nba.esc(p.record || "")}</small>`}
-      </div>`;
-    }
-    return `<div class="cmp-id cmp-id--${side}" style="${nba.teamStyle(p.team)}">
-      <span class="cmp-id__shot"><img src="${nba.esc(p.headshot || nba.officialHeadshot(p.id))}" alt="" onerror="this.parentNode.classList.add('is-empty');this.remove()"></span>
-      ${st.hideIdentity ? `<b>${nba.esc(sideName(side))}</b>` : `<a href="#players/${encodeURIComponent(p.id)}"><b>${nba.esc(p.name || "…")}</b></a>
-        <small>${p.team ? `<img src="${nba.logo(p.team.abbr)}" alt="">${nba.esc(p.team.abbr)}` : ""}</small>`}
+    const hidden = st.hidden[side];
+    const label = sideName(side);
+    // The picture is the click target while picking (and to reveal a hidden side).
+    const pickable = st.picking || hidden;
+    const shotAttrs = pickable
+      ? `role="button" tabindex="0" data-cmp="pick" data-side="${side}" aria-label="${hidden ? `Show ${nba.esc(label)}` : `Hide ${nba.esc(label)}`}" title="${hidden ? "Click to reveal" : "Click to hide this identity"}"`
+      : "";
+    const teams = st.kind === "teams";
+    const pic = hidden ? SILHOUETTE : teams ? `<img src="${nba.logo(p.abbr)}" alt="">`
+      : `<img src="${nba.esc(p.headshot || nba.officialHeadshot(p.id))}" alt="" onerror="this.parentNode.classList.add('is-empty');this.remove()">`;
+    const style = hidden ? "" : nba.teamStyle(teams ? p : p.team);
+    const name = hidden
+      ? `<b>${nba.esc(label)}</b>${st.hideSettings ? "" : `<button class="cmp-reveal" type="button" data-cmp="pick" data-side="${side}">Reveal</button>`}`
+      : teams ? `<a href="#teams/${encodeURIComponent(p.abbr)}"><b>${nba.esc(p.name)}</b></a><small>${nba.esc(p.record || "")}</small>`
+      : `<a href="#players/${encodeURIComponent(p.id)}"><b>${nba.esc(p.name || "…")}</b></a>
+        <small>${p.team ? `<img src="${nba.logo(p.team.abbr)}" alt="">${nba.esc(p.team.abbr)}` : ""}</small>`;
+    return `<div class="cmp-id cmp-id--${side}${hidden ? " is-hidden" : ""}${st.picking ? " is-picking" : ""}" style="${style}">
+      <span class="cmp-id__shot${teams ? " cmp-id__shot--team" : ""}${hidden ? " is-ghost" : ""}" ${shotAttrs}>${pic}${st.picking && !hidden ? `<span class="cmp-id__cue" aria-hidden="true">Hide</span>` : ""}</span>
+      ${name}
     </div>`;
   }
 
@@ -106,7 +117,9 @@
     const nba = N();
     const d = st.data;
     const toggles = `
-      <label class="cmp-switch"><input type="checkbox" data-cmp="identity" ${st.hideIdentity ? "checked" : ""}><span>Hide identity</span></label>
+      <button class="cmp-mode${st.picking ? " is-on" : ""}" type="button" data-cmp="identity" aria-pressed="${st.picking}">
+        <span class="cmp-mode__box" aria-hidden="true"></span>${st.picking ? "Click a picture to hide…" : "Hide identity"}</button>
+      ${st.hidden.a || st.hidden.b ? `<button class="g-linkbtn" type="button" data-cmp="reveal-all">Show ${st.hidden.a && st.hidden.b ? "both" : "hidden"}</button>` : ""}
       <label class="cmp-switch"><input type="checkbox" data-cmp="settings"><span>Hide settings</span></label>`;
     if (st.kind === "teams") {
       return `<div class="cmp-controls"><span class="nba-note nba-note--small">This season</span><span class="cmp-controls__spacer"></span>${toggles}
@@ -179,14 +192,36 @@
     if (what === "period") { st.period = el.dataset.v; st.data && render(); load(); }
     else if (what === "swap") { location.hash = `#compare/${st.kind}/${encodeURIComponent(st.b)}/${encodeURIComponent(st.a)}`; }
     else if (what === "settings-show") { st.hideSettings = false; savePrefs(); render(); }
+    else if (what === "identity") { st.picking = !st.picking; render(); focusPick(); }
+    else if (what === "pick") { togglePick(el.dataset.side); }
+    else if (what === "reveal-all") { st.hidden = { a: false, b: false }; st.picking = false; render(); }
   });
+  root.addEventListener("keydown", (e) => {
+    const el = e.target.closest && e.target.closest('[data-cmp="pick"][role="button"]');
+    if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); togglePick(el.dataset.side); }
+  });
+
+  function togglePick(side) {
+    if (side !== "a" && side !== "b") return;
+    st.hidden[side] = !st.hidden[side];
+    st.picking = false;   // one picture per press, so the mode never lingers by surprise
+    render();
+    const again = root.querySelector('[data-cmp="identity"]');
+    if (again) again.focus();
+  }
+
+  function focusPick() {
+    if (!st.picking) return;
+    const first = root.querySelector('.cmp-id:not(.is-hidden) [data-cmp="pick"]');
+    if (first) first.focus();
+  }
   root.addEventListener("change", (e) => {
     const what = e.target.dataset.cmp;
     if (what === "season") { st.season = Number(e.target.value); st.period = "season"; load(); }
-    else if (what === "identity") { st.hideIdentity = e.target.checked; savePrefs(); render(); }
     else if (what === "settings") { st.hideSettings = e.target.checked; savePrefs(); render(); }
   });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && st.kind && st.picking) { st.picking = false; render(); return; }
     if (e.key === "Escape" && st.kind && st.hideSettings) { st.hideSettings = false; savePrefs(); render(); }
   });
 
@@ -197,7 +232,10 @@
     const A = decodeURIComponent(a);
     const B = decodeURIComponent(b);
     if (kind !== st.kind || A !== st.a || B !== st.b) {
-      Object.assign(st, { kind, a: A, b: B, data: null, error: "" });
+      // Swap sides keeps each hidden identity with its player; anything else starts visible.
+      const swapped = kind === st.kind && A === st.b && B === st.a;
+      const hidden = swapped ? { a: st.hidden.b, b: st.hidden.a } : { a: false, b: false };
+      Object.assign(st, { kind, a: A, b: B, data: null, error: "", hidden, picking: false });
       if (kind === "teams") st.period = "current";
     }
     render();

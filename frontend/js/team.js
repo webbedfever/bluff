@@ -2,6 +2,9 @@
 (function () {
   "use strict";
 
+  // The API sends ESPN's "Eastern"/"Western"; pages say "Eastern Conference".
+  const confName = (c) => !c ? "" : /conference$/i.test(c) ? c : `${c} Conference`;
+
   const root = document.getElementById("teamRoot");
   if (!root) return;
   const N = () => window.BluffNBA;
@@ -77,18 +80,19 @@
         <a class="th-next__link" href="#scores/${encodeURIComponent(next.id)}">Game page</a></div>`;
     })() : "";
     return `
-      <nav class="crumb" aria-label="Breadcrumb"><a href="#stats">Teams</a> › ${nba.esc(team.conference || "NBA")} › <span>${nba.esc(team.name)}</span></nav>
+      <nav class="crumb" aria-label="Breadcrumb"><a href="#stats">Teams</a> › ${nba.esc(confName(team.conference) || "NBA")} › <span>${nba.esc(team.name)}</span></nav>
       <section class="th" style="${nba.teamStyle(team)}">
         <img class="th__wm" src="${nba.logo(team.abbr)}" alt="" aria-hidden="true">
         <div class="th__row">
           <img class="th__logo" src="${nba.logo(team.abbr)}" alt="${nba.esc(team.name)} logo">
           <div class="th__id">
-            <span class="th__eyebrow">${nba.esc([team.conference, team.division && `${team.division} Division`].filter(Boolean).join(" · "))}</span>
+            <span class="th__eyebrow">${nba.esc([confName(team.conference), team.division && `${team.division} Division`].filter(Boolean).join(" · "))}</span>
             <h1 class="th__name"><span>${nba.esc(team.location)}</span>${nba.esc(team.nickname || team.short)}</h1>
             <div class="th__facts">${facts.join("") || `<span class="fact">Record loading…</span>`}</div>
           </div>
           <div class="th__cta">
             ${nba.compareButton("team", team.abbr, team.name, team.abbr)}
+            ${window.BluffFollowing ? window.BluffFollowing.bellHTML("team", team.abbr, team.name) : ""}
             <button class="btn ${following ? "btn--ghost" : "btn--accent"} th__follow" type="button" data-tm="follow" aria-pressed="${following}" ${st.busy ? "disabled" : ""}>
               <svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>${following ? "Following" : "Follow Team"}</button>
             <span class="th__cta-note">${following ? "Pinned under Following in your sidebar" : "Adds the team to Following in your sidebar"}</span>
@@ -315,9 +319,9 @@
     const el = e.target.closest("[data-tm]");
     if (!el) return;
     const what = el.dataset.tm;
-    if (what === "full") { st.tab = "schedule"; st.showFull = true; render(); loadFull(); window.scrollTo({ top: root.querySelector(".tm-tabs").offsetTop - 80, behavior: "smooth" }); return; }
+    if (what === "full") { st.tab = "schedule"; st.showFull = true; render(); loadFull(); window.scrollTo({ top: root.querySelector(".tm-tabs").getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" }); return; }
     if (what === "full-close") { st.showFull = false; render(); return; }
-    if (what === "tab") { st.tab = el.dataset.v; st.showFull = false; render(); window.scrollTo({ top: root.querySelector(".tm-tabs").offsetTop - 80, behavior: "smooth" }); }
+    if (what === "tab") { st.tab = el.dataset.v; st.showFull = false; render(); window.scrollTo({ top: root.querySelector(".tm-tabs").getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" }); }
     else if (what === "follow") toggleFollow("team", st.data.team.abbr);
     else if (what === "follow-player") toggleFollow("player", el.dataset.id);
   });

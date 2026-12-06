@@ -70,9 +70,51 @@ def init_db(url=None):
     import models  # noqa: F401  registers the tables on Base.metadata
 
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
     SessionLocal.configure(bind=engine)
     _engine = engine
     return engine
+
+
+def add_missing_columns(engine):
+    """
+    The one kind of migration Bluff does by itself: add a column that a model
+    has but an existing table lacks. Only new columns that are nullable or have
+    a server default are added, so existing rows stay valid and nothing is
+    ever dropped, renamed or rewritten. Works the same on SQLite and Postgres.
+    """
+
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    added = []
+    with engine.begin() as connection:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            have = {c["name"] for c in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in have:
+                    continue
+                if not column.nullable and column.server_default is None:
+                    raise RuntimeError(f"Can't add required column {table.name}.{column.name} without a default.")
+                kind = column.type.compile(dialect=engine.dialect)
+                default = ""
+                if column.server_default is not None:
+                    arg = column.server_default.arg
+                    if isinstance(arg, str):
+                        value = arg
+                    elif hasattr(arg, "text"):
+                        value = arg.text
+                    else:
+                        value = str(arg.compile(dialect=engine.dialect))
+                    default = f" DEFAULT {value}"
+                connection.execute(text(f'ALTER TABLE {table.name} ADD COLUMN {column.name} {kind}{default}'))
+                added.append(f"{table.name}.{column.name}")
+    if added:
+        print(f"Bluff: added database columns {', '.join(added)}")
+    return added
 
 
 def get_engine():

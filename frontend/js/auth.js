@@ -37,6 +37,8 @@
   const BET_STATUS = { pending: "Pending", won: "Won", lost: "Lost", push: "Push · refunded", void: "No action · refunded" };
   let usernameEdit = { open: false, confirm: null, error: "" };
   let admin = { user: null, error: "", busy: false };
+  const promo = { value: "", message: "", ok: false, busy: false };
+  const profile = { editing: false, busy: false, error: "" };
 
   /* ---------- Helpers ---------- */
   function readToken() {
@@ -77,6 +79,13 @@
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
     return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  // "Dec 4, 2026": the day the account was created (no time of day).
+  function fmtDay(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
   }
 
   function errorMessage(data, status) {
@@ -184,7 +193,15 @@
     if (chip) chip.hidden = !me;
     if (login) login.hidden = Boolean(me) || Boolean(token);
     if ($("#creditChipValue")) $("#creditChipValue").textContent = me ? fmtCredits(me.balance) : "0";
-    if (name) name.textContent = me ? me.username : "Guest";
+    if (name) name.textContent = me ? (me.display_name || me.username) : "Guest";
+    document.querySelectorAll("#profileButton, .menu__head .avatar").forEach((el) => {
+      let img = el.querySelector("img.avatar__img");
+      if (me && me.avatar) {
+        if (!img) { img = document.createElement("img"); img.className = "avatar__img"; img.alt = ""; el.prepend(img); }
+        img.src = API_BASE + me.avatar;
+      } else if (img) img.remove();
+      el.classList.toggle("has-photo", Boolean(me && me.avatar));
+    });
     if (sub) sub.textContent = me ? (me.verified ? me.email : "Email not verified") : "Not signed in";
     if (credits) credits.textContent = me ? fmtCredits(me.balance) : "—";
     if (authButton) {
@@ -489,6 +506,7 @@
         <div class="g-panel__head"><h2 class="g-panel__title">Credits</h2></div>
         <div class="acct-balance"><svg class="icon" aria-hidden="true"><use href="#i-coin"/></svg><b>${fmtCredits(me.balance)}</b><span>CR</span></div>
         <div class="acct-reward"><span>Daily login reward · ${daily.amount} CR every 20 hours</span>${reward}</div>
+        ${promoFormHTML()}
         <h3 class="acct-subhead">History</h3>
         ${!history.loaded ? `<p class="g-muted g-small">Loading…</p>` : rows ? `<ul class="acct-history">${rows}</ul>` : `<p class="g-muted g-small">No credit activity yet.</p>`}
         ${history.more ? `<button class="g-linkbtn acct-more" type="button" data-auth-action="more-history">Show more</button>` : ""}
@@ -536,6 +554,116 @@
       </section>`;
   }
 
+  // Promo codes: typed here or in Settings. The server decides everything (exact code, once per account).
+  function promoFormHTML(id = "promoInput") {
+    if (!me.verified) return "";
+    return `
+      <form class="acct-promo" data-auth-form="promo" novalidate>
+        <label class="acct-label" for="${id}">Promo code</label>
+        <div class="acct-inline">
+          <input class="acct-input acct-input--code" id="${id}" name="code" placeholder="XXXX-0000" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(promo.value)}">
+          <button class="btn btn--accent" type="submit" ${promo.busy ? "disabled" : ""}>${promo.busy ? "Checking…" : "Redeem"}</button>
+        </div>
+        ${promo.message ? `<p class="${promo.ok ? "acct-promo__ok" : "form-error"}" role="${promo.ok ? "status" : "alert"}">${esc(promo.message)}</p>` : ""}
+      </form>`;
+  }
+
+  async function redeemPromo(form) {
+    const code = String(new FormData(form).get("code") || "").trim();
+    promo.value = code;
+    if (!/^[A-Za-z]{4}-\d{4}$/.test(code)) {
+      promo.ok = false; promo.message = "Codes look like XXXX-0000 (four letters, a hyphen, four digits).";
+      rerenderAll(); return;
+    }
+    promo.busy = true; promo.message = ""; rerenderAll();
+    try {
+      const data = await api("/api/promos/redeem", { method: "POST", body: { code } });
+      promo.ok = true; promo.message = data.message; promo.value = "";
+      history.loaded = false;
+      await refresh();
+      if (onAccountPage()) loadHistory();
+    } catch (e) {
+      promo.ok = false; promo.message = e.message;
+    }
+    promo.busy = false;
+    rerenderAll();
+  }
+
+  function rerenderAll() {
+    renderAccount();
+    window.dispatchEvent(new CustomEvent("bluff:account-changed"));
+  }
+
+  /* ---------- Profile picture and display name ---------- */
+  async function uploadAvatar(file) {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { toast("That picture is over 5 MB."); return; }
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { toast("Use a JPG, PNG or WebP picture."); return; }
+    profile.busy = true; renderAccount();
+    try {
+      const r = await fetch(`${API_BASE}/api/profile/avatar`, { method: "PUT", body: file, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" } });
+      let data = {};
+      try { data = await r.json(); } catch (e) { /* ignore */ }
+      if (!r.ok) throw new Error(data.detail || (r.status === 429 ? "Too many uploads. Try again later." : "That picture couldn't be uploaded."));
+      toast("Profile picture updated.");
+      await refresh();
+    } catch (e) { toast(e.message); }
+    profile.busy = false; renderAccount();
+  }
+
+  async function revertAvatar() {
+    profile.busy = true; renderAccount();
+    try { await api("/api/profile/avatar", { method: "DELETE" }); toast("Back to the default picture."); await refresh(); }
+    catch (e) { toast(e.message); }
+    profile.busy = false; renderAccount();
+  }
+
+  async function saveDisplayName(form) {
+    const value = String(new FormData(form).get("display_name") || "").trim();
+    profile.busy = true; profile.error = ""; renderAccount();
+    try {
+      await api("/api/profile/display-name", { method: "PUT", body: { display_name: value } });
+      profile.editing = false;
+      toast(value ? "Display name saved." : "Display name removed. Your username shows instead.");
+      await refresh();
+    } catch (e) { profile.error = e.message; }
+    profile.busy = false; renderAccount();
+  }
+
+  function avatarBlockHTML() {
+    const pic = me.avatar ? `<img src="${esc(API_BASE + me.avatar)}" alt="">` : `<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="15.5" r="6.5"/><path d="M7.5 35c1.6-7 6.4-10.5 12.5-10.5S30.9 28 32.5 35"/></svg>`;
+    return `<div class="acct-field"><span class="acct-label">Profile picture</span>
+      <div class="acct-row acct-avatar-row">
+        <span class="acct-avatar${me.avatar ? " has-photo" : ""}">${pic}</span>
+        <label class="btn btn--ghost acct-upload${profile.busy ? " is-busy" : ""}">
+          <input type="file" accept="image/jpeg,image/png,image/webp" data-auth-file="avatar" ${profile.busy ? "disabled" : ""}>${me.avatar ? "Change" : "Upload"}</label>
+        ${me.avatar ? `<button class="btn btn--ghost" type="button" data-auth-action="revert-avatar" ${profile.busy ? "disabled" : ""} title="Back to the default picture">↩ Revert</button>` : ""}
+      </div>
+      <p class="acct-hint">JPG, PNG or WebP, up to 5 MB. Pictures are checked before they're saved and must be safe for work.</p></div>`;
+  }
+
+  function displayNameHTML() {
+    if (profile.editing) {
+      return `<div class="acct-field"><span class="acct-label">Display name</span>
+        <form class="acct-inline" data-auth-form="display-name" novalidate>
+          <input class="acct-input" name="display_name" value="${esc(me.display_name || "")}" maxlength="24" placeholder="${esc(me.username)}" autocomplete="off" aria-label="Display name">
+          <button class="btn btn--accent" type="submit" ${profile.busy ? "disabled" : ""}>Save</button>
+          <button class="btn btn--ghost" type="button" data-auth-action="cancel-display">Cancel</button>
+        </form>
+        ${profile.error ? `<p class="form-error" role="alert">${esc(profile.error)}</p>` : ""}
+        <p class="acct-hint">What friends and groups see. Up to 24 characters, emoji welcome. Leave it empty to show your username.</p></div>`;
+    }
+    return `<div class="acct-field"><span class="acct-label">Display name</span>
+      <div class="acct-row"><b class="acct-big">${esc(me.display_name || me.username)}</b><button class="btn btn--ghost" type="button" data-auth-action="edit-display">Change</button></div>
+      <p class="acct-hint">${me.display_name ? `Your username stays <b>@${esc(me.username)}</b>.` : "Shown to friends and groups. Right now it's your username."}</p></div>`;
+  }
+
+  function accountTabsHTML(active) {
+    const unread = me && me.unread_notifications;
+    const tab = (route, label, extra = "") => `<a class="acct-tab${active === route ? " is-active" : ""}" href="#${route}" ${active === route ? 'aria-current="page"' : ""}>${label}${extra}</a>`;
+    return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("friends", "Friends")}${tab("following", "Following")}${tab("settings", "Settings")}</nav>`;
+  }
+
   function profilePanelHTML() {
     const left = me.username_changes_left;
     let username;
@@ -566,12 +694,13 @@
     return `
       <section class="g-panel acct-panel">
         <div class="g-panel__head"><h2 class="g-panel__title">Profile</h2></div>
+        ${me.verified ? avatarBlockHTML() + displayNameHTML() : ""}
         <div class="acct-field"><span class="acct-label">Username</span>${username}</div>
         <div class="acct-field"><span class="acct-label">Email</span>
           <div class="acct-row"><span>${esc(me.email)}</span><span class="acct-badge ${me.verified ? "is-ok" : ""}">${me.verified ? "Verified" : "Not verified"}</span></div></div>
         <div class="acct-field"><span class="acct-label">User ID</span>
           <div class="acct-row"><code class="acct-id">${esc(me.id)}</code><button class="btn btn--ghost" type="button" data-auth-action="copy-id">Copy</button></div></div>
-        <div class="acct-field"><span class="acct-label">Member since</span><span>${esc(fmtDate(me.created_at))}</span></div>
+        <div class="acct-field"><span class="acct-label">Member since</span><span>${esc(fmtDay(me.created_at))}</span></div>
         <button class="btn btn--danger acct-logout" type="button" data-auth-action="logout">Sign out</button>
       </section>`;
   }
@@ -644,13 +773,15 @@
     const focusName = document.activeElement && root.contains(document.activeElement) ? document.activeElement.name : null;
 
     root.innerHTML = `
-      <h1 class="page-title">${esc(me.username)}</h1>
-      <p class="page-lede">Your account, credits and notifications.</p>
+      <h1 class="page-title">${esc(me.display_name || me.username)}</h1>
+      <p class="page-lede">${me.display_name ? `@${esc(me.username)} · ` : ""}Your account, credits and profile.</p>
+      ${accountTabsHTML("account")}
       ${verifyPanelHTML()}
       <div class="acct-grid">
-        <div class="acct-col">${creditsPanelHTML()}${betsPanelHTML()}${adminPanelHTML()}</div>
-        <div class="acct-col">${profilePanelHTML()}${settingsPanelHTML()}${notificationsPanelHTML()}</div>
+        <div class="acct-col">${creditsPanelHTML()}${betsPanelHTML()}${adminPanelHTML()}<div id="promoAdmin"></div></div>
+        <div class="acct-col">${profilePanelHTML()}</div>
       </div>`;
+    window.dispatchEvent(new CustomEvent("bluff:account-rendered"));
 
     if (focusName) {
       const el = root.querySelector(`[name="${focusName}"]`);
@@ -748,11 +879,17 @@
     else if (form.id === "registerForm") { e.preventDefault(); onRegister(form); }
     else if (form.dataset.authForm === "username") { e.preventDefault(); submitUsername(form); }
     else if (form.dataset.authForm === "admin-lookup") { e.preventDefault(); adminLookup(form); }
+    else if (form.dataset.authForm === "promo") { e.preventDefault(); redeemPromo(form); }
+    else if (form.dataset.authForm === "display-name") { e.preventDefault(); saveDisplayName(form); }
     else if (form.dataset.authForm === "admin-adjust") {
       e.preventDefault();
       const sign = e.submitter && e.submitter.dataset.sign === "-1" ? -1 : 1;
       adminAdjust(form, sign);
     }
+  });
+
+  document.addEventListener("change", (e) => {
+    if (e.target.matches && e.target.matches("[data-auth-file=avatar]")) uploadAvatar(e.target.files && e.target.files[0]);
   });
 
   document.addEventListener("input", (e) => {
@@ -790,6 +927,9 @@
     else if (action === "cancel-username") { usernameEdit = { open: false, confirm: null, error: "" }; renderAccount(); }
     else if (action === "confirm-username") confirmUsername();
     else if (action === "logout") logout();
+    else if (action === "edit-display") { profile.editing = true; profile.error = ""; renderAccount(); const i = accountRoot().querySelector('[name="display_name"]'); if (i) i.focus(); }
+    else if (action === "cancel-display") { profile.editing = false; profile.error = ""; renderAccount(); }
+    else if (action === "revert-avatar") revertAvatar();
     else if (action === "units" && window.BluffNBA) {
       window.BluffNBA.saveUnits(el.dataset.v).then(() => { renderAccount(); toast(el.dataset.v === "metric" ? "Showing metric measurements." : "Showing imperial measurements."); })
         .catch((err) => { renderAccount(); toast(err.message); });
@@ -836,6 +976,9 @@
     now,
     claimDaily,
     usernameProblem,
+    accountTabsHTML,
+    promoFormHTML,
+    toast,
     requireLogin(returnHash) {
       sessionStorage.setItem("bluff_after_login", returnHash || location.hash || "#home");
       location.hash = "#login";

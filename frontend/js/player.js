@@ -84,7 +84,7 @@
       d.positions.length ? `<span class="fact"><b>${nba.esc(d.positions.join("/"))}</b></span>` : "",
       d.jersey ? `<span class="fact"><b>#${nba.esc(d.jersey)}</b></span>` : "",
       d.bio.height ? `<span class="fact">${nba.esc(nba.height(d.bio.height))}${d.bio.weight ? ` · ${nba.esc(nba.weight(d.bio.weight))}` : ""}</span>` : "",
-      birth ? `<span class="fact fact--birth" title="Born in ${nba.esc(birth.text)}">${birth.country !== "USA" && birth.flag ? `<span class="flag" aria-hidden="true">${birth.flag}</span>` : ""}${nba.esc(birth.text)}</span>` : "",
+      birth && birth.flag ? `<span class="fact fact--birth" title="Born in ${nba.esc(birth.text)}"><span class="flag" role="img" aria-label="Born in ${nba.esc(birth.country)}">${birth.flag}</span></span>` : "",
       d.bio.age ? `<span class="fact">Age ${nba.esc(d.bio.age)}</span>` : "",
       d.injury && d.injury.status ? `<span class="fact fact--inj" title="${nba.esc(d.injury.detail || "")}">${nba.esc(d.injury.status)}</span>` : "",
     ].join("");
@@ -116,6 +116,7 @@
         </div>
         <div class="ph__cta">
           ${nba.compareButton("player", d.id, d.name, team && team.abbr)}
+          ${window.BluffFollowing ? window.BluffFollowing.bellHTML("player", d.id, d.name) : ""}
           <button class="btn ${following ? "btn--ghost" : "btn--accent"}" type="button" data-pp="follow" aria-pressed="${following}" ${st.busy ? "disabled" : ""}>
             <svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>${following ? "Following" : "Follow Player"}</button>
         </div>
@@ -269,7 +270,7 @@
     } else {
       origin = ["School", nba.esc(d.profile_ready ? "Not listed" : "…")];
     }
-    const rows = [origin, ["Born", d.birth ? nba.esc(d.birth.text) : d.bio.birthplace ? nba.esc(d.bio.birthplace) : ""], ["Birthday", nba.esc(d.bio.dob || "")],
+    const rows = [origin, ["Born", d.birth ? `${d.birth.flag ? `<span class="flag" aria-hidden="true">${d.birth.flag}</span> ` : ""}${nba.esc(d.birth.text)}` : d.bio.birthplace ? nba.esc(d.bio.birthplace) : ""], ["Birthday", nba.esc(d.bio.dob || "")],
       ["Experience", nba.esc(d.bio.experience || "")], ["Height", nba.esc(nba.height(d.bio.height))], ["Weight", nba.esc(nba.weight(d.bio.weight))]].filter(([, val]) => val);
     return `<section class="nba-panel"><header class="nba-panel__head"><h2>Player info</h2></header>
       ${draftHTML}
