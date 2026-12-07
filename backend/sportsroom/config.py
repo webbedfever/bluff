@@ -17,7 +17,8 @@ DEFAULTS = {
     "home_limit": 5,              # stories in the homepage's Top Stories (the pinned one first); the rest are on #stories
     # Player performances: one rating (see sportsroom/performance.py). It decides what reaches review, never
     # what publishes. 30+ points is always reviewed. Two teammates who both qualify share one story.
-    "performance": {"min_rating": 48, "review_points": 30, "duos": True, "live": True, "live_valid_minutes": 30},
+    "performance": {"min_rating": 48, "review_points": 30, "duos": True, "live": True, "live_valid_minutes": 30,
+                    "fresh_hours": 2},     # a final-game performance post is stale this long after the game ended
     "player": {
         "scoring_abs": 40,        # 40+ points is a story for anyone
         "breakout_min": 25,       # a breakout needs at least this many points…
@@ -43,7 +44,7 @@ DEFAULTS = {
         "enabled": True, "hours_before_tip": 2, "max_feed_age_min": 30,
     },
     "player_status": {            # designation changes on game day: every rostered player, each its own post
-        "enabled": True,
+        "enabled": True, "report_hold_minutes": 20,   # after a game's report is drafted, its updates wait this long for it
     },
     "lineups": {"enabled": True},                 # confirmed starting fives (PropLine)
     "tournament": {"enabled": True, "previews": True, "preview_hours_before": 24},              # NBA Cup knockouts, Play-In, playoffs
@@ -60,6 +61,7 @@ DEFAULTS = {
     },
     "stretch": {                  # multi-game recaps
         "enabled": True, "games": 6, "min_avg_pts": 27, "min_over_season": 6, "thirty_run": 3, "cooldown_days": 7,
+        "min_avg_rating": 42, "min_floor": 28,   # consistent all-around runs (per-game rating, see performance.py)
     },
     "availability": {             # injury / return / roster stories from Bluff's roster data
         "enabled": True, "min_ppg": 15, "return_min_missed": 4, "injury_with_game": True,

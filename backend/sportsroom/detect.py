@@ -346,15 +346,40 @@ def night_event(boxes, all_final, ctx, cfg):
              "player_id": top[0]["id"], "team_abbr": top[0]["team"], "facts": facts}]
 
 
+FINAL_SEEN = "final_seen"
+
+
+def mark_final(db, boxes, now=None):
+    """Remember when Bluff first saw each game final (its real completion time, to within one scan).
+    Kept across restarts, so a restart that re-reads yesterday's box scores can't make them look new."""
+    from sportsroom import config
+    now = now or utcnow()
+    seen = dict(config.get_setting(db, FINAL_SEEN) or {})
+    changed = False
+    for box in boxes:
+        gid = str(box["game_id"])
+        if gid not in seen:
+            seen[gid] = now.isoformat() + "Z"
+            changed = True
+        box["final_at"] = seen[gid]
+    if changed:
+        cutoff = now - timedelta(days=4)
+        seen = {k: v for k, v in seen.items() if (_when(v) or now) >= cutoff}
+        config.put_setting(db, FINAL_SEEN, seen)
+
+
 def final_time(box, now=None):
-    """When a final game's result became news: about 2.5 hours after tip-off (never later than now).
-    Old-news and fresh-start checks use this, not tip-off, so a game that started before the fresh start
-    but finished after it is still news."""
+    """When a final game's result became news: when Bluff first saw it final, but never later than
+    3h15m after tip-off (a game first noticed after a restart or an outage still counts as having ended
+    then). Without a sighting: about 2.5 hours after tip-off. Never later than now.
+    Old-news, fresh-start and freshness checks use this, not tip-off."""
     start = _when(box.get("date"))
     if start is None:
         return None
     now = now or utcnow()
-    return min(start + timedelta(hours=2, minutes=30), now).isoformat() + "Z"
+    seen = _when(box.get("final_at"))
+    end = min(seen, start + timedelta(hours=3, minutes=15)) if seen else start + timedelta(hours=2, minutes=30)
+    return min(end, now).isoformat() + "Z"
 
 
 def detect(boxes, ctx, cfg, all_final_by_date=None):
@@ -449,6 +474,48 @@ def too_old(event, cfg, base, now):
         return "Before the fresh start: not new"
     if (now - when).total_seconds() > cfg["max_event_age_hours"] * 3600:
         return f"Old news: it happened {int((now - when).total_seconds() // 3600)}h ago"
+    until = _when((event.get("facts") or {}).get("valid_until"))
+    if until is not None and now >= until:
+        return "Too late: no longer timely when it was found"
+    return None
+
+
+FINAL_PERF = ("statline", "duo", "triple_double", "scoring", "breakout", "efficient", "big_double")
+
+
+def _covers(kind, facts):
+    if kind == "duo":
+        return {str((x.get("player") or {}).get("id")) for x in facts.get("players") or []}
+    return {str((facts.get("player") or {}).get("id"))} if facts.get("player") else set()
+
+
+def already_covered(db, e):
+    """One performance story per player per game. A final story is skipped when that player already has
+    one for this game (alone or in a two-player story), or when a live post already covered the night
+    and the final line isn't much more notable (8+ more points, or a new milestone)."""
+    if e["kind"] not in FINAL_PERF or not e.get("game_id"):
+        return None
+    mine = _covers(e["kind"], e["facts"])
+    if not mine:
+        return None
+    rows = db.scalars(select(StoryEvent).where(StoryEvent.game_id == str(e["game_id"]),
+                                               StoryEvent.kind.in_(FINAL_PERF + ("live_statline",)))).all()
+    for row in rows:
+        if row.dedupe_key == e["dedupe_key"]:
+            continue
+        if row.status not in ("new", "drafted"):
+            continue                                 # skipped or expired: never posted, covers nobody
+        f = json.loads(row.facts_json or "{}")
+        theirs = _covers(row.kind, f)
+        if not (mine & theirs):
+            continue
+        if row.kind == "live_statline":
+            fin = e["facts"].get("line") or {}
+            if e["kind"] != "duo" and ((fin.get("pts") or 0) >= ((f.get("line") or {}).get("pts") or 0) + 8
+                                       or (e["kind"] == "triple_double" and f.get("tier") != "triple_double")):
+                continue                             # much more notable than the live post: a real follow-up
+            return "Covered by the live post during the game"
+        return "Already covered for this game"
     return None
 
 
@@ -491,6 +558,8 @@ def record(db, events, cfg, now=None):
             reason = f"Below the priority bar ({e['score']} < {cfg['min_score']})"
         if reason is None and e.get("covered_by"):
             reason = f"Covered in {e['covered_by']}"
+        if reason is None:
+            reason = already_covered(db, e)
         row = StoryEvent(dedupe_key=e["dedupe_key"], kind=e["kind"], score=e["score"], game_id=e["game_id"],
                          player_id=e["player_id"], team_abbr=e["team_abbr"], facts_json=json.dumps(e["facts"]),
                          status="new" if reason is None else "skipped", reason=reason)
@@ -537,6 +606,7 @@ def scan_live(db, cfg):
             boxes.append(box)
         else:
             all_final[date] = False
+    mark_final(db, boxes)
     ctx = live_context()
     events = detect(boxes, ctx, cfg, all_final)
     from sportsroom import performance

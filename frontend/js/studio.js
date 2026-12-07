@@ -104,7 +104,7 @@
   function card(s) {
     return `<li><a class="sr-card" href="#studio/${s.id}">
       <span class="sr-card__body">
-        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.pinned ? `<span class="sr-pill is-ok">Pinned</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.auto ? `<span class="sr-pill is-ok">Auto-published</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
+        <span class="sr-card__top"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span>${s.pinned ? `<span class="sr-pill is-ok">Pinned</span>` : ""}${s.needs_check ? `<span class="sr-pill is-warn">Check X</span>` : ""}${s.auto ? `<span class="sr-pill is-ok">Auto-published</span>` : ""}${s.stale ? `<span class="sr-pill is-warn" title="${esc(s.stale)}">Stale</span>` : ""}${s.problems && s.problems.length ? `<span class="sr-pill is-warn">${s.problems.length} to fix</span>` : ""}</span>
         <b>${esc(s.headline)}</b>
         <small>${esc(s.writer === "manual" ? "Manual" : s.writer.startsWith("template") ? "Template" : "AI")} · ${esc(ago(s.status === "published" ? s.published_at : s.updated_at))}</small>
       </span></a></li>`;
@@ -364,9 +364,11 @@
     return `<a class="g-back" href="#studio">‹ Content Studio</a>
       <div class="sr-edit__head"><span class="story-tag">${esc(KIND[s.kind] || s.kind)}</span><span class="sr-pill sr-pill--${esc(s.status)}">${esc(s.status)}${s.archived ? " · archived" : ""}</span>
         ${s.pinned ? `<span class="sr-pill is-ok">Pinned Top Story</span>` : ""}
+        ${s.stale ? `<span class="sr-pill is-warn" data-stale>Stale</span>` : ""}
         <small class="g-muted">Created ${esc(ago(s.created_at))}${s.published_at ? ` · Published ${esc(ago(s.published_at))}` : ""}${s.expires_at && s.status === "published" ? ` · Leaves the site ${esc(new Date(s.expires_at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }))}` : ""}</small></div>
       ${st.notice ? `<p class="sr-notice ${st.notice.tone === "error" ? "is-error" : ""}" role="status">${esc(st.notice.text)}</p>` : ""}
       ${check}
+      ${s.stale ? `<p class="sr-notice is-error" data-stale-warning role="status">${esc(s.stale)}. It won't be posted automatically; approving or publishing it asks you to confirm first.</p>` : ""}
       ${s.problems.length ? `<ul class="sr-problems">${s.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
       ${(s.review || []).length ? `<ul class="sr-review">${s.review.map((r, i) => `<li class="${r.resolved ? "is-done" : r.blocking ? "is-blocking" : ""}">
         ${r.blocking && !r.resolved ? "<b>Must review:</b> " : ""}${esc(r.text)}${r.resolved ? " <small>(reviewed)</small>" : editable ? ` <button class="g-linkbtn" type="button" data-sr="resolve" data-v="${i}">Mark reviewed</button>` : ""}</li>`).join("")}</ul>` : ""}
@@ -490,7 +492,17 @@
     if (!el) return;
     const what = el.dataset.sr;
     const id = st.id;
-    const decision = (action, reason) => call(`/api/studio/stories/${id}/decision`, { method: "POST", body: { action, reason } });
+    // A story past its moment (last night's performance, a report after tip-off) asks first: the admin
+    // sees why it's stale and confirms before it's approved, restored or posted.
+    const staleRetry = async (send) => {
+      try { return await send(false); }
+      catch (err) {
+        if (!/^STALE:/.test(err.message)) throw err;
+        if (!confirm(err.message.replace(/^STALE:\s*/, "") + "\n\nThis is a stale story. Continue anyway?")) throw new Error("Left as is: the story is stale.");
+        return send(true);
+      }
+    };
+    const decision = (action, reason) => staleRetry((override_stale) => call(`/api/studio/stories/${id}/decision`, { method: "POST", body: { action, reason, override_stale } }));
     if (what === "tab") { if (st.tab !== el.dataset.v) { st.tab = el.dataset.v; loadList({ fresh: true }); } }
     else if (what === "settings") { st.showSettings = !st.showSettings; render(); }
     else if (what === "settings-tab") { st.settingsTab = el.dataset.v; render(); }
@@ -567,7 +579,7 @@
       if (Object.keys(changed()).length) { st.notice = { tone: "error", text: "Save or undo your changes first (saving sends it back for approval)." }; render(); return; }
       const msg = what === "publish-confirm" ? "You checked the Bluff account and this post is NOT there. Publish it now?" : "Post this story to Bluff's X account now (text only)? It will also appear in Top Stories.";
       if (!confirm(msg)) return;
-      await act(() => call(`/api/studio/stories/${id}/publish`, { method: "POST", body: { confirm_retry: what === "publish-confirm" } }), "Published to X and added to Top Stories.");
+      await act(() => staleRetry((override_stale) => call(`/api/studio/stories/${id}/publish`, { method: "POST", body: { confirm_retry: what === "publish-confirm", override_stale } })), "Published to X and added to Top Stories.");
       if (window.BluffStories) window.BluffStories.loadHome(true);
     }
   });

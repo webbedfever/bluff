@@ -29,6 +29,7 @@ TEAMS.update({
 })
 ALL = list(TEAMS.values())
 NOW = utcnow().replace(microsecond=0)
+CFG_HOLD = config.DEFAULTS["player_status"]["report_hold_minutes"]
 
 
 def iso(d):
@@ -302,6 +303,13 @@ def test_status_update_is_standalone_when_the_report_never_went_out(db_url, monk
         run_scan(db, BASE, NOW)
         assert {s.status for s in db.scalars(select(Story).where(Story.kind == "matchup_injury_report"))} == {"draft"}
         run_scan(db, dict(BASE, SAS=[espn_row("41", "Victor Wembanyama", "Out", "Calf")]), NOW + timedelta(minutes=10))
+        # The game's report is waiting for approval: the update waits for it, briefly.
+        assert db.scalars(select(Story).where(Story.kind == "player_status")).all() == [] and x.posts == []
+        for r in db.scalars(select(Story).where(Story.kind == "matchup_injury_report")):
+            r.created_at = utcnow() - timedelta(minutes=CFG_HOLD + 1)        # nobody approved it in time
+        db.commit()
+        service.draft_pending(db)
+        db.commit()
         upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
         assert upd.status == "published" and upd.follow_up_of is None
         assert x.posts == [{"text": upd.caption, "reply_to": None, "extra": {}}]   # one short standalone post, no report
@@ -377,7 +385,7 @@ def test_reply_mechanic_is_gone(db_url, monkeypatch, client, outbox):  # noqa: F
     with db_module.SessionLocal() as db:
         config.save(db, {"auto_publish": {"player_status": False}, "player_status": {"reply_to_report": True, "min_ppg": 8}})
         db.commit()
-        assert config.load(db)["player_status"] == {"enabled": True}            # old keys don't come back
+        assert config.load(db)["player_status"] == {"enabled": True, "report_hold_minutes": 20}   # old keys don't come back
         run_scan(db, BASE, NOW, gs=[games()[0]])
         report = db.scalars(select(Story).where(Story.kind == "matchup_injury_report")).one()
         run_scan(db, dict(BASE, HOU=[espn_row("16", "Steven Adams", "Doubtful", "Ankle")]), NOW + timedelta(minutes=10), gs=[games()[0]])

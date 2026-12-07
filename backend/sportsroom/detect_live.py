@@ -280,7 +280,10 @@ def matchup_reports(games, feeds, rosters, ctx, cfg, now):
 
 def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
     """Compare the injury feed with the last snapshot. Returns (events, new_snapshot). A player leaving the
-    report has to stay off it for two checks in a row before it counts (one missing row is not news)."""
+    report has to stay off it for two checks in a row before it counts (one missing row is not news).
+    Order: a game's team vs. team injury report comes first. Changes before the report window opens
+    (injury_report.hours_before_tip before tip-off) update the snapshot quietly and show in the report;
+    only changes after that are status updates."""
     P = cfg["player_status"]
     feed = feeds.get("injuries")
     if feed is None:
@@ -328,6 +331,9 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
         if team not in playing:
             continue                                         # only game-day news
         start, g = playing[team]               # any rostered player counts, whatever his stats (or none)
+        if now < start - timedelta(hours=cfg["injury_report"]["hours_before_tip"]):
+            continue      # before the game's injury report: the report will carry this designation (and a
+                          # change that only comes from the game day starting is not news either)
         if new is None:
             change = "removed"
         elif old is None:

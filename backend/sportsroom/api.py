@@ -163,12 +163,13 @@ def regenerate(story_id: int, body: RegenBody, request: Request, user: User = De
 class DecisionBody(StrictModel):
     action: str = Field(pattern="^(approve|unapprove|reject|restore|feature|unfeature|archive|unarchive)$")
     reason: str | None = Field(default=None, max_length=200)
+    override_stale: bool = False          # the admin confirmed approving a story past its moment
 
 
 @router.post("/studio/stories/{story_id}/decision")
 def decision(story_id: int, body: DecisionBody, user: User = Depends(admin_user), db: Session = Depends(get_db)):
     story = _story_or_404(db, story_id)
-    _run(lambda: service.decide(db, story, user, body.action, body.reason))
+    _run(lambda: service.decide(db, story, user, body.action, body.reason, body.override_stale))
     db.commit()
     return service.admin_payload(db, story, with_history=True)
 
@@ -184,13 +185,14 @@ def delete_story(story_id: int, confirm: bool = False, user: User = Depends(admi
 
 class PublishBody(StrictModel):
     confirm_retry: bool = False
+    override_stale: bool = False
 
 
 @router.post("/studio/stories/{story_id}/publish")
 def publish(story_id: int, body: PublishBody, request: Request, user: User = Depends(admin_user), db: Session = Depends(get_db)):
     enforce(request, "studio-publish", limit=20, window_seconds=600, extra=user.id)
     _story_or_404(db, story_id)
-    story = _run(lambda: service.publish(db, story_id, user, body.confirm_retry))
+    story = _run(lambda: service.publish(db, story_id, user, body.confirm_retry, body.override_stale))
     return service.admin_payload(db, story, with_history=True)
 
 

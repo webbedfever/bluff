@@ -177,7 +177,8 @@ def create_from_event(db, event, cfg=None):
     if claimed != 1:
         return None
     facts = json.loads(event.facts_json)
-    facts["date_label"] = date_label(facts.get("date"))
+    if not facts.get("date_label"):
+        facts["date_label"] = date_label(facts.get("date"))    # never over a game-day date detection set (Cup posters)
     draft, label, notes = writer.write(facts, cfg.get("writer", "auto"), event.dedupe_key, recent_headlines(db),
                                        limit=writer.caption_limit(cfg))
     story = Story(slug=f"tmp-{secrets.token_hex(6)}", kind=event.kind, status="draft", data_state="final" if facts.get("final") else "live",
@@ -240,6 +241,7 @@ def run_detection(db, limit=None):
         print(f"Sportsroom news error: {error}")
     detect.expire_stale(db, cfg)
     expire_stories(db)
+    retire_stale(db)
     db.commit()
     retry_auto_failures(db, cfg)
     try:
@@ -261,12 +263,15 @@ def draft_pending(db, cfg=None, limit=None):
     for event in db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all():
         if limit is not None and drafted >= limit:
             break
-        until = json.loads(event.facts_json or "{}").get("valid_until")
+        facts = json.loads(event.facts_json or "{}")
+        until = facts.get("valid_until")
         if until and utcnow() >= datetime.fromisoformat(until.replace("Z", "")):
             db.execute(update(StoryEvent).where(StoryEvent.id == event.id, StoryEvent.status == "new")
-                       .values(status="skipped", reason="Expired: the game started before it was drafted."))
+                       .values(status="skipped", reason="Expired: no longer timely when its turn came."))
             db.commit()
-            continue                    # a late lineup or status post is worse than none
+            continue                    # a late post is worse than none
+        if event.kind == "player_status" and waiting_for_report(db, facts.get("game_id"), cfg):
+            continue                    # the game's injury report goes first (for a short while at most)
         try:
             story = create_from_event(db, event, cfg)
             if story:
@@ -376,6 +381,63 @@ def backfill_art(db, lookup=None, games=None, team_info=None):
     return done
 
 
+# ---------------------------------------------------------
+# Order and freshness
+# ---------------------------------------------------------
+
+def waiting_for_report(db, game_id, cfg, now=None):
+    """A status update waits while its game's injury report has been drafted but hasn't gone out, been
+    rejected or failed, for at most report_hold_minutes. No report at all (nobody listed, or the data
+    couldn't be verified) never holds anything back, so a real change is never stuck behind a report."""
+    if not game_id:
+        return False
+    now = now or utcnow()
+    row = db.scalar(select(StoryEvent).where(StoryEvent.dedupe_key == f"matchup_injuries:{game_id}"))
+    if row is None or row.story_id is None:
+        return False
+    report = db.get(Story, row.story_id)
+    if report is None or report.status not in ("draft", "approved", "publishing"):
+        return False
+    return now - report.created_at < timedelta(minutes=cfg["player_status"]["report_hold_minutes"])
+
+
+TIMELY_STALE = ("matchup_injury_report", "player_status", "lineup", "tournament", "live_statline",
+                "statline", "duo", "triple_double", "scoring", "breakout", "efficient", "big_double", "stretch")
+
+
+def stale(story, now=None):
+    """Why a time-sensitive story is too old to post now (None if it's still timely). Performances are
+    timely for performance.fresh_hours after the game ended; reports, lineups and status updates until
+    tip-off; live posts for half an hour."""
+    if story.kind not in TIMELY_STALE:
+        return None
+    until = json.loads(story.facts_json or "{}").get("valid_until")
+    if not until:
+        return None
+    now = now or utcnow()
+    end = datetime.fromisoformat(until.replace("Z", ""))
+    if now < end:
+        return None
+    late = now - end
+    hours = int(late.total_seconds() // 3600)
+    ago = f"{hours}h {int(late.total_seconds() // 60) % 60}m" if hours else f"{int(late.total_seconds() // 60)}m"
+    return f"Stale: its moment passed {ago} ago"
+
+
+def retire_stale(db, now=None):
+    """Unpublished time-sensitive stories past their moment leave the queue (rejected, restorable),
+    so nobody publishes last night's performance by mistake. Returns how many."""
+    now = now or utcnow()
+    n = 0
+    for story in db.scalars(select(Story).where(Story.status.in_(("draft", "approved")), Story.kind.in_(TIMELY_STALE))).all():
+        why = stale(story, now)
+        if why and not json.loads(story.facts_json or "{}").get("stale_override"):
+            story.status, story.rejected_at, story.reject_reason, story.updated_at = "rejected", now, why, now
+            log(db, story.id, "stale", AUTO.id, None, None, why)
+            n += 1
+    return n
+
+
 RETRY_AFTER = timedelta(minutes=10)
 MAX_AUTO_ATTEMPTS = 5
 
@@ -469,11 +531,28 @@ def edit(db, story, user, changes):
     _back_to_draft(db, story, user)
 
 
-def decide(db, story, user, action, reason=None):
+STALE_CODE = "STALE"
+
+
+def _stale_gate(story, override):
+    """Manual approve / restore / publish of a story past its moment: refused unless the admin confirms
+    (override). The confirmation is remembered on the story, so the next step doesn't ask again."""
+    why = stale(story)
+    facts = json.loads(story.facts_json or "{}")
+    if not why or facts.get("stale_override"):
+        return
+    if not override:
+        raise StudioError(f"{STALE_CODE}: {why}. It would go out late. Confirm to continue anyway.", 409)
+    facts["stale_override"] = utcnow().isoformat() + "Z"
+    story.facts_json = json.dumps(facts)
+
+
+def decide(db, story, user, action, reason=None, override_stale=False):
     now = utcnow()
     if action == "approve":
         if story.status != "draft":
             raise StudioError("Only drafts can be approved.")
+        _stale_gate(story, override_stale)
         problems = quality_problems(story, db)
         if problems:
             raise StudioError("Fix before approving: " + "; ".join(problems), 422)
@@ -489,6 +568,7 @@ def decide(db, story, user, action, reason=None):
     elif action == "restore":
         if story.status != "rejected":
             raise StudioError("Only rejected stories can be restored.")
+        _stale_gate(story, override_stale)
         story.status, story.rejected_at, story.reject_reason = "draft", None, None
     elif action == "feature":                        # pin as the Top Story; replaces any other pin
         _need_public(story)
@@ -583,7 +663,7 @@ def set_thread_mode(db, story, user, mode):
         story.x_thread_mode = mode
 
 
-def publish(db, story_id, user, confirm_retry=False):
+def publish(db, story_id, user, confirm_retry=False, override_stale=False):
     """Approved story -> X. Never marks a story published unless X returned a post id.
     Retrying after an unknown outcome requires confirm_retry (the admin checked X first)."""
     if not xclient.mode(db):
@@ -605,6 +685,12 @@ def publish(db, story_id, user, confirm_retry=False):
         raise StudioError("Approve the story before publishing it.")
     if story.status == "failed" and not story.approved_at:
         raise StudioError("Approve the story again before publishing it.")
+    if user.id == AUTO.id:
+        if stale(story):
+            raise StudioError(stale(story), 409)     # automatic posting never sends a late story
+    else:
+        _stale_gate(story, override_stale)
+        db.commit()
     unknown = db.scalar(select(StoryPublish).where(StoryPublish.story_id == story_id, StoryPublish.status == "unknown"))
     if unknown and not confirm_retry:
         raise StudioError("A previous attempt may have reached X. Check the Bluff account first, then confirm the retry "
@@ -815,6 +901,7 @@ def _public_stats(facts):
 def admin_payload(db, story, with_history=False):
     out = public_payload(story, full=True)
     out.update(status=story.status, caption=story.caption, hashtags=story.hashtags, writer=story.writer,
+               stale=stale(story) if story.status in ("draft", "approved", "rejected", "failed") else None,
                auto=story.approved_by == AUTO.id, publish_category=category_of(story.kind),
                facts=json.loads(story.facts_json or "{}"), created_at=_iso(story.created_at), updated_at=_iso(story.updated_at),
                approved_at=_iso(story.approved_at), rejected_at=_iso(story.rejected_at), reject_reason=story.reject_reason,

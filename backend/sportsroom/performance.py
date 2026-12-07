@@ -28,6 +28,17 @@ from models import utcnow
 PERF_KINDS = ("statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double")
 
 
+def fresh_until(facts, cfg):
+    """A final-game performance post is news for performance.fresh_hours after the game ended ("tonight").
+    After that it's stale: never auto-published, flagged in the Studio."""
+    from datetime import datetime
+    end = facts.get("occurred_at")
+    if not end:
+        return None
+    t = datetime.fromisoformat(str(end).replace("Z", ""))
+    return (t + timedelta(hours=cfg["performance"]["fresh_hours"])).isoformat() + "Z"
+
+
 def _n(v):
     return v if isinstance(v, (int, float)) else 0
 
@@ -191,6 +202,7 @@ def final_events(box, ctx, cfg, base_facts, extras):
                 "team_highs": _team_highs(box, team_abbr, p["id"]),
                 "season_counts": None if box["postseason"] else _season_counts(ctx, p["id"], box["game_id"], kind == "triple_double", ln.get("pts")),
                 "verified": True,
+                "valid_until": fresh_until(facts, cfg),
             })
             score = priority(r, cfg, bool(flags)) + (10 if facts["season_high"] and (ln.get("pts") or 0) >= 25 else 0)
             notables.append({"dedupe_key": f"perf:{box['game_id']}:{p['id']}", "kind": kind, "score": min(99, score),
@@ -199,11 +211,12 @@ def final_events(box, ctx, cfg, base_facts, extras):
         if len(notables) >= 2 and cfg["performance"].get("duos", True):
             a, b = notables[0], notables[1]
             fa, fb = a["facts"], b["facts"]
-            duo = {k: fa.get(k) for k in ("game_id", "date", "occurred_at", "final", "postseason", "team", "opponent", "home", "result", "score")}
+            duo = {k: fa.get(k) for k in ("game_id", "date", "occurred_at", "valid_until", "final", "postseason", "team", "opponent", "home", "result", "score")}
             duo.update({"kind": "duo", "players": [{"player": f["player"], "line": f["line"], "rating": f["rating"],
                                                     "highlights": f["highlights"]} for f in (fa, fb)],
                         "combined_pts": _n(fa["line"].get("pts")) + _n(fb["line"].get("pts")), "verified": True})
-            out.append({"dedupe_key": f"perf_duo:{box['game_id']}:{a['player_id']}:{b['player_id']}", "kind": "duo",
+            pair = ":".join(sorted((str(a["player_id"]), str(b["player_id"]))))       # same pair = same story, whoever rated higher
+            out.append({"dedupe_key": f"perf_duo:{box['game_id']}:{pair}", "kind": "duo",
                         "score": min(99, max(a["score"], b["score"]) + 3), "game_id": box["game_id"], "player_id": a["player_id"],
                         "team_abbr": team_abbr, "facts": duo})
             for e in (a, b):

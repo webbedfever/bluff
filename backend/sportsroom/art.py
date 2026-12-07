@@ -57,13 +57,15 @@ def tournament(facts):
                           "stage": (g.get("stage_label") or "").upper() or None})
         if not 1 <= len(games) <= 2:
             return None                                      # the layouts are one game or two (3+ = separate stories)
-        date = facts.get("date_label")
+        # The date on the poster is the day of the games, from their tip-off times; the stored label is only
+        # a fallback (older stories carry the day the story was made there).
+        date = _date_label((facts["games"][0] or {}).get("start")) or facts.get("date_label")
     else:
         away, home = team(facts.get("away")), team(facts.get("home"))
         if not (away and home) or away.get("score") is None or home.get("score") is None:
             return None
         games = [{"away": away, "home": home, "final": True}]
-        date = facts.get("date_label")
+        date = _date_label(facts.get("date")) or facts.get("date_label")      # a result's "date" is its tip-off
     return {"type": "tournament", "trophy": TROPHY[event], "competition": COMPETITION[event].upper(),
             "stage": stage, "date": date, "games": games}
 

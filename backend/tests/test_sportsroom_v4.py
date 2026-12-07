@@ -267,7 +267,7 @@ def dec6(game_id="401937096"):
 def test_dec6_performances_are_detected_and_written():
     evs = detect.detect([dec6()], ctx(avg={}), CFG, {})
     by = {e["dedupe_key"]: e for e in evs}
-    duo = by["perf_duo:401937096:4871144:3155526"]["facts"]
+    duo = by["perf_duo:401937096:3155526:4871144"]["facts"]
     d = writer.template_write(duo, "k")
     assert d["caption"] == ("Alperen Sengun and Dillon Brooks tonight against the Suns:\n\n"
                             "Alperen Sengun: 35 PTS | 13 REB | 8 AST\n\nDillon Brooks: 32 PTS | 14/24 FG | 3/6 3P")
@@ -310,9 +310,10 @@ def test_dec6_regression_reaches_review_after_the_fresh_start(db_url, monkeypatc
         detect.record(db, evs, CFG, now=seen + timedelta(minutes=10))
         db.commit()
         rows = {r.dedupe_key: (r.status, r.reason) for r in db.scalars(select(StoryEvent))}
-        assert rows["perf_duo:401937096:4871144:3155526"] == ("new", None)
+        assert rows["perf_duo:401937096:3155526:4871144"] == ("new", None)
         assert rows["perf:401937096:3136193"] == ("new", None)
         assert rows["perf:401937096:4871144"][1] == "Before the fresh start: not new"         # covered by the duo: not revived
+        monkeypatch.setattr(service, "utcnow", lambda: seen + timedelta(minutes=10))         # replay that night's clock
         assert service.draft_pending(db) == 2
         db.commit()
         stories = {s.kind: s for s in db.scalars(select(Story))}
@@ -364,12 +365,12 @@ def test_live_milestones_then_the_final_story(db_url):
         f = json.loads(db.scalar(select(StoryEvent.facts_json).where(StoryEvent.dedupe_key == "perf_live:555:3136193:50pt")))
         d = writer.template_write(f, "k")
         assert d["caption"] == "Live: Devin Booker so far vs. the Rockets:\n\n51 PTS | 5 REB | 4 AST | 14/15 FT" and "live" in d["headline"].lower()
-        # The final box: its own event, not blocked by the live ones.
+        # The final box barely adds to the 51-point live post: not posted again (round 5: no live/final repeats).
         fin = dec6("555")
         fin["date"] = iso(now - timedelta(hours=3))
         fin["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": 52}}]}
         rows = detect.record(db, detect.detect([fin], ctx(avg={}), CFG, {}), CFG, now=now)
-        assert [r.dedupe_key for r in rows] == ["perf:555:3136193"] and rows[0].status == "new"
+        assert [r.dedupe_key for r in rows] == ["perf:555:3136193"] and rows[0].reason == "Covered by the live post during the game"
 
 
 # ---------------------------------------------------------
@@ -468,7 +469,7 @@ def test_performance_posters_show_the_game_and_lineups_get_a_team_poster():
     evs = {e["dedupe_key"]: e for e in detect.detect([dec6()], ctx(avg={}), CFG, {})}
     a = art.for_story("statline", evs["perf:401937096:3136193"]["facts"])
     assert a["game"] == {"away": {**art.team(TEAMS["PHX"]), "score": 110}, "home": {**art.team(TEAMS["HOU"]), "score": 121}, "state": "FINAL"}
-    d = art.for_story("duo", evs["perf_duo:401937096:4871144:3155526"]["facts"])
+    d = art.for_story("duo", evs["perf_duo:401937096:3155526:4871144"]["facts"])
     assert d["game"]["home"]["score"] == 121 and d["game"]["away"]["abbr"] == "PHX"
     # No confirmed score: no score bar (the poster still works).
     f = dict(evs["perf:401937096:3136193"]["facts"], score={"team": None, "opp": None})

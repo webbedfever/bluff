@@ -55,6 +55,17 @@ def _ppg(ctx, pid):
 # ---------------------------------------------------------
 
 def stretch_events(boxes, ctx, cfg, recent_stretch=lambda pid: False):
+    """Multi-game posts: a player's last N games (N = stretch.games) when the run as a whole is notable.
+
+    Each game is rated like a single performance (sportsroom/performance.py: points, 1.2x rebounds,
+    1.5x assists, 3x steals and blocks, shooting efficiency, threes). The run qualifies when
+      - it's consistently strong: average rating >= stretch.min_avg_rating and no game below
+        stretch.min_floor (one dud breaks a run), or
+      - it's a scoring run: stretch.min_avg_pts a night, or stretch.thirty_run straight 30-point games,
+        or stretch.min_over_season above his season average (with every game at the floor).
+    Only right after a game the log already includes, with every game's line complete; one per player
+    per stretch.cooldown_days."""
+    from sportsroom import performance
     S = cfg["stretch"]
     if not S["enabled"]:
         return []
@@ -63,7 +74,7 @@ def stretch_events(boxes, ctx, cfg, recent_stretch=lambda pid: False):
     for box in boxes:
         for team_abbr, players in box["teams"].items():
             for p in players:
-                if (p["line"].get("pts") or 0) < 20 or recent_stretch(p["id"]):
+                if (p["line"].get("pts") or 0) < 15 or recent_stretch(p["id"]):
                     continue
                 found = ctx.game_log(p["id"])
                 if not found:
@@ -73,14 +84,17 @@ def stretch_events(boxes, ctx, cfg, recent_stretch=lambda pid: False):
                 if not games or str(games[0].get("event_id")) != str(box["game_id"]):
                     continue          # the log doesn't include tonight yet: never recap stale numbers
                 last = games[:n]
-                if len(last) < n or any((g.get("stats") or {}).get("pts") is None for g in last):
-                    continue
+                need = ("pts", "reb", "ast")
+                if len(last) < n or any(any((g.get("stats") or {}).get(k) is None for k in need) or not g.get("opponent") for g in last):
+                    continue          # a game with missing numbers or no opponent: no post
+                ratings = [performance.rating(g["stats"], str(g.get("result") or "").upper().startswith("W"))[0] for g in last]
                 pts = [int(g["stats"]["pts"]) for g in last]
                 reb = [int(g["stats"].get("reb") or 0) for g in last]
                 ast = [int(g["stats"].get("ast") or 0) for g in last]
                 fgm = sum(int(g["stats"].get("fgm") or 0) for g in last)
                 fga = sum(int(g["stats"].get("fga") or 0) for g in last)
                 avg = round(sum(pts) / n, 1)
+                avg_rating, floor = round(sum(ratings) / n, 1), min(ratings)
                 run30 = 0
                 for v in pts:
                     if v < 30:
@@ -88,28 +102,30 @@ def stretch_events(boxes, ctx, cfg, recent_stretch=lambda pid: False):
                     run30 += 1
                 season, _ = _ppg(ctx, p["id"])
                 reasons = []
+                if avg_rating >= S["min_avg_rating"] and floor >= S["min_floor"]:
+                    reasons.append("consistent")
                 if avg >= S["min_avg_pts"]:
                     reasons.append("avg")
                 if run30 >= S["thirty_run"]:
                     reasons.append("run30")
-                if season and avg >= season + S["min_over_season"] and avg >= 22:
+                if season and avg >= season + S["min_over_season"] and avg >= 22 and floor >= S["min_floor"]:
                     reasons.append("above_season")
                 if not reasons:
                     continue
-                score = 48 + int(avg - 20) * 2 + run30 * 4 + (6 if "above_season" in reasons else 0)
+                score = 50 + max(0, int((avg_rating - 38) * 1.5)) + run30 * 4 + (6 if "above_season" in reasons else 0)
                 facts = _base_facts(box, team_abbr, ctx)
                 facts.update({
                     "kind": "stretch", "n": n, "reasons": reasons, "thirty_run": run30 if run30 >= 2 else None, "run_threshold": 30,
                     "player": {"id": p["id"], "name": p["name"], "jersey": p.get("jersey"), "position": p.get("position"), "team": team_abbr},
                     "averages": {"pts": avg, "reb": _r1(sum(reb) / n), "ast": _r1(sum(ast) / n), "fg_pct": _pct(fgm, fga)},
+                    "rating": {"avg": avg_rating, "floor": floor},
                     "season_avg": {"pts": _r1(season)} if season else None,
                     "games": [{"date_short": _short_date(g.get("date")), "opponent": g.get("opponent"),
-                               "at_vs": "@" if str(g.get("at_vs") or "").strip() == "@" else "vs", "result": g.get("result"),
-                               "pts": int(g["stats"]["pts"]), "reb": int(g["stats"].get("reb") or 0), "ast": int(g["stats"].get("ast") or 0),
-                               "fg_pct": round(g["stats"]["fgm"] * 100 / g["stats"]["fga"], 1) if g["stats"].get("fga") else None}
-                              for g in last],
+                               "result": g.get("result"), "pts": int(g["stats"]["pts"]), "reb": int(g["stats"].get("reb") or 0),
+                               "ast": int(g["stats"].get("ast") or 0)} for g in last],          # most recent first
                 })
-                out.append({"dedupe_key": f"stretch:{p['id']}:{box['game_id']}", "kind": "stretch", "score": int(score),
+                facts["valid_until"] = performance.fresh_until(facts, cfg)
+                out.append({"dedupe_key": f"stretch:{p['id']}:{box['game_id']}", "kind": "stretch", "score": min(95, int(score)),
                             "game_id": box["game_id"], "player_id": p["id"], "team_abbr": team_abbr, "facts": facts})
     return out
 

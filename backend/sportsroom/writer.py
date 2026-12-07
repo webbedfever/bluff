@@ -202,27 +202,31 @@ def _player_context(f):
 
 
 def _stretch_write(facts, key, recent, limit=CAPTION_MAX):
+    """'Donovan Mitchell over his last 6 games:' then one line per game, most recent first:
+    '31 PTS, 5 REB, 8 AST @ ORL'. Multi-game posts ALWAYS use '@' before the opponent, home or away."""
     p, n, av = facts["player"], facts["n"], facts["averages"]
     name = p["name"]
     run = facts.get("thirty_run")
     options = [f"{name} over his last {n}: {av['pts']} points a night", f"{name} is rolling: {av['pts']} PPG in his last {n}"]
     if run:
         options.insert(0, f"{name} has {run} straight {facts.get('run_threshold', 30)}-point games")
+    elif "consistent" in facts.get("reasons", []) and "avg" not in facts.get("reasons", []):
+        options = [f"{name} over his last {n}: {av['pts']}, {av['reb']} and {av['ast']} a night"]
     headline = _pick(options, key, recent)
-    rows = [f"{g['pts']} PTS, {g['reb']} REB, {g['ast']} AST {'@' if g['at_vs'] == '@' else 'vs.'} {g['opponent']}" for g in facts["games"]]
-    context = [f"Averaging {av['pts']} PTS, {av['reb']} REB, {av['ast']} AST"
-               + (f" on {av['fg_pct']}% FG" if av.get("fg_pct") is not None else "") + " in that span."]
-    if run:
-        context.append(f"{run} straight {facts.get('run_threshold', 30)}-point games.")
-    elif "above_season" in facts.get("reasons", []) and (facts.get("season_avg") or {}).get("pts") is not None:
-        context.append(f"Season average: {facts['season_avg']['pts']} PPG.")
-    caption = _fit(f"{name} over his last {n} games:", rows, context, limit)
+    rows = [stretch_row(g) for g in facts["games"]]
+    caption = f"{name} over his last {n} games:\n\n" + "\n".join(rows)
+    if x_length(caption) > limit:
+        caption = _fit(f"{name} over his last {n} games:", rows, [], limit)
     games = facts["games"]
     desc = (f"{name} is averaging {av['pts']} points, {av['reb']} rebounds and {av['ast']} assists over his last {n} games"
             + (f" on {av['fg_pct']}% shooting" if av.get("fg_pct") is not None else "") + "."
             + (f" That's well above his season average of {facts['season_avg']['pts']}." if "above_season" in facts.get("reasons", []) and facts.get("season_avg") else "")
-            + f" Most recent: {games[0]['pts']} points {'at' if games[0]['at_vs'] == '@' else 'against'} {games[0]['opponent']} on {games[0]['date_short']}.")
+            + f" Most recent: {games[0]['pts']} points @ {games[0]['opponent']} on {games[0]['date_short']}.")
     return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
+
+
+def stretch_row(g):
+    return f"{g['pts']} PTS, {g['reb']} REB, {g['ast']} AST @ {g['opponent']}"
 
 
 def _status_write(facts, key, recent, limit=CAPTION_MAX):
@@ -747,6 +751,8 @@ def check(draft, facts, known=None, limit=CAPTION_MAX):
     problems += incomplete(text)
     if str(facts.get("kind")) in PERF_STAT_KINDS:
         problems += thin_statlines(cap)
+    if facts.get("kind") == "stretch" and re.search(r"\bvs\.?\s+[A-Z]{2,4}\b", cap):
+        problems.append('multi-game rows use "@" before every opponent, never "vs."')
     fact_lower = json.dumps(facts, ensure_ascii=False).lower()
     quotes = verified_quotes(text, facts)
     if any(not ok for _, ok in quotes):
@@ -802,7 +808,8 @@ def x_length(text):
 
 TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "lineup", "tournament", "standings", "records",
                  # performances: the stats that make the night stand out, in Bluff's statline format
-                 "statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double"}
+                 "statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double",
+                 "stretch"}                                    # multi-game: one row per game, always "@ OPP"
 
 
 def write(facts, setting="auto", key="", recent=(), known=None, limit=CAPTION_MAX):

@@ -94,29 +94,33 @@ def gamelog(pts_list, tonight="5001"):
     for i, pts in enumerate(pts_list):
         games.append({"event_id": tonight if i == 0 else f"49{i}", "date": f"2026-12-0{6 - i}T01:00Z", "opponent": "LAL" if i % 2 == 0 else "DEN",
                       "at_vs": "vs" if i % 2 == 0 else "@", "result": "W",
-                      "stats": {"pts": pts, "reb": 4, "ast": 4, "fgm": 11, "fga": 19}})
+                      "stats": {"pts": pts, "reb": 4, "ast": 4, "fgm": round(pts / 2.4), "fga": max(8, round(pts / 1.2))}})
     return games
 
 
 def test_multi_game_recap_only_when_noteworthy_and_once_a_week(db_url):
     db_module.init_db(db_url)
     harper = {"id": "555", "name": "Dylan Harper", "jersey": "2", "position": "G", "line": line(31, 4, 4, 0, 0, 11, 19)}
-    hot = ctx(avg={"555": {"pts": 17.0, "reb": 4, "ast": 4, "gp": 20}}, logs={"555": (gamelog([31, 31, 21, 14, 20, 31]), 20)})
+    hot = ctx(avg={"555": {"pts": 17.0, "reb": 4, "ast": 4, "gp": 20}}, logs={"555": (gamelog([31, 31, 21, 22, 20, 31]), 20)})
     b = box(game_id="5001", home=("SAS", 120), away=("LAL", 110), players={"SAS": [harper]})
     events = detect_more.stretch_events([b], hot, config.DEFAULTS)
     assert len(events) == 1
     f = events[0]["facts"]
-    assert f["n"] == 6 and f["averages"]["pts"] == 24.7 and f["thirty_run"] == 2 and len(f["games"]) == 6
+    assert f["n"] == 6 and f["averages"]["pts"] == 26.0 and f["thirty_run"] == 2 and len(f["games"]) == 6
+    assert "above_season" in f["reasons"]
     draft = writer.template_write(f, "k")
     assert writer.check(draft, f, ([], [])) == []
     assert draft["caption"].startswith("Dylan Harper over his last 6 games:")
-    assert draft["caption"].split("\n")[2] == "31 PTS, 4 REB, 4 AST vs. LAL" and draft["hashtags"] == []
+    assert draft["caption"].split("\n")[2] == "31 PTS, 4 REB, 4 AST @ LAL" and draft["hashtags"] == []   # always "@"
+    # One dud (14 points) breaks a run that's only notable for being above his average.
+    dud = ctx(avg={"555": {"pts": 17.0, "reb": 4, "ast": 4, "gp": 20}}, logs={"555": (gamelog([31, 31, 21, 14, 20, 31]), 20)})
+    assert detect_more.stretch_events([b], dud, config.DEFAULTS) == []
     # Not noteworthy: an ordinary run.
     calm = ctx(avg={"555": {"pts": 17.0, "reb": 4, "ast": 4, "gp": 20}}, logs={"555": (gamelog([21, 18, 15, 17, 16, 19]), 20)})
     b2 = box(game_id="5001", home=("SAS", 120), away=("LAL", 110), players={"SAS": [{**harper, "line": line(21)}]})
     assert detect_more.stretch_events([b2], calm, config.DEFAULTS) == []
     # Log not updated with tonight's game yet: no recap built on stale numbers.
-    stale = ctx(avg={"555": {"pts": 17.0, "gp": 20}}, logs={"555": (gamelog([31, 31, 21, 14, 20, 31], tonight="4999"), 20)})
+    stale = ctx(avg={"555": {"pts": 17.0, "gp": 20}}, logs={"555": (gamelog([31, 31, 21, 22, 20, 31], tonight="4999"), 20)})
     assert detect_more.stretch_events([b], stale, config.DEFAULTS) == []
     # Cooldown: a recap for him this week blocks another.
     assert detect_more.stretch_events([b], hot, config.DEFAULTS, lambda pid: True) == []
