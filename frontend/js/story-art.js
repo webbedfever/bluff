@@ -19,7 +19,8 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const hex = (c, fb) => (/^[0-9a-f]{6}$/i.test(String(c || "")) ? `#${c}` : fb);
   // The official Bluff logo file (white on black): drawn as-is, never redrawn; "screen" drops its black background.
-  const BRAND = `<img class="sa-brand" src="assets/bluff-logos/full_bluff_logo.jpg" alt="Bluff" decoding="async">`;
+  // Inside a fixed box (bottom-right, sized to the poster) so page-level image rules can never stretch or move it.
+  const BRAND = `<span class="sa-brand"><img src="assets/bluff-logos/full_bluff_logo.jpg" alt="Bluff" decoding="async"></span>`;
   const TROPHIES = { "nba-cup": "assets/trophies/nba-cup.webp", "larry-obrien": "assets/trophies/larry-obrien.webp" };
 
   function luminance(h) {
@@ -90,7 +91,25 @@
       <span class="sa-m__side sa-m__side--home"><i class="sa-m__abbr">${esc(a.home.abbr)}</i>${logo(a.home, "sa-logo--m")}</span>
       <span class="sa-m__at" aria-hidden="true">@</span>
       ${a.label ? `<span class="sa-chip">${esc(a.label)}${a.date ? ` <em>${esc(a.date)}</em>` : ""}</span>` : ""}
+      ${BRAND}
     </div>`;
+  }
+
+  /* ---------- lineup (one team's starting five) ---------- */
+  function lineup(a) {
+    return `<div class="sa sa--lineup" style="--team:${teamColor(a.team)}" role="img" aria-label="${esc(`${a.team.name} starting lineup${a.date ? `, ${a.date}` : ""}`)}">
+      <i class="sa-l__abbr" aria-hidden="true">${esc(a.team.abbr)}</i>
+      ${logo(a.team, "sa-logo--l")}
+      <span class="sa-chip sa-chip--l">STARTING LINEUP${a.date ? ` <em>${esc(a.date)}</em>` : ""}</span>
+      ${BRAND}
+    </div>`;
+  }
+
+  /* ---------- the game, on performance posters: both teams and the score (only when confirmed) ---------- */
+  function scorebar(g) {
+    if (!g || !g.away || !g.home) return "";
+    const side = (t) => `<span class="sa-s__team">${logo(t, "sa-logo--s")}<b>${esc(t.score)}</b></span>`;
+    return `<span class="sa-score" aria-hidden="true">${side(g.away)}<span class="sa-s__state">${esc(g.state || "")}</span>${side(g.home)}</span>`;
   }
 
   /* ---------- player (status updates, statlines) ---------- */
@@ -98,10 +117,11 @@
     const color = teamColor(a.team);
     return `<div class="sa sa--player" style="--team:${color}" role="img" aria-label="${esc(`${a.player.name}, ${a.team.name}${a.label ? `, ${a.label}` : ""}`)}">
       <span class="sa-p__mark" aria-hidden="true">${logoSrc(a.team.abbr) ? `<img src="${esc(logoSrc(a.team.abbr))}" alt="" decoding="async">` : ""}</span>
-      ${logo(a.team, "sa-logo--badge")}
+      ${a.game ? scorebar(a.game) : logo(a.team, "sa-logo--badge")}
       <span class="sa-player">${SILHOUETTE}<img class="sa-player__shot" src="${esc(headshotSrc(a.player.id))}" alt="" loading="lazy" decoding="async"
         onload="this.parentNode.classList.add('has-shot')" onerror="this.remove()"></span>
       <span class="sa-p__info"><b class="sa-p__name">${esc(a.player.name)}</b>${a.label ? `<span class="sa-chip sa-chip--p">${esc(a.label)}</span>` : ""}</span>
+      ${BRAND}
     </div>`;
   }
 
@@ -113,11 +133,12 @@
       <span class="sa-d__info"><b class="sa-p__name">${esc(p.name)}</b><span class="sa-chip sa-chip--p">${esc(p.label)}</span></span></span>`;
     return `<div class="sa sa--player sa--duo" style="--team:${color}" role="img" aria-label="${esc(a.players.map((p) => `${p.name}, ${p.label}`).join("; "))}">
       <span class="sa-p__mark" aria-hidden="true">${logoSrc(a.team.abbr) ? `<img src="${esc(logoSrc(a.team.abbr))}" alt="" decoding="async">` : ""}</span>
-      ${logo(a.team, "sa-logo--badge")}${one(a.players[0], "a")}${one(a.players[1], "b")}
+      ${a.game ? scorebar(a.game) : logo(a.team, "sa-logo--badge")}${one(a.players[0], "a")}${one(a.players[1], "b")}
+      ${BRAND}
     </div>`;
   }
 
-  const FORMATS = { tournament, matchup, player, duo };
+  const FORMATS = { tournament, matchup, player, duo, lineup };
 
   function html(art) {
     if (!art || !FORMATS[art.type]) return "";

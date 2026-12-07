@@ -273,11 +273,14 @@ SAMPLES = [
     ("player-status", "Player status update", "One player's status change: headshot, team logo and colors (sample status)",
      "player_status", {"player": {"id": "5104157", "name": "Victor Wembanyama"}, "team": "SAS", "status_label": "Questionable", "change": "downgraded"}),
     ("statline", "Player statline performance", "A big night: headshot, team logo and colors (Dec 6 line)",
-     "statline", {"player": {"id": "4871144", "name": "Alperen Sengun"}, "team": "HOU", "highlights": ["35 PTS", "13 REB", "8 AST"]}),
+     "statline", {"kind": "statline", "player": {"id": "4871144", "name": "Alperen Sengun"}, "team": "HOU", "opponent": "PHX", "home": True,
+                  "final": True, "score": {"team": 121, "opp": 110}, "highlights": ["35 PTS", "13 REB", "8 AST"]}),
     ("duo", "Two-player statline", "Two teammates who both qualified: one story (Dec 6 lines)",
-     "duo", {"team": "HOU", "players": [
+     "duo", {"team": "HOU", "opponent": "PHX", "home": True, "final": True, "score": {"team": 121, "opp": 110}, "players": [
          {"player": {"id": "4871144", "name": "Alperen Sengun"}, "highlights": ["35 PTS", "13 REB", "8 AST"]},
          {"player": {"id": "3155526", "name": "Dillon Brooks"}, "highlights": ["32 PTS", "14/24 FG", "3/6 3P"]}]}),
+    ("lineup", "Starting lineup", "One team's confirmed starting five: team colors and logo",
+     "lineup", {"kind": "lineup", "team": "MIN", "valid_until": "2026-12-07T01:00:00Z"}),
 ]
 
 
@@ -292,7 +295,7 @@ def art_samples(user: User = Depends(admin_user), db: Session = Depends(get_db))
         f = json.loads(json.dumps(f))
         for g in f.get("games") or []:
             g["away"], g["home"] = t(g["away"]), t(g["home"])
-        for k in ("away", "home", "team"):
+        for k in ("away", "home", "team", "opponent"):
             if isinstance(f.get(k), str):
                 f[k] = t(f[k])
         drawn = art.for_story(kind, f)

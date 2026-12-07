@@ -74,21 +74,28 @@ def priority(r, cfg, flagged=False):
 # The stats worth posting (not the whole line)
 # ---------------------------------------------------------
 
+ORDER = ("PTS", "REB", "AST", "STL", "BLK", "FG", "3P", "FT")
+MIN_STATS = 2          # a performance post never shows a single stat
+
+
 def highlights(line, limit=3):
-    """Points first, then what makes the night stand out: big counting stats before efficiency.
-    ['35 PTS', '13 REB', '8 AST'] / ['32 PTS', '14/24 FG', '3/6 3P'] / ['31 PTS', '14/15 FT']."""
+    """The stats that make the night: points, then standout numbers (10+ REB, 7+ AST, 3+ STL/BLK,
+    efficient shooting). When those leave the line thin, supporting stats fill it (5+ REB, 4+ AST,
+    2+ STL/BLK, 50%+ FG on 5+ shots, 2+ threes at 40%, 4+ FT at 80%), so '18 PTS' alone becomes
+    '18 PTS | 9 REB | 2 BLK | 7/9 FG'. Every stat in the line is considered; the result is shown in
+    box-score order. Fewer than two stats means there's no post (see MIN_STATS)."""
     ln = {k: line.get(k) for k in line}
     out = []
     if _n(ln.get("pts")):
         out.append(f"{int(ln['pts'])} PTS")
+    fgm, fga, fg3m, fg3a, ftm, fta = (_n(ln.get(k)) for k in ("fgm", "fga", "fg3m", "fg3a", "ftm", "fta"))
     counting = []
     for key, lab, bar in (("reb", "REB", 10), ("ast", "AST", 7), ("stl", "STL", 3), ("blk", "BLK", 3)):
         if _n(ln.get(key)) >= bar:
             counting.append((ln[key] / bar, f"{int(ln[key])} {lab}"))
-    counting.sort(key=lambda x: (-(x[0] * 0 + (1 if float(x[1].split()[0]) >= 10 else 0)), -x[0]))   # 10+ first (triple-doubles)
+    counting.sort(key=lambda x: (-(1 if float(x[1].split()[0]) >= 10 else 0), -x[0]))   # 10+ first (triple-doubles)
     out += [t for _, t in counting]
     eff = []
-    fgm, fga, fg3m, fg3a, ftm, fta = (_n(ln.get(k)) for k in ("fgm", "fga", "fg3m", "fg3a", "ftm", "fta"))
     if fga >= 10 and fgm / fga >= 0.55:
         eff.append((fgm / fga, f"{int(fgm)}/{int(fga)} FG"))
     if fg3m >= 5 or (fg3m >= 3 and fg3a and fg3m / fg3a >= 0.39):
@@ -100,8 +107,27 @@ def highlights(line, limit=3):
     chosen = out[:limit]
     extra = [t for t in out[limit:] if t.split()[-1] in ("STL", "BLK") and float(t.split()[0]) >= 5]
     chosen += extra[:1]                                       # a 5-steal or 5-block night always makes it
-    order = ("PTS", "REB", "AST", "STL", "BLK", "FG", "3P", "FT")          # picked by impact, shown in box-score order
-    return sorted(chosen, key=lambda t: order.index(t.split()[-1]))
+    if len(chosen) - (1 if chosen and chosen[0].endswith(" PTS") else 0) < 2:
+        # Thin line: add the supporting numbers that explain the night, strongest first.
+        have = {t.split()[-1] for t in chosen}
+        support = []
+        for key, lab, bar, scale in (("reb", "REB", 5, 10), ("ast", "AST", 4, 7), ("stl", "STL", 2, 3), ("blk", "BLK", 2, 3)):
+            v = _n(ln.get(key))
+            if lab not in have and v >= bar:
+                support.append((v / scale, f"{int(v)} {lab}"))
+        if "FG" not in have and fga >= 5 and fgm / fga >= 0.5:
+            support.append((fgm / fga, f"{int(fgm)}/{int(fga)} FG"))
+        if "3P" not in have and fg3m >= 2 and fg3a and fg3m / fg3a >= 0.4:
+            support.append((fg3m / fg3a, f"{int(fg3m)}/{int(fg3a)} 3P"))
+        if "FT" not in have and ftm >= 4 and fta and ftm / fta >= 0.8:
+            support.append((ftm / fta * 0.8, f"{int(ftm)}/{int(fta)} FT"))
+        support.sort(key=lambda x: -x[0])
+        chosen += [t for _, t in support][: max(0, 4 - len(chosen))]
+    return sorted(chosen, key=lambda t: ORDER.index(t.split()[-1]))
+
+
+def complete(hl):
+    return len(hl or []) >= MIN_STATS
 
 
 # ---------------------------------------------------------
@@ -149,8 +175,8 @@ def final_events(box, ctx, cfg, base_facts, extras):
                 continue
             facts = base_facts(box, team_abbr, ctx)
             ok, r, parts, flags, ln = _player_facts(box, team_abbr, p, ctx, cfg, facts, extras)
-            if not ok:
-                continue
+            if not ok or not complete(highlights(ln)):
+                continue                                     # never a one-stat post
             avg = ctx.season_avg(p["id"]) or {}
             high = _season_high(ctx, p["id"], box["game_id"], ln.get("pts") or 0)
             kind = _angle(ln, avg, P)
@@ -201,7 +227,7 @@ def live_events(box, ctx, cfg, base_facts, now=None):
         for p in players:
             ln = {k: p["line"].get(k) for k in LINE_KEYS}
             for tier, hit in LIVE_TIERS:
-                if not hit(ln):
+                if not hit(ln) or not complete(highlights(ln)):
                     continue
                 facts = base_facts(box, team_abbr, ctx)
                 facts.update({"kind": "live_statline", "final": False, "tier": tier, "period": box.get("period"),

@@ -75,12 +75,26 @@ def matchup_report(facts):
     return {"type": "matchup", "label": "INJURY REPORT", "date": _date_label(facts.get("start")), "away": away, "home": home}
 
 
+def game(facts):
+    """Both teams and the score for a performance poster, only when the facts confirm them (else None)."""
+    t, o, sc = team(facts.get("team")), team(facts.get("opponent")), facts.get("score") or {}
+    if not (t and o) or sc.get("team") is None or sc.get("opp") is None or facts.get("home") is None:
+        return None
+    mine, theirs = {**t, "score": sc["team"]}, {**o, "score": sc["opp"]}
+    mine, theirs = team(mine), team(theirs)
+    away, home = (theirs, mine) if facts["home"] else (mine, theirs)
+    return {"away": away, "home": home, "state": "FINAL" if facts.get("final") else "LIVE"}
+
+
 def _player(facts, label):
     p = facts.get("player") or {}
     t = team(facts.get("team"))
     if not (p.get("id") and p.get("name") and t):
         return None
-    return {"type": "player", "player": {"id": str(p["id"]), "name": p["name"]}, "team": t, "label": label}
+    out = {"type": "player", "player": {"id": str(p["id"]), "name": p["name"]}, "team": t, "label": label}
+    if facts.get("kind") in PERFORMANCES and game(facts):
+        out["game"] = game(facts)
+    return out
 
 
 def player_status(facts):
@@ -115,10 +129,20 @@ def duo(facts):
         players.append({"id": str(p["id"]), "name": p["name"], "label": " · ".join(x["highlights"])})
     if not t or len(players) != 2:
         return None
-    return {"type": "duo", "team": t, "players": players}
+    out = {"type": "duo", "team": t, "players": players}
+    if game(facts):
+        out["game"] = game(facts)
+    return out
 
 
-BUILDERS = {"duo": duo, "tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
+def lineup(facts):
+    t = team(facts.get("team"))
+    if not t:
+        return None
+    return {"type": "lineup", "team": t, "date": _date_label(facts.get("valid_until"))}
+
+
+BUILDERS = {"duo": duo, "lineup": lineup, "tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
             **{k: performance for k in PERFORMANCES}}
 
 

@@ -349,9 +349,14 @@ a.feature__media--poster:hover img { transform: scale(1.015); }
   background: radial-gradient(ellipse 75% 85% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.45) 100%); }
 .sa-t__head, .sa-t__date, .sa-t__games, .sa-brand { z-index: 3; }
 
-/* Official Bluff logo (the project's own file, untouched; proportions kept) */
-.sa-brand { position: absolute; right: 3.4cqw; bottom: 2.4cqw; height: 4.2cqw; width: auto; mix-blend-mode: screen; opacity: 0.9; }
-.sa--t2 .sa-brand { bottom: 1.5cqw; height: 3.4cqw; }
+/* Official Bluff logo (the project's own file, untouched; proportions kept): the same box, bottom-right, on
+   every poster, sized to the poster (container units), so no page or preview size can move or enlarge it. */
+.sa .sa-brand { position: absolute; z-index: 4; right: 3.2cqw; bottom: 2.6cqw; width: 6.6cqw; height: 4.2cqw; display: block; pointer-events: none;
+  mix-blend-mode: screen; }       /* on the box itself: the logo file's black background drops out on any poster */
+.sa .sa-brand img, .feature__media--poster .sa .sa-brand img, .headline__thumb--poster .sa .sa-brand img, .st-card__img .sa .sa-brand img {
+  display: block; width: 100%; height: 100%; max-width: none; object-fit: contain; object-position: right bottom;
+  background: none; transform: none; opacity: 0.92; }
+.sa--t2 .sa-brand { bottom: 1.9cqw; }
 
 /* ---------- Duo: two teammates ---------- */
 .sa--duo .sa-player--d { position: absolute; bottom: 0; height: 74%; left: 0; }
@@ -363,3 +368,27 @@ a.feature__media--poster:hover img { transform: scale(1.015); }
   width: 92%; text-align: center; }
 .sa--duo .sa-p__name { font-size: 3.4cqw; }
 .sa--duo .sa-chip--p { font-size: 1.9cqw; white-space: nowrap; }
+
+
+/* ---------- Lineup: one team, its colors and logo ---------- */
+.sa--lineup { background:
+  radial-gradient(ellipse 55% 75% at 50% 42%, color-mix(in srgb, var(--team) 70%, #fff 16%), transparent 72%),
+  linear-gradient(135deg, var(--team), color-mix(in srgb, var(--team) 42%, #000)); }
+.sa-l__abbr { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -56%); font-size: 30cqw; font-weight: 900; font-style: normal;
+  letter-spacing: -0.01em; color: rgba(255, 255, 255, 0.1); white-space: nowrap; }
+.sa-logo--l { position: absolute; left: 50%; top: 44%; width: 26cqw; height: 26cqw; transform: translate(-50%, -50%); font-size: 8cqw; }
+.sa-chip--l { bottom: 6cqw; font-size: 2.8cqw; padding: 1cqw 2.4cqw; }
+
+/* ---------- Performance posters: the game at the top (both logos and the final score) ---------- */
+.sa-score { position: absolute; z-index: 3; top: 3.2cqw; right: 4cqw; display: flex; align-items: center; gap: 1.6cqw; padding: 1cqw 2cqw;
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 99px; background: rgba(6, 7, 11, 0.55); backdrop-filter: blur(4px); }
+.sa--duo .sa-score { right: auto; left: 50%; transform: translateX(-50%); }
+.sa-s__team { display: flex; align-items: center; gap: 1cqw; }
+.sa-s__team:last-child { flex-direction: row-reverse; }
+.sa-s__team b { font-size: 3.4cqw; font-weight: 900; font-variant-numeric: tabular-nums; }
+.sa-logo--s { width: 5.6cqw; height: 5.6cqw; font-size: 1.8cqw; }
+.sa-s__state { font-size: 1.6cqw; font-weight: 800; letter-spacing: 0.16em; color: #f4c35d; }
+.sa--player:not(.sa--duo) .sa-p__info { bottom: 9cqw; }
+.sa--t2 .sa-brand { width: 5cqw; height: 3.2cqw; bottom: 1.3cqw; }
+.sa--duo .sa-d__info { bottom: 8cqw; }
+.sa-logo--s img { filter: drop-shadow(0 0 0.14cqw rgba(255, 255, 255, 0.95)) drop-shadow(0 0 0.14cqw rgba(255, 255, 255, 0.95)); }

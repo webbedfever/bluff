@@ -640,7 +640,9 @@ LINK = BANNED[-1][0]
 def allowed_numbers(facts):
     nums = set()
 
-    skip = {"date", "game_id", "id", "team_id", "color", "alt_color", "event_id", "period"}
+    # Not stats: ids, colors, timestamps, and the review rating (a 46.6 rating must never let "47 points" through).
+    skip = {"date", "game_id", "id", "team_id", "color", "alt_color", "event_id", "period", "rating", "rating_parts",
+            "occurred_at", "valid_until", "relevant_until", "feed_updated", "start", "art_backfilled", "detected_at", "score_priority"}
 
     def walk(v):
         if isinstance(v, bool):
@@ -695,6 +697,19 @@ PLACEHOLDER = re.compile(r"\b(?:TBD|TBA|TBC|N/A|unknown|undefined|null|NaN|lorem
 DECIMAL_SCORE = re.compile(r"\b\d+\.\d+\s*[-–]\s*\d+(?:\.\d+)?\b|\b\d+\s*[-–]\s*\d+\.\d+\b")
 
 
+PERF_STAT_KINDS = {"statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double"}
+STAT_TOKEN = re.compile(r"\b\d+(?:/\d+)?\s+(?:PTS|REB|AST|STL|BLK|FG|3P|FT)\b")
+
+
+def thin_statlines(caption):
+    """A performance post's stat line must show at least two stats ('18 PTS' alone is never posted)."""
+    lines = [l for l in str(caption or "").split("\n") if STAT_TOKEN.search(l)]
+    if not lines:                         # written out ("45 points, 12 rebounds"): still two stats at least
+        prose = re.findall(r"\b\d+(?:-of-\d+|/\d+)?\s+(?:points|rebounds|assists|steals|blocks|threes|shooting)\b", str(caption or ""), re.I)
+        return [] if len(prose) >= 2 else ["a performance post needs at least two stats"]
+    return ["a stat line shows only one stat (needs at least two)"] if any(len(STAT_TOKEN.findall(l)) < 2 for l in lines) else []
+
+
 def incomplete(text):
     """Placeholders (TBD, unknown, template slots, a bare 'None' where a name belongs) and scores with decimals.
     A line that is exactly 'None' is the injury report's 'no one listed' and is fine."""
@@ -730,6 +745,8 @@ def check(draft, facts, known=None, limit=CAPTION_MAX):
         problems.append(f"caption must be 1-{limit} characters on X (with hashtags)")
     text = " \n ".join([head, desc, cap])
     problems += incomplete(text)
+    if str(facts.get("kind")) in PERF_STAT_KINDS:
+        problems += thin_statlines(cap)
     fact_lower = json.dumps(facts, ensure_ascii=False).lower()
     quotes = verified_quotes(text, facts)
     if any(not ok for _, ok in quotes):

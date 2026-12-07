@@ -249,7 +249,7 @@ def test_rating_weights_every_category_and_rewards_efficiency():
 def test_the_stats_that_stand_out_and_the_post_format():
     assert performance.highlights(SENGUN) == ["35 PTS", "13 REB", "8 AST"]
     assert performance.highlights(BROOKS) == ["32 PTS", "14/24 FG", "3/6 3P"]
-    assert performance.highlights(BOOKER) == ["31 PTS", "14/15 FT"]
+    assert performance.highlights(BOOKER) == ["31 PTS", "5 AST", "14/15 FT"]          # a thin line gets its support
     for line in (SENGUN, BROOKS, BOOKER):
         assert performance.notable(line, CFG, won=True)[0]
 
@@ -275,7 +275,7 @@ def test_dec6_performances_are_detected_and_written():
     assert by["perf:401937096:4871144"]["covered_by"] and by["perf:401937096:3155526"]["covered_by"]
     booker = by["perf:401937096:3136193"]
     bd = writer.template_write(booker["facts"], "k")
-    assert bd["caption"] == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 14/15 FT" and "covered_by" not in booker
+    assert bd["caption"] == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 5 AST | 14/15 FT" and "covered_by" not in booker
     assert booker["facts"]["review_flags"] == ["30+ points"] and booker["score"] >= CFG["min_score"]
     assert bd["headline"] == "Devin Booker scores 31, goes 14-for-15 at the line"
     one = writer.template_write({**by["perf:401937096:4871144"]["facts"]}, "k")
@@ -363,7 +363,7 @@ def test_live_milestones_then_the_final_story(db_url):
         db.commit()
         f = json.loads(db.scalar(select(StoryEvent.facts_json).where(StoryEvent.dedupe_key == "perf_live:555:3136193:50pt")))
         d = writer.template_write(f, "k")
-        assert d["caption"] == "Live: Devin Booker so far vs. the Rockets:\n\n51 PTS | 14/15 FT" and "live" in d["headline"].lower()
+        assert d["caption"] == "Live: Devin Booker so far vs. the Rockets:\n\n51 PTS | 5 REB | 4 AST | 14/15 FT" and "live" in d["headline"].lower()
         # The final box: its own event, not blocked by the live ones.
         fin = dec6("555")
         fin["date"] = iso(now - timedelta(hours=3))
@@ -435,3 +435,44 @@ def test_x_rate_limits_are_retried_later_and_unknown_outcomes_never_are(db_url, 
         config.save(db, {"auto_publish_paused": True})
         db.commit()
         assert service.retry_auto_failures(db, now=later + timedelta(hours=1)) == 0
+
+
+# ---------------------------------------------------------
+# Never a one-stat performance post; posters
+# ---------------------------------------------------------
+
+def test_a_performance_post_never_shows_a_single_stat():
+    hayes = {"pts": 18, "reb": 9, "ast": 1, "stl": 0, "blk": 2, "fgm": 7, "fga": 9, "fg3m": 0, "fg3a": 1, "ftm": 4, "fta": 6}
+    assert performance.highlights(hayes) == ["18 PTS", "9 REB", "2 BLK", "7/9 FG"]       # every relevant stat was considered
+    for ln in (SENGUN, BROOKS, BOOKER, hayes):
+        assert len(performance.highlights(ln)) >= 2
+    assert performance.highlights({"pts": 41, "reb": 2, "ast": 1, "fgm": 15, "fga": 33, "fta": 6, "ftm": 4}) == ["41 PTS"]   # volume only: no post
+    # Only points to show: no post, standalone or as part of a two-player story.
+    bare = {"pts": 33, "reb": 1, "ast": 1, "stl": 0, "blk": 0, "fgm": 12, "fga": 31, "fg3m": 1, "fg3a": 9, "ftm": 8, "fta": 12}
+    assert performance.highlights(bare) == ["33 PTS"] and not performance.complete(performance.highlights(bare))
+    b = dec6("321")
+    b["teams"]["HOU"][1]["line"] = bare
+    evs = detect.detect([b], ctx(avg={}), CFG, {})
+    assert not any(e["player_id"] == "3155526" for e in evs) and not any(e["kind"] == "duo" for e in evs)
+    # A one-stat line can't get through the checks either (an edit, or an AI draft).
+    f = {**[e for e in detect.detect([dec6()], ctx(avg={}), CFG, {}) if e["dedupe_key"] == "perf:401937096:3136193"][0]["facts"]}
+    bad = {"headline": "Booker scores 31", "description": "", "caption": "Devin Booker tonight vs. the Rockets:\n\n31 PTS", "hashtags": []}
+    assert any("only one stat" in p for p in writer.check(bad, f, (["Devin Booker"], ALL)))
+    duo = [e for e in detect.detect([dec6()], ctx(avg={}), CFG, {}) if e["kind"] == "duo"][0]["facts"]
+    thin = {"headline": "Sengun and Brooks combine", "description": "", "hashtags": [],
+            "caption": "Alperen Sengun and Dillon Brooks tonight against the Suns:\n\nAlperen Sengun: 35 PTS | 13 REB\n\nDillon Brooks: 32 PTS"}
+    assert any("only one stat" in p for p in writer.check(thin, duo, (["Alperen Sengun", "Dillon Brooks"], ALL)))
+
+
+def test_performance_posters_show_the_game_and_lineups_get_a_team_poster():
+    evs = {e["dedupe_key"]: e for e in detect.detect([dec6()], ctx(avg={}), CFG, {})}
+    a = art.for_story("statline", evs["perf:401937096:3136193"]["facts"])
+    assert a["game"] == {"away": {**art.team(TEAMS["PHX"]), "score": 110}, "home": {**art.team(TEAMS["HOU"]), "score": 121}, "state": "FINAL"}
+    d = art.for_story("duo", evs["perf_duo:401937096:4871144:3155526"]["facts"])
+    assert d["game"]["home"]["score"] == 121 and d["game"]["away"]["abbr"] == "PHX"
+    # No confirmed score: no score bar (the poster still works).
+    f = dict(evs["perf:401937096:3136193"]["facts"], score={"team": None, "opp": None})
+    assert "game" not in art.for_story("statline", f)
+    lu = art.for_story("lineup", {"kind": "lineup", "team": TEAMS["MIN"], "valid_until": "2026-12-07T01:00:00Z"})
+    assert lu["type"] == "lineup" and lu["team"]["abbr"] == "MIN" and lu["date"] == "SUN, DEC 6"
+    assert art.for_story("lineup", {"kind": "lineup", "team": {"abbr": "TBD", "name": "TBD"}}) is None
