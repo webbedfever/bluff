@@ -60,6 +60,7 @@
       <th scope="row">${esc(c.label)}${c.inbox_locked && (c.key === "friend_requests" || c.key === "group_invites") ? `<small>Always in your Inbox</small>` : ""}</th>
       ${channels.map((ch) => {
         const value = p.prefs[c.key][ch.key];
+        if (c.channels && !c.channels.includes(ch.key)) return `<td class="ns-na" aria-label="${esc(`${c.label}: ${ch.label} not offered`)}">–</td>`;
         const locked = !ch.available || (ch.key === "inbox" && c.inbox_locked);
         return `<td>${sw(`${c.key}.${ch.key}`, value, { disabled: locked, label: `${c.label}: ${ch.label}` })}</td>`;
       }).join("")}</tr>`).join("")}`).join("");
@@ -67,8 +68,9 @@
       <div class="g-panel__head"><h2 class="g-panel__title">Notification settings</h2></div>
       <p class="acct-hint">Choose what you hear about and where. Your <a class="text-link" href="#notifications">Inbox</a> keeps what you received. Alerts for one team or player are picked with the bell on their page or in <a class="text-link" href="#following">Following</a>; following alone doesn't turn any on.</p>
       <div class="ns-wrap"><table class="ns-table">${head}${rows}</table></div>
-      <p class="acct-hint">Push notifications and text messages aren't available yet. Email goes to your verified address.</p>
+      <p class="acct-hint">Push and text messages are for Announcements only, and need this device's push turned on or a confirmed phone number (below). Announcement emails are off until you turn them on. Email goes to your verified address.</p>
     </section>
+    <div id="deliveryPanels"></div>
     <section class="g-panel acct-panel">
       <div class="g-panel__head"><h2 class="g-panel__title">Sound</h2></div>
       <div class="acct-row ns-block"><span><b>Notification sound</b><small>A short chime when something new reaches your Inbox while Bluff is open. Saved on this device.</small></span>
@@ -96,6 +98,7 @@
         <div class="acct-col">${a.verified ? notificationsHTML() : `<section class="g-panel acct-panel"><p class="g-muted">Verify your email to manage notifications.</p></section>`}</div>
         <div class="acct-col">${unitsHTML()}${a.verified ? promoHTML() : ""}</div>
       </div>`;
+    window.dispatchEvent(new CustomEvent("bluff:settings-rendered"));
   }
 
   if (root) root.addEventListener("change", async (e) => {

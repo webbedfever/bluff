@@ -353,9 +353,11 @@
           email: String(data.get("email") || "").trim(),
           username: String(data.get("username") || "").trim(),
           password,
-          app_url: appUrl()
+          app_url: appUrl(),
+          referral_code: String(data.get("referral_code") || "").trim() || null
         }
       });
+      try { sessionStorage.removeItem("bluff_ref_code"); } catch (e) { /* ignore */ }
       storeToken(result.token);
       resetPrivateState();
       setMe(result.user);
@@ -724,7 +726,7 @@
   function accountTabsHTML(active) {
     const unread = me && me.unread_notifications;
     const tab = (route, label, extra = "") => `<a class="acct-tab${active === route ? " is-active" : ""}" href="#${route}" ${active === route ? 'aria-current="page"' : ""}>${label}${extra}</a>`;
-    return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("friends", "Friends")}${tab("following", "Following")}${tab("settings", "Settings")}</nav>`;
+    return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("friends", "Friends")}${tab("following", "Following")}${tab("invite", "Invite")}${tab("settings", "Settings")}</nav>`;
   }
 
   function passwordBlockHTML() {

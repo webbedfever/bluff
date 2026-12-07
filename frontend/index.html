@@ -71,6 +71,7 @@
   <link rel="stylesheet" href="css/social.css" />
   <link rel="stylesheet" href="css/sportsroom.css" />
   <link rel="stylesheet" href="css/install.css" />
+  <link rel="stylesheet" href="css/engage.css" />
 </head>
 
 <body>
@@ -241,6 +242,7 @@
               <a role="menuitem" href="#notifications" class="menu__item"><svg class="icon"><use href="#i-inbox"/></svg>Inbox</a>
               <a role="menuitem" href="#settings" class="menu__item"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
               <a role="menuitem" href="#studio" class="menu__item" id="menuStudio" hidden><svg class="icon"><use href="#i-sliders"/></svg>Content Studio</a>
+              <a role="menuitem" href="#announcements" class="menu__item" id="menuAnnouncements" hidden><svg class="icon"><use href="#i-bell"/></svg>Announcements</a>
               <a role="menuitem" href="#account" class="menu__item">
                 <svg class="icon"><use href="#i-coin"/></svg>Credits
                 <span class="menu__meta" id="menuCredits">—</span>
@@ -526,6 +528,8 @@
               <label class="field"><span>Password</span><span class="pw-field"><input type="password" name="password" id="registerPassword" autocomplete="new-password" minlength="8" maxlength="128" required aria-describedby="registerPwRules" /><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span>
                 <ul class="pw-rules" id="registerPwRules" aria-label="Password requirements"><li data-rule="length"><i aria-hidden="true"></i>8+ characters<span class="visually-hidden"> (missing)</span></li><li data-rule="upper"><i aria-hidden="true"></i>Uppercase letter<span class="visually-hidden"> (missing)</span></li><li data-rule="lower"><i aria-hidden="true"></i>Lowercase letter<span class="visually-hidden"> (missing)</span></li><li data-rule="number"><i aria-hidden="true"></i>Number<span class="visually-hidden"> (missing)</span></li><li data-rule="symbol"><i aria-hidden="true"></i>Symbol (! ? # $ @ …)<span class="visually-hidden"> (missing)</span></li></ul></label>
               <label class="field"><span>Confirm password</span><span class="pw-field"><input type="password" name="confirm" id="registerConfirm" autocomplete="new-password" required /><button class="pw-toggle" type="button" aria-label="Show password" aria-pressed="false" data-pw-toggle><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg></button></span></label>
+              <label class="field"><span>Referral code <small class="field-optional">(optional)</small></span><input type="text" name="referral_code" id="registerReferral" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" aria-describedby="registerReferralNote" />
+                <small id="registerReferralNote" class="field-hint" aria-live="polite">Got a code from a friend? You both get credits when you verify your email.</small></label>
               <p class="form-error" role="alert" hidden></p>
               <button class="btn btn--accent auth-submit" type="submit">Create account</button>
             </form>
@@ -540,6 +544,10 @@
         <section class="view" data-view="studio" hidden>
           <div id="studioRoot"></div>
         </section>
+
+        <section class="view" data-view="invite" hidden><div id="inviteRoot"></div></section>
+        <section class="view" data-view="announcements" hidden><div id="announcementsRoot"></div></section>
+        <section class="view" data-view="unsubscribe" hidden><div id="unsubscribeRoot"></div></section>
 
         <section class="view" data-view="account" hidden>
           <div id="accountApp" class="acct"></div>
@@ -605,5 +613,6 @@
   <script src="js/stories.js"></script>
   <script src="js/studio.js"></script>
   <script src="js/install.js"></script>
+  <script src="js/engage.js"></script>
 </body>
 </html>

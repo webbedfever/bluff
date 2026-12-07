@@ -328,7 +328,11 @@ def test_inbox_read_dismiss_and_settings(client, outbox):
     settings = client.get("/api/settings/notifications", headers=b).json()
     cats = {c["key"]: c for c in settings["categories"]}
     assert cats["friend_requests"]["inbox_locked"] and not cats["player_news"]["inbox_locked"]
-    assert {c["key"]: c["available"] for c in settings["channels"]} == {"inbox": True, "email": True, "push": False, "sms": False}
+    assert {c["key"]: c["available"] for c in settings["channels"]} == {"inbox": True, "email": True, "push": True, "sms": True}
+    # Push and texts exist only for announcements; every other category stays Inbox and email.
+    per = {c["key"]: c["channels"] for c in settings["categories"]}
+    assert per["announcements"] == ["inbox", "email", "push", "sms"] and per["friend_requests"] == ["inbox", "email"]
+    assert all(not v["push"] and not v["sms"] for v in settings["prefs"].values())       # all off until turned on
     saved = client.put("/api/settings/notifications", json={"prefs": {"friend_requests": {"inbox": False, "email": True},
                                                                      "player_news": {"inbox": False}}}, headers=b).json()
     assert saved["prefs"]["friend_requests"] == {"inbox": True, "email": True, "push": False, "sms": False}   # requests always reach the Inbox

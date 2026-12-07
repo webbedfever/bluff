@@ -10,7 +10,7 @@
    - A new version takes over at once and deletes old caches, so nobody is stuck on an old app.
    If this file fails to install, or the browser has no service workers, the site works exactly as before. */
 
-const VERSION = "bluff-sw-v1";
+const VERSION = "bluff-sw-v2";
 const SHELL = `${VERSION}-shell`;
 const MEDIA = `${VERSION}-media`;
 const SHELL_FILES = ["./", "index.html", "manifest.json", "assets/icons/icon-192.png", "assets/icons/apple-touch-icon.png"];
@@ -76,4 +76,35 @@ self.addEventListener("fetch", (event) => {
   if (!handled(request)) return;                                   // the browser does what it always did
   const url = new URL(request.url);
   event.respondWith(isMedia(url) ? cacheFirst(request) : networkFirst(request));
+});
+
+/* ---------- Push notifications (announcements; see backend/push.py) ----------
+   The server sends {title, body, url, tag}. The tag makes a repeat replace, not stack.
+   Tapping opens Bluff (the installed app if that's where push was turned on) at the url. */
+self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { data = { title: "Bluff", body: event.data ? event.data.text() : "" }; }
+  const scope = self.registration.scope;
+  event.waitUntil(self.registration.showNotification(data.title || "Bluff", {
+    body: data.body || "",
+    icon: new URL("assets/icons/icon-192.png", scope).href,
+    badge: new URL("assets/icons/icon-maskable-192.png", scope).href,
+    tag: data.tag || undefined,
+    renotify: false,
+    data: { url: new URL(data.url || "./#notifications", scope).href },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || self.registration.scope;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const mine = wins.find((w) => w.url.startsWith(self.registration.scope));
+    if (mine) {
+      await mine.focus();
+      return mine.navigate ? mine.navigate(target).catch(() => mine.postMessage({ type: "bluff-open", url: target })) : null;
+    }
+    return self.clients.openWindow(target);
+  })());
 });

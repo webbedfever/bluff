@@ -157,7 +157,7 @@
   };
 
   /* ---------- One notification ---------- */
-  const ICONS = { friend_requests: "i-friends", group_invites: "i-groups", slip_outcomes: "i-predict" };
+  const ICONS = { friend_requests: "i-friends", group_invites: "i-groups", slip_outcomes: "i-predict", announcements: "i-bell", referrals: "i-gift" };
   // A team logo, player headshot or article picture when the notification has one; the category icon otherwise.
   function pictureHTML(n, size) {
     const iconId = ICONS[n.category] || (/^draft_|^group/.test(String(n.kind || "")) ? "i-groups" : "i-inbox");
@@ -194,7 +194,7 @@
     return `<li class="nt${n.read ? "" : " is-unread"}${compact ? " nt--compact" : ""}" data-nid="${n.id}">
       <div class="nt__main" ${open} ${open ? 'role="link" tabindex="0"' : ""}>
         ${who}
-        <span class="nt__text"><b>${esc(n.title)}</b>${n.body ? `<span>${esc(n.body)}</span>` : ""}<time datetime="${esc(n.created_at)}">${esc(ago(n.created_at))}</time></span>
+        <span class="nt__text">${n.kind === "announcement" ? `<em class="nt__tag">Announcement</em>` : ""}<b>${esc(n.title)}</b>${n.body ? `<span>${esc(n.body)}</span>` : ""}<time datetime="${esc(n.created_at)}">${esc(ago(n.created_at))}</time></span>
       </div>
       ${actions}
       ${!compact && !pending ? `<button class="nt__dismiss" type="button" data-nt="dismiss" data-nid="${n.id}" aria-label="Remove from Inbox" title="Remove">×</button>` : ""}

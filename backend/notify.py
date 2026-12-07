@@ -10,7 +10,10 @@ Every notification goes through notify(). It checks the person's settings for
 that category: the Inbox copy is kept unless they turned the category off
 (friend requests and group invitations always reach the Inbox, because they
 need an answer), and an email goes out only if they turned email on for it.
-Push and SMS aren't available yet; the settings say so.
+Push and SMS exist only for Announcements (announcements.py sends them); for
+every other category they stay off, and the settings say so. SMS also needs a
+verified phone opt-in (SmsConsent) and push a subscribed device; turning a
+switch on is never consent by itself.
 """
 
 import html
@@ -36,13 +39,18 @@ CATEGORIES = {
     "player_news": ("Player news", "Followed teams and players", True, False, True),
     "team_news": ("Team news", "Followed teams and players", True, False, True),
     "account": ("Account and security", "Account", True, True, False),
+    "referrals": ("Referral rewards", "Account", True, False, True),
     "newsletters": ("Promotions and newsletters", "Account", False, False, True),
+    # Email, texts and push for announcements are opt-in: off until the person turns them on.
+    "announcements": ("Announcements from Bluff", "Bluff", True, False, True),
 }
+# Categories that can use push and text messages (everything else: Inbox and email only).
+PUSH_SMS_CATEGORIES = ("announcements",)
 CHANNELS = {
     "inbox": {"label": "Inbox", "available": True},
     "email": {"label": "Email", "available": True},
-    "push": {"label": "Push", "available": False, "note": "Coming later"},
-    "sms": {"label": "SMS", "available": False, "note": "Coming later"},
+    "push": {"label": "Push", "available": True, "note": "Announcements only"},
+    "sms": {"label": "Text", "available": True, "note": "Announcements only"},
 }
 # Alerts people can turn on for one followed team or player.
 TEAM_ALERTS = ("game_start", "quarter_scores", "final_scores", "team_news")
@@ -60,11 +68,12 @@ def load_prefs(db, user_id):
     prefs = {}
     for key, (_label, _group, inbox, email, can_off) in CATEGORIES.items():
         saved = raw.get(key) or {}
+        extra = key in PUSH_SMS_CATEGORIES
         prefs[key] = {
             "inbox": True if not can_off else bool(saved.get("inbox", inbox)),
             "email": bool(saved.get("email", email)),
-            "push": False,
-            "sms": False,
+            "push": extra and bool(saved.get("push", False)),
+            "sms": extra and bool(saved.get("sms", False)),
         }
     return prefs
 
@@ -72,7 +81,9 @@ def load_prefs(db, user_id):
 def prefs_payload(db, user_id):
     row = db.get(UserSetting, user_id)
     return {
-        "categories": [{"key": k, "label": v[0], "group": v[1], "inbox_locked": not v[4]} for k, v in CATEGORIES.items()],
+        "categories": [{"key": k, "label": v[0], "group": v[1], "inbox_locked": not v[4],
+                        "channels": ["inbox", "email"] + (["push", "sms"] if k in PUSH_SMS_CATEGORIES else [])}
+                       for k, v in CATEGORIES.items()],
         "channels": [{"key": k, **v} for k, v in CHANNELS.items()],
         "prefs": load_prefs(db, user_id),
         "block_requests": bool(row.block_requests) if row else False,
@@ -89,11 +100,14 @@ def save_prefs(db, user_id, changes):
                 current[category]["inbox"] = bool(value)
             elif channel == "email":
                 current[category]["email"] = bool(value)
+            elif channel in ("push", "sms") and category in PUSH_SMS_CATEGORIES:
+                current[category][channel] = bool(value)
     row = db.get(UserSetting, user_id)
     if row is None:
         row = UserSetting(user_id=user_id)
         db.add(row)
-    row.notify_prefs = json.dumps({k: {"inbox": v["inbox"], "email": v["email"]} for k, v in current.items()})
+    row.notify_prefs = json.dumps({k: {c: v[c] for c in ("inbox", "email", "push", "sms") if c in ("inbox", "email") or k in PUSH_SMS_CATEGORIES}
+                                   for k, v in current.items()})
     row.updated_at = utcnow()
     return current
 

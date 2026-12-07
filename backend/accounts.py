@@ -60,6 +60,8 @@ class RegisterBody(StrictModel):
     password: str = Field(min_length=1, max_length=128)   # rules: check_new_password
     # The page the person signed up on, so the email link opens the same site.
     app_url: str | None = Field(default=None, max_length=300)
+    # A friend's referral code (optional). Only accepted here, while the account is created.
+    referral_code: str | None = Field(default=None, max_length=20)
 
 
 class PasswordBody(StrictModel):
@@ -298,6 +300,13 @@ def register(body: RegisterBody, request: Request, background: BackgroundTasks, 
         db.rollback()
         raise HTTPException(status_code=409, detail="That email or username is already in use.")
 
+    import referrals
+    try:
+        referrals.attach_at_signup(db, user, body.referral_code)
+    except referrals.ReferralError as error:
+        db.rollback()                       # nothing is created: fix or clear the code and try again
+        raise HTTPException(status_code=error.status, detail={"message": str(error), "code": "referral"})
+    referrals.code_for(db, user.id)         # their own code, from day one
     credits.grant_starting_credits(db, user)
     raw_verify, hours_left = issue_verification(db, user)
     notify(
@@ -410,6 +419,8 @@ def verify_email(body: VerifyBody, request: Request, db: Session = Depends(get_d
     )
     if changed:
         notify(db, user.id, "verified", "Email verified", "Your account is fully set up. Groups and drafts are unlocked.")
+        import referrals
+        referrals.reward_on_verify(db, user)   # only the request that verified the account pays referral rewards
 
     db.commit()
     db.refresh(user)

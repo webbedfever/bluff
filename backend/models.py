@@ -605,6 +605,8 @@ class UserSetting(Base):
     block_requests: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # JSON {category: {"inbox": bool, "email": bool, "push": bool, "sms": bool}}; missing = defaults.
     notify_prefs: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Random key in each announcement email's unsubscribe link (no sign-in needed to unsubscribe).
+    unsubscribe_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
 # =========================================================
@@ -984,3 +986,140 @@ class NewsItem(Base):
     story_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (UniqueConstraint("source_id", "external_id", name="uq_news_item"),)
+
+
+
+# =========================================================
+# Referrals (referrals.py)
+# =========================================================
+
+class ReferralCode(Base):
+    """Each account's one permanent referral code."""
+
+    __tablename__ = "referral_codes"
+
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Referral(Base):
+    """
+    Who invited whom. Written once, at sign-up, and never changed (the referred
+    account is unique, so it can only ever have one). status: pending (waiting for
+    email verification) · rewarded · not_rewarded (reason says why).
+    """
+
+    __tablename__ = "referrals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    referrer_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    referred_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    code: Mapped[str] = mapped_column(String(12))
+    # The email with Gmail dots and "+tags" removed: the same inbox can't earn a reward twice.
+    email_key: Mapped[str] = mapped_column(String(254), index=True)
+    status: Mapped[str] = mapped_column(String(14), default="pending")
+    reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    rewarded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (CheckConstraint("referrer_id <> referred_id", name="ck_referral_not_self"),)
+
+
+class ReferralEmailUse(Base):
+    """An inbox that already earned a referral reward. Kept when accounts are deleted, so it can't earn another."""
+
+    __tablename__ = "referral_email_uses"
+
+    email_key: Mapped[str] = mapped_column(String(254), primary_key=True)
+    rewarded_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ReferralInvite(Base):
+    """One "Text a friend" tap. Bluff can't know whether the text was actually sent, only that one was opened."""
+
+    __tablename__ = "referral_invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    n: Mapped[int] = mapped_column(Integer)                                      # 1..5
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("user_id", "n", name="uq_referral_invite_slot"),
+                      CheckConstraint("n >= 1 AND n <= 5", name="ck_referral_invite_slot"))
+
+
+# =========================================================
+# Announcements, push subscriptions and SMS consent (announcements.py)
+# =========================================================
+
+class Announcement(Base):
+    __tablename__ = "announcements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    audience: Mapped[str] = mapped_column(String(10), default="all")             # all · users
+    user_ids_json: Mapped[str] = mapped_column(Text, default="[]")              # for audience "users"
+    include_admins: Mapped[bool] = mapped_column(Boolean, default=False)
+    channels: Mapped[str] = mapped_column(String(40))                            # "inbox,email,sms,push"
+    # The editor's one-time key: a double click or a resent request can't create a second announcement.
+    send_key: Mapped[str] = mapped_column(String(40), unique=True)
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AnnouncementDelivery(Base):
+    """One person on one channel for one announcement. Unique, so nobody gets the same announcement twice on a channel."""
+
+    __tablename__ = "announcement_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    announcement_id: Mapped[int] = mapped_column(Integer, ForeignKey("announcements.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(8))                              # inbox · email · sms · push
+    status: Mapped[str] = mapped_column(String(10), default="pending")          # pending · sending · sent · failed · skipped
+    detail: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("announcement_id", "user_id", "channel", name="uq_announcement_delivery"),)
+
+
+class PushSubscription(Base):
+    """One browser or installed app that accepted push notifications. A person can have several."""
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    endpoint: Mapped[str] = mapped_column(String(600), unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(60))
+    device: Mapped[str | None] = mapped_column(String(60), nullable=True)       # "iPhone · Home Screen app", for the settings list
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SmsConsent(Base):
+    """
+    Text message opt-in for one account. A number only becomes "active" after the
+    person typed the code Bluff texted to it (so nobody can sign someone else up).
+    STOP, from the phone or in Settings, sets opted_out.
+    """
+
+    __tablename__ = "sms_consents"
+
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    phone: Mapped[str] = mapped_column(String(16), index=True)                    # E.164, e.g. +19015550123
+    status: Mapped[str] = mapped_column(String(10), default="pending")          # pending · active · opted_out
+    consent_text: Mapped[str] = mapped_column(String(400))                       # exactly what they agreed to
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    code_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    code_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    consented_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    opted_out_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

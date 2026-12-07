@@ -2843,6 +2843,10 @@ def get_player_stats(player_id: str, _admin=_Depends(admin_user)):
 # Registered last so /api/groups/eligible-players (above) keeps matching
 # before the groups router's /api/groups/{group_id}.
 app.include_router(groups_router)
+import announcements as announcements_module  # noqa: E402
+import referrals as referrals_module  # noqa: E402
+app.include_router(referrals_module.router)
+app.include_router(announcements_module.router)
 app.include_router(predictions_router)
 app.include_router(game_updates.router)
 app.include_router(game_views.router)
