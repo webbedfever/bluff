@@ -260,7 +260,10 @@ def draft_pending(db, cfg=None, limit=None):
     (and the Kill Switch is off). `limit` only bounds a single run (tests, the Studio's Scan button)."""
     cfg = cfg or config.load(db)
     drafted = 0
-    for event in db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all():
+    pending = db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all()
+    # A game's team vs. team injury report always goes before that game's player status updates.
+    pending.sort(key=lambda e: {"matchup_injury_report": 0, "player_status": 2}.get(e.kind, 1))
+    for event in pending:
         if limit is not None and drafted >= limit:
             break
         facts = json.loads(event.facts_json or "{}")
@@ -392,13 +395,17 @@ def waiting_for_report(db, game_id, cfg, now=None):
     if not game_id:
         return False
     now = now or utcnow()
+    hold = timedelta(minutes=cfg["player_status"]["report_hold_minutes"])
     row = db.scalar(select(StoryEvent).where(StoryEvent.dedupe_key == f"matchup_injuries:{game_id}"))
-    if row is None or row.story_id is None:
+    if row is None:
         return False
+    if row.story_id is None:
+        # Found but not drafted yet (it drafts first in the next pass): wait for it, briefly.
+        return row.status == "new" and now - row.detected_at < hold
     report = db.get(Story, row.story_id)
     if report is None or report.status not in ("draft", "approved", "publishing"):
         return False
-    return now - report.created_at < timedelta(minutes=cfg["player_status"]["report_hold_minutes"])
+    return now - report.created_at < hold
 
 
 TIMELY_STALE = ("matchup_injury_report", "player_status", "lineup", "tournament", "live_statline",

@@ -63,7 +63,7 @@ def day_at(hours_from_now):
 # ---------------------------------------------------------
 
 def test_tbd_matchups_are_never_announced():
-    now = utcnow()
+    now = utcnow().replace(hour=15, minute=0, second=0, microsecond=0)   # 10 AM ET: both games fall on the same ET day
     final = [tgame("c9", "TBD", "TBD", now + timedelta(hours=10), label="NBA Cup · Championship")]
     assert detect_live.tournament_events(final, [], ctx(), CFG, now) == []
     half = [tgame("c1", "BOS", "ATL", now + timedelta(hours=10), label="NBA Cup · Semifinal"),

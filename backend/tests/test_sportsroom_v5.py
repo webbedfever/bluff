@@ -378,3 +378,35 @@ def test_drafting_keeps_the_game_day_label(db_url, monkeypatch):
         db.commit()
         service.create_from_event(db, db.scalar(select(StoryEvent)))
         assert seen["date_label"] == "TUE, DEC 8"
+
+
+def test_report_goes_before_its_updates_even_found_in_the_same_scan(db_url, monkeypatch):
+    """Dec 7: Gary Payton II's update (9:12 AM CT) went out 10 hours before GSW at NOP and before any report,
+    under the old all-day rule (round 5 went live at 11:20 AM CT). Now: no update before the report window,
+    and at the window the report is drafted before the game's updates, whatever their scores."""
+    db_module.init_db(db_url)
+    with db_module.SessionLocal() as db:
+        db.add(StoryEvent(dedupe_key="status:1:g1:none>out", kind="player_status", score=99, game_id="g1",
+                          facts_json=json.dumps({"kind": "player_status", "game_id": "g1"}), status="new"))
+        db.add(StoryEvent(dedupe_key="matchup_injuries:g1", kind="matchup_injury_report", score=10, game_id="g1",
+                          facts_json=json.dumps({"kind": "matchup_injury_report", "game_id": "g1"}), status="new"))
+        db.commit()
+        order = []
+        monkeypatch.setattr(service, "create_from_event", lambda db, e, cfg=None: order.append(e.kind))
+        monkeypatch.setattr(service, "auto_publish", lambda *a, **k: None)
+        service.draft_pending(db)
+        assert order[0] == "matchup_injury_report"
+
+
+def test_update_waits_for_a_report_found_but_not_drafted_yet(db_url):
+    db_module.init_db(db_url)
+    with db_module.SessionLocal() as db:
+        db.add(StoryEvent(dedupe_key="matchup_injuries:g2", kind="matchup_injury_report", score=95, game_id="g2",
+                          facts_json="{}", status="new"))
+        db.commit()
+        assert service.waiting_for_report(db, "g2", CFG) is True
+        later = utcnow() + timedelta(minutes=CFG["player_status"]["report_hold_minutes"] + 1)
+        assert service.waiting_for_report(db, "g2", CFG, now=later) is False          # never held for long
+        db.scalar(select(StoryEvent)).status = "skipped"                               # the report won't come
+        db.commit()
+        assert service.waiting_for_report(db, "g2", CFG) is False
