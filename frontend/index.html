@@ -2,10 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Bluff — NBA hub</title>
   <link rel="icon" type="image/jpeg" href="assets/bluff-logos/b_bluff_logo.jpg">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png">
   <meta name="theme-color" content="#000000" />
+  <!-- Installable app (PWA): manifest, home screen icon, iOS app mode. See js/install.js and sw.js. -->
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Bluff" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="application-name" content="Bluff" />
   <script>
     /* Wide screens: Bluff is laid out for up to 1600 px of width. Wider windows
        scale the whole page up by the same factor instead of leaving empty space
@@ -61,6 +70,7 @@
   <link rel="stylesheet" href="css/nba.css" />
   <link rel="stylesheet" href="css/social.css" />
   <link rel="stylesheet" href="css/sportsroom.css" />
+  <link rel="stylesheet" href="css/install.css" />
 </head>
 
 <body>
@@ -171,6 +181,8 @@
 
     <!-- ============ Main column ============ -->
     <div class="main-col">
+      <!-- Mobile browsers only: "Download Bluff" or "Open in Bluff" (js/install.js) -->
+      <div class="install-banner" id="installBanner" role="region" aria-label="Get the Bluff app" hidden></div>
       <header class="topbar">
         <a class="topbar__brand" href="#home" aria-label="Bluff home">
           <img
@@ -549,6 +561,11 @@
           <div class="soon"><svg class="icon icon--lg"><use href="#i-shuffle"/></svg><p>The matchup generator is moving here soon.</p></div>
         </section>
 
+        <section class="view view--install" data-view="install" aria-labelledby="installTitle" hidden>
+          <div id="installRoot"><h1 class="install-title" id="installTitle">Install Bluff</h1></div>
+          <div class="install-done"><button class="btn btn--primary" type="button" data-install="done">Done</button></div>
+        </section>
+
         <section class="view view--placeholder" data-view="notfound" hidden>
           <h1 class="page-title">Not built yet</h1>
           <p class="page-lede">This page is part of a later stage of Bluff.</p>
@@ -587,5 +604,6 @@
   <script src="js/story-art.js"></script>
   <script src="js/stories.js"></script>
   <script src="js/studio.js"></script>
+  <script src="js/install.js"></script>
 </body>
 </html>

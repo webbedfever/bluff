@@ -1,0 +1,174 @@
+/* =========================================================
+   Install Bluff (PWA): mobile banner, "Open in Bluff" help, and the #install tutorial.
+   Replaces the old "Download the App" popup (removed in the groups overhaul).
+   ========================================================= */
+
+/* ---------- Banner: a slim strip above the top bar, in the page flow (never over content) ---------- */
+.install-banner {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.install-banner[hidden] { display: none; }
+.install-banner__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px 10px var(--s-4);
+  background: none;
+  border: 0;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.install-banner__icon { width: 36px; height: 36px; border-radius: 9px; flex: none; border: 1px solid var(--line); }
+.install-banner__text { min-width: 0; display: grid; gap: 1px; line-height: 1.25; }
+.install-banner__text b { font-size: 14px; font-weight: 700; }
+.install-banner__text span { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.install-banner__cta {
+  margin-left: auto;
+  flex: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+  font-size: 13px;
+}
+.install-banner__close {
+  flex: none;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.install-banner__close .icon { width: 18px; height: 18px; }
+.install-banner__close:hover, .install-banner__close:focus-visible { color: var(--text); }
+
+/* ---------- "Open in Bluff" help sheet ---------- */
+.install-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  align-items: end;
+  background: rgba(0, 0, 0, 0.6);
+  padding: var(--s-4) var(--s-4) calc(var(--s-4) + env(safe-area-inset-bottom));
+}
+.install-sheet__card {
+  max-width: 480px;
+  width: 100%;
+  margin: 0 auto;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: var(--s-5);
+}
+.install-sheet__title { font-family: var(--font-display); font-size: 26px; text-transform: uppercase; margin: 0 0 8px; }
+.install-sheet__card p { margin: 0 0 var(--s-4); color: var(--text-2); line-height: 1.45; }
+.install-sheet__ok { width: 100%; }
+
+/* ---------- Tutorial ---------- */
+.view--install { padding-bottom: calc(96px + env(safe-area-inset-bottom)); max-width: 620px; }
+body[data-route="install"] .tabbar,
+body[data-route="install"] .install-banner { display: none; }
+.install-head { display: flex; gap: var(--s-4); align-items: center; margin-bottom: var(--s-5); }
+.install-head__icon { width: 64px; height: 64px; border-radius: 15px; border: 1px solid var(--line); flex: none; }
+.install-title { font-family: var(--font-display); font-size: clamp(28px, 8vw, 40px); line-height: 1; text-transform: uppercase; margin: 0 0 6px; }
+.install-lede { margin: 0; color: var(--text-2); line-height: 1.4; }
+
+.install-native { width: 100%; min-height: 48px; font-size: 16px; }
+.install-or { margin: var(--s-3) 0 0; color: var(--text-2); font-size: 13px; text-align: center; }
+
+.install-steps { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: grid; gap: 10px; counter-reset: none; }
+.install-step {
+  display: grid;
+  grid-template-columns: 28px 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.install-step p { margin: 0; line-height: 1.4; font-size: 15px; }
+.install-step__num {
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 800;
+  font-size: 14px;
+}
+.install-step__icon {
+  width: 40px; height: 40px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.install-copy { margin: var(--s-4) 0 0; }
+.install-note { margin: var(--s-4) 0 0; font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.install-already { background: none; border: 0; padding: 0; margin-left: 4px; font: inherit; color: var(--accent); cursor: pointer; }
+
+/* The phone picture: where the button is, marked in amber */
+.install-phone { margin: 0 auto var(--s-4); width: 168px; }
+.install-phone__screen {
+  position: relative;
+  height: 210px;
+  border: 2px solid #3a3a3a;
+  border-radius: 26px;
+  background: #050505;
+  overflow: hidden;
+}
+.install-phone__app { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; transform: translate(-50%, -50%); border-radius: 12px; opacity: .55; }
+.install-phone__bar {
+  position: absolute;
+  left: 8px; right: 8px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  border-radius: 10px;
+  background: #1c1c1c;
+}
+.install-phone--top .install-phone__bar { top: 18px; }
+.install-phone--bottom .install-phone__bar { bottom: 12px; }
+.install-phone__url { flex: 1; font-size: 9px; color: #8a8a8a; overflow: hidden; white-space: nowrap; }
+.install-phone--center .install-phone__url { order: 2; text-align: right; }
+.install-phone__target .install-step__icon {
+  width: 26px; height: 26px; padding: 4px;
+  background: var(--accent); stroke: var(--accent-ink); border-radius: 7px;
+  box-shadow: 0 0 0 3px rgba(255, 178, 26, 0.35);
+  animation: install-pulse 1.6s ease-in-out infinite;
+}
+@keyframes install-pulse { 50% { box-shadow: 0 0 0 7px rgba(255, 178, 26, 0.12); } }
+@media (prefers-reduced-motion: reduce) { .install-phone__target .install-step__icon { animation: none; } }
+
+/* Done: always reachable, pinned to the bottom above the home indicator */
+.install-done {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 40;
+  padding: 12px var(--s-4) calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, #000 70%, rgba(0, 0, 0, 0));
+}
+.install-done .btn { width: 100%; max-width: 620px; min-height: 50px; font-size: 16px; display: block; margin: 0 auto; }
+@media (min-width: 761px) {
+  .install-done { position: sticky; background: none; padding: var(--s-5) 0 0; }
+  .view--install { padding-bottom: var(--s-8); }
+}

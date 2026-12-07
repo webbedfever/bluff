@@ -30,7 +30,7 @@ window.BluffTime = {
 
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account",
-    "notifications", "settings", "friends", "following", "stories", "studio"];
+    "notifications", "settings", "friends", "following", "stories", "studio", "install"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
   const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare",
