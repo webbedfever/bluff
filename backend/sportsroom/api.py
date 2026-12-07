@@ -272,8 +272,12 @@ SAMPLES = [
      "matchup_injury_report", {"away": "MIL", "home": "UTA", "start": "2026-12-07T02:00:00Z"}),
     ("player-status", "Player status update", "One player's status change: headshot, team logo and colors (sample status)",
      "player_status", {"player": {"id": "5104157", "name": "Victor Wembanyama"}, "team": "SAS", "status_label": "Questionable", "change": "downgraded"}),
-    ("statline", "Player statline performance", "A big night: headshot, team logo and colors (sample statline)",
-     "scoring", {"player": {"id": "3945274", "name": "Luka Doncic"}, "team": "LAL", "line": {"pts": 45, "reb": 12, "ast": 11, "stl": 2, "blk": 1}}),
+    ("statline", "Player statline performance", "A big night: headshot, team logo and colors (Dec 6 line)",
+     "statline", {"player": {"id": "4871144", "name": "Alperen Sengun"}, "team": "HOU", "highlights": ["35 PTS", "13 REB", "8 AST"]}),
+    ("duo", "Two-player statline", "Two teammates who both qualified: one story (Dec 6 lines)",
+     "duo", {"team": "HOU", "players": [
+         {"player": {"id": "4871144", "name": "Alperen Sengun"}, "highlights": ["35 PTS", "13 REB", "8 AST"]},
+         {"player": {"id": "3155526", "name": "Dillon Brooks"}, "highlights": ["32 PTS", "14/24 FG", "3/6 3P"]}]}),
 ]
 
 

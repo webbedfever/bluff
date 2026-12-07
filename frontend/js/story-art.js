@@ -18,6 +18,8 @@
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const hex = (c, fb) => (/^[0-9a-f]{6}$/i.test(String(c || "")) ? `#${c}` : fb);
+  // The official Bluff logo file (white on black): drawn as-is, never redrawn; "screen" drops its black background.
+  const BRAND = `<img class="sa-brand" src="assets/bluff-logos/full_bluff_logo.jpg" alt="Bluff" decoding="async">`;
   const TROPHIES = { "nba-cup": "assets/trophies/nba-cup.webp", "larry-obrien": "assets/trophies/larry-obrien.webp" };
 
   function luminance(h) {
@@ -68,7 +70,7 @@
     return `<div class="sa sa--tournament sa--t${games.length}" style="--away:${teamColor(g0.away)};--home:${teamColor(g0.home)}" role="img"
         aria-label="${esc([a.competition, a.stage, a.date, ...games.map((g) => `${g.away.name} at ${g.home.name}`)].join(", "))}">
       <span class="sa-t__wash" aria-hidden="true"></span>
-      ${trophy ? `<img class="sa-t__trophy" src="${esc(trophy)}" alt="" aria-hidden="true" decoding="async">` : ""}
+      ${trophy ? `<span class="sa-t__trophywrap sa-t__trophywrap--${esc(a.trophy)}" aria-hidden="true"><img class="sa-t__trophy" src="${esc(trophy)}" alt="" decoding="async"></span>` : ""}
       <span class="sa-t__frame" aria-hidden="true"></span>
       <header class="sa-t__head">
         <span class="sa-t__comp">${esc(a.competition)}</span>
@@ -76,7 +78,7 @@
       </header>
       ${a.date ? `<span class="sa-t__date">${esc(a.date)}</span>` : ""}
       <div class="sa-t__games">${games.map((g) => gameRow(g, single)).join("")}</div>
-      <span class="sa-t__brand" aria-hidden="true">BLUFF</span>
+      ${BRAND}
     </div>`;
   }
 
@@ -103,7 +105,19 @@
     </div>`;
   }
 
-  const FORMATS = { tournament, matchup, player };
+  /* ---------- duo (two teammates' nights in one story) ---------- */
+  function duo(a) {
+    const color = teamColor(a.team);
+    const one = (p, side) => `<span class="sa-d__p sa-d__p--${side}"><span class="sa-player sa-player--d">${SILHOUETTE}<img class="sa-player__shot" src="${esc(headshotSrc(p.id))}" alt=""
+        loading="lazy" decoding="async" onload="this.parentNode.classList.add('has-shot')" onerror="this.remove()"></span>
+      <span class="sa-d__info"><b class="sa-p__name">${esc(p.name)}</b><span class="sa-chip sa-chip--p">${esc(p.label)}</span></span></span>`;
+    return `<div class="sa sa--player sa--duo" style="--team:${color}" role="img" aria-label="${esc(a.players.map((p) => `${p.name}, ${p.label}`).join("; "))}">
+      <span class="sa-p__mark" aria-hidden="true">${logoSrc(a.team.abbr) ? `<img src="${esc(logoSrc(a.team.abbr))}" alt="" decoding="async">` : ""}</span>
+      ${logo(a.team, "sa-logo--badge")}${one(a.players[0], "a")}${one(a.players[1], "b")}
+    </div>`;
+  }
+
+  const FORMATS = { tournament, matchup, player, duo };
 
   function html(art) {
     if (!art || !FORMATS[art.type]) return "";

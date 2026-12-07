@@ -323,3 +323,43 @@ a.feature__media--poster:hover img { transform: scale(1.015); }
 /* A logo can share its team's color (Jazz purple on Jazz purple): a thin light outline keeps it readable. */
 .sa-logo--m img, .sa-logo--t img, .sa-logo--badge img {
   filter: drop-shadow(0 0 0.16cqw rgba(255, 255, 255, 0.95)) drop-shadow(0 0 0.16cqw rgba(255, 255, 255, 0.95)) drop-shadow(0 0.6cqw 1.2cqw rgba(0, 0, 0, 0.45)); }
+
+
+/* ---------- Tournament trophy: part of the background, not pasted on ---------- */
+.sa-t__trophywrap { position: absolute; z-index: -1; left: 50%; transform: translateX(-50%); display: block; pointer-events: none; }
+.sa-t__trophywrap .sa-t__trophy, .sa--t2 .sa-t__trophywrap .sa-t__trophy { position: static; display: block; height: 100%; width: auto;
+  top: auto; transform: none; filter: none; opacity: 1; }
+/* NBA Cup: centered, set lower, the top half showing; it fades into the dark at the bottom and its glow sits behind it. */
+.sa-t__trophywrap--nba-cup { top: 13cqw; height: 92cqw; opacity: 0.62;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 34%, rgba(0, 0, 0, 0.55) 46%, transparent 60%);
+          mask-image: linear-gradient(180deg, #000 0%, #000 34%, rgba(0, 0, 0, 0.55) 46%, transparent 60%); }
+.sa--t1 .sa-t__trophywrap--nba-cup { top: 11cqw; opacity: 0.7; }
+.sa-t__trophywrap--nba-cup::before { content: ""; position: absolute; z-index: -1; left: 50%; top: -4%; width: 130%; height: 46%; transform: translateX(-50%);
+  border-radius: 50%; background: radial-gradient(closest-side, rgba(255, 190, 80, 0.28), transparent); filter: blur(1cqw); }
+.sa-t__trophywrap--nba-cup .sa-t__trophy { filter: drop-shadow(0 0 1.6cqw rgba(255, 184, 70, 0.22)) brightness(0.96) saturate(0.95); }
+/* Larry O'Brien (playoffs, Play-In): same place as before; softer edges, a warm glow and a floor shadow so it sits in the scene. */
+.sa-t__trophywrap--larry-obrien { top: 2.4cqw; height: 90%; opacity: 0.9;
+  -webkit-mask-image: linear-gradient(180deg, #000 82%, transparent 100%); mask-image: linear-gradient(180deg, #000 82%, transparent 100%); }
+.sa--t2 .sa-t__trophywrap--larry-obrien { top: 1.6cqw; height: 96%; opacity: 0.78; }
+.sa-t__trophywrap--larry-obrien .sa-t__trophy { filter: drop-shadow(0 0 2.2cqw rgba(255, 186, 64, 0.26)) drop-shadow(0 1.2cqw 1.6cqw rgba(0, 0, 0, 0.55)) brightness(0.95); }
+.sa-t__trophywrap--larry-obrien::after { content: ""; position: absolute; z-index: -1; left: 50%; bottom: 2%; width: 78%; height: 7%; transform: translateX(-50%);
+  border-radius: 50%; background: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), transparent); }
+/* a soft vignette ties the trophy, team colors and frame together */
+.sa--tournament::after { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 85% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.45) 100%); }
+.sa-t__head, .sa-t__date, .sa-t__games, .sa-brand { z-index: 3; }
+
+/* Official Bluff logo (the project's own file, untouched; proportions kept) */
+.sa-brand { position: absolute; right: 3.4cqw; bottom: 2.4cqw; height: 4.2cqw; width: auto; mix-blend-mode: screen; opacity: 0.9; }
+.sa--t2 .sa-brand { bottom: 1.5cqw; height: 3.4cqw; }
+
+/* ---------- Duo: two teammates ---------- */
+.sa--duo .sa-player--d { position: absolute; bottom: 0; height: 74%; left: 0; }
+.sa-d__p { position: absolute; top: 0; bottom: 0; width: 50%; }
+.sa-d__p--a { left: 0; }
+.sa-d__p--b { right: 0; }
+.sa-d__p .sa-player--d { left: 50%; transform: translateX(-50%); }
+.sa-d__info { position: absolute; z-index: 2; left: 50%; bottom: 3.6cqw; transform: translateX(-50%); display: grid; justify-items: center; gap: 1cqw;
+  width: 92%; text-align: center; }
+.sa--duo .sa-p__name { font-size: 3.4cqw; }
+.sa--duo .sa-chip--p { font-size: 1.9cqw; white-space: nowrap; }

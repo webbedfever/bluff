@@ -126,6 +126,7 @@ def test_invented_claims_are_caught(bad, problem):
 
 def test_a_bad_ai_draft_falls_back_to_the_template(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(writer, "TEMPLATE_ONLY", set())       # performances use the fixed format; test the AI path itself
     monkeypatch.setitem(writer.AI, "anthropic", lambda f, r, **kw: ({"headline": "Luka 50!", "description": "", "caption": "Luka scores 50", "hashtags": []}, "anthropic:x"))
     draft, label, notes = writer.write(FACTS, "auto", "k", known=KNOWN)
     assert label == "template" and len(notes) == 2 and "number 50" in notes[0]
@@ -141,11 +142,14 @@ def test_posts_are_text_only_statlines_with_no_hashtags_or_emoji():
         draft = writer.template_write(facts, "k")
         assert draft["hashtags"] == [] and not writer.EMOJI.search(draft["caption"])
         assert writer.check(draft, facts, KNOWN) == [] and writer.x_length(draft["caption"]) <= writer.CAPTION_MAX
-    three = {**FACTS, "kind": "scoring", "line": {**FACTS["line"], "fg3m": 5, "fg3a": 8}}
-    d = writer.template_write(three, "k")
-    assert "5-8 3PT" in d["caption"] and writer.check(d, three, KNOWN) == []          # "3PT" is a label, not a stat
-    lines = writer.template_write(FACTS, "k")["caption"].split("\n")
-    assert "45 PTS" in lines[2] and any(l == "12 REB" or l.startswith("12 REB") for l in lines)   # one stat per line
+    from sportsroom import performance
+    td = {**FACTS, "highlights": performance.highlights(FACTS["line"])}
+    assert writer.template_write(td, "k")["caption"] == "Luka Doncic tonight vs. the Pelicans:\n\n45 PTS | 12 REB | 11 AST | 5 STL"
+    shooter = {**FACTS, "kind": "statline", "line": {"pts": 34, "reb": 3, "ast": 2, "stl": 0, "blk": 0, "fgm": 12, "fga": 19,
+                                                     "fg3m": 7, "fg3a": 11, "ftm": 3, "fta": 3}}
+    shooter["highlights"] = performance.highlights(shooter["line"])
+    d = writer.template_write(shooter, "k")
+    assert d["caption"].endswith("34 PTS | 12/19 FG | 7/11 3P") and writer.check(d, shooter, KNOWN) == []   # "3P" is a label
 
 
 # ---------- The Content Studio over HTTP ----------
@@ -181,26 +185,30 @@ def drafted(n_players=(LUKA,), extra=None):
 def test_only_admins_reach_the_studio_and_drafts_stay_private(client, outbox):
     boss = user(TestClient(client.app), outbox, "Admin")
     fan = user(TestClient(client.app), outbox, "Carlos")
-    assert drafted((LUKA, ROLE)) == 2
+    assert drafted((LUKA, ROLE)) == 1                         # two teammates who both qualify: one story
     assert client.get("/api/studio/stories", headers=fan).status_code == 403
     assert client.get("/api/studio/stories").status_code == 401
     drafts = client.get("/api/studio/stories?status=draft", headers=boss).json()["stories"]
-    assert len(drafts) == 2 and all(not d["problems"] and not d.get("poster") for d in drafts)
+    assert len(drafts) == 1 and all(not d["problems"] and not d.get("poster") for d in drafts)
+    assert drafts[0]["kind"] == "duo" and "Luka Doncic and Bench Guy tonight against the Pelicans:" in drafts[0]["caption"]
     sid = drafts[0]["id"]
     assert client.get("/api/stories").json()["stories"] == []
     assert client.get(f"/api/stories/{sid}").status_code == 404
     assert client.post(f"/api/studio/stories/{sid}/publish", json={}, headers=fan).status_code == 403
 
 
-def test_daily_cap_and_idempotent_drafting(db_url, monkeypatch):
+def test_no_daily_cap_and_idempotent_drafting(db_url, monkeypatch):
+    """Every qualifying event is drafted, however many came before it today; drafting again makes nothing new."""
     db_module.init_db(db_url)
     with db_module.SessionLocal() as db:
-        config.save(db, {"daily_cap": 1})
+        events = []
+        for i in range(12):
+            events += detect.detect([box(game_id=f"9{i:02d}", players={"LAL": [dict(LUKA, id=f"p{i}")]})], ctx(avg={}), config.DEFAULTS, {})
+        detect.record(db, events, config.DEFAULTS)
         db.commit()
-    assert drafted((LUKA, ROLE)) == 1
-    with db_module.SessionLocal() as db:
-        assert service.draft_pending(db) == 0                 # cap reached
-        assert db.scalar(select(StoryEvent).where(StoryEvent.status == "new")) is not None
+        assert service.draft_pending(db) == 12
+        assert service.draft_pending(db) == 0
+        assert db.scalar(select(StoryEvent).where(StoryEvent.status == "new")) is None
 
 
 def test_edit_regenerate_and_approval_rules(client, outbox):

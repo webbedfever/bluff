@@ -330,6 +330,9 @@ def _status_update_write(facts, key, recent, limit=CAPTION_MAX):
     else:
         line = f"{who} is off the injury report {day}."
         head = f"{p['name']} is off the injury report"
+    abbr = str((facts.get("team") or {}).get("abbr") or p.get("team") or "").upper()
+    if abbr and not line.startswith(f"{abbr}:"):
+        line = f"{abbr}: {line}"                       # "MIN: Jaden McDaniels (illness) downgraded to out Sunday."
     desc = line + (f" He was listed as {facts['previous_label'].lower()}." if facts.get("previous_label") and change != "listed" else "")
     return {"headline": head[:HEADLINE_MAX], "description": desc, "caption": line, "hashtags": []}
 
@@ -337,7 +340,7 @@ def _status_update_write(facts, key, recent, limit=CAPTION_MAX):
 def _lineup_write(facts, key, recent, limit=CAPTION_MAX):
     team = _short(facts["team"])
     names = [x["last"] for x in facts["starters"]]
-    line = f"Lineup alert: {team} will start {', '.join(names)} on {facts['day']}."
+    line = f"{team} will start {', '.join(names)} on {facts['day']}."      # Bluff's own wording
     if x_length(line) > limit:
         line = f"{team} starters {facts['day']}: {', '.join(names)}."
     opp = facts.get("opponent")
@@ -422,6 +425,9 @@ def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
             raise ValueError("news story without a template draft")
         return _with_credit({"headline": draft["headline"], "description": draft.get("description", ""),
                              "caption": draft["caption"], "hashtags": []}, facts)
+    from sportsroom import performance
+    if k in performance.PERF_KINDS:
+        return performance.write(facts, key)
     if k == "matchup_injury_report":
         return _matchup_report_write(facts, key, recent, limit)
     if k == "player_status":
@@ -777,7 +783,9 @@ def x_length(text):
     return sum(2 if ord(ch) > 0x10FF else 1 for ch in text)
 
 
-TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "lineup", "tournament", "standings", "records"}
+TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "lineup", "tournament", "standings", "records",
+                 # performances: the stats that make the night stand out, in Bluff's statline format
+                 "statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double"}
 
 
 def write(facts, setting="auto", key="", recent=(), known=None, limit=CAPTION_MAX):

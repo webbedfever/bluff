@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 ET = ZoneInfo("America/New_York")
 TROPHY = {"nba_cup": "nba-cup", "play_in": "larry-obrien", "playoffs": "larry-obrien"}   # files in frontend/assets/trophies
 COMPETITION = {"nba_cup": "NBA Cup", "play_in": "Play-In Tournament", "playoffs": "NBA Playoffs"}
-PERFORMANCES = ("triple_double", "scoring", "breakout", "efficient", "big_double")
+PERFORMANCES = ("statline", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double")
 _NOT_TEAMS = {"", "TBD", "TBA", "TBC", "UNK", "UNKNOWN", "NONE", "NULL", "N/A", "NA", "?"}
 
 
@@ -47,7 +47,7 @@ def tournament(facts):
     if event not in TROPHY or not facts.get("stage_label"):
         return None
     stage = facts["stage_label"].upper()
-    if facts.get("sub") == "preview":
+    if facts.get("sub") in ("preview", "cup_set") and facts.get("games"):
         games = []
         for g in facts.get("games") or []:
             away, home = team(g.get("away")), team(g.get("home"))
@@ -94,6 +94,9 @@ def player_status(facts):
 
 
 def performance(facts):
+    if facts.get("highlights"):
+        label = " · ".join(facts["highlights"])
+        return _player(facts, f"LIVE · {label}" if facts.get("kind") == "live_statline" else label)
     ln = facts.get("line") or {}
     parts = [f"{int(ln[k])} {lab}" for k, lab in (("pts", "PTS"), ("reb", "REB"), ("ast", "AST")) if ln.get(k) is not None]
     for k, lab in (("stl", "STL"), ("blk", "BLK")):
@@ -102,7 +105,20 @@ def performance(facts):
     return _player(facts, " · ".join(parts) if parts else None)
 
 
-BUILDERS = {"tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
+def duo(facts):
+    t = team(facts.get("team"))
+    players = []
+    for x in facts.get("players") or []:
+        p = x.get("player") or {}
+        if not (p.get("id") and p.get("name") and x.get("highlights")):
+            return None
+        players.append({"id": str(p["id"]), "name": p["name"], "label": " · ".join(x["highlights"])})
+    if not t or len(players) != 2:
+        return None
+    return {"type": "duo", "team": t, "players": players}
+
+
+BUILDERS = {"duo": duo, "tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
             **{k: performance for k in PERFORMANCES}}
 
 

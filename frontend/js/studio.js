@@ -22,7 +22,7 @@
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
     news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News", injury_report: "Injury report",
-    matchup_injury_report: "Injury report", player_status: "Player status", lineup: "Lineup alert", tournament: "Tournament",
+    statline: "Statline", duo: "Two-player night", live_statline: "Live milestone", matchup_injury_report: "Injury report", player_status: "Player status", lineup: "Lineup alert", tournament: "Tournament",
     standings: "Standings", records: "Records" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,
@@ -136,7 +136,9 @@
       ${st.settingsTab === "auto" ? autoHTML() : `<div class="sr-settings__grid">
         <label class="sr-field"><span>Writer</span><select data-cfg="writer">${["auto", "anthropic", "openai", "template"].map((v) => `<option value="${v}" ${c.writer === v ? "selected" : ""}>${{ auto: "Auto (AI if a key is set)", anthropic: "Claude", openai: "OpenAI", template: "Templates only (free)" }[v]}</option>`).join("")}</select></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="enabled" ${c.enabled ? "checked" : ""}><span>Look for stories automatically</span></label>
-        ${num("daily_cap", "Drafts per day", "The best stories win")}
+        ${num("performance.min_rating", "Performance rating needed for review", "See the formula in sportsroom/performance.py; 30+ points is always reviewed")}
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="performance.duos" ${c.performance.duos ? "checked" : ""}><span>Combine two teammates' big nights into one story</span></label>
+        <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="performance.live" ${c.performance.live ? "checked" : ""}><span>In-game milestones (40 points, 50 points, triple-doubles)</span></label>
         ${num("min_score", "Priority needed for a draft", "Higher = pickier")}
         ${num("player.scoring_abs", "Points that are always a story")}
         ${num("player.breakout_over_avg", "Breakout: points above season average")}
@@ -147,7 +149,6 @@
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="injury_report.enabled" ${c.injury_report.enabled ? "checked" : ""}><span>Team vs. team injury report before each game</span></label>
         ${num("injury_report.hours_before_tip", "Injury report: hours before tip-off")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="player_status.enabled" ${c.player_status.enabled ? "checked" : ""}><span>Player status updates (game day, every rostered player, each its own post)</span></label>
-        ${num("timely_daily_cap", "Time-sensitive posts per day (reports, status, lineups, tournament)")}
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="lineups.enabled" ${c.lineups.enabled ? "checked" : ""}><span>Confirmed lineup alerts</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="tournament.enabled" ${c.tournament.enabled ? "checked" : ""}><span>NBA Cup, Play-In and playoff updates</span></label>
         <label class="sr-field sr-field--check"><input type="checkbox" data-cfg="standings.enabled" ${c.standings.enabled ? "checked" : ""}><span>New No. 1 seeds</span></label>

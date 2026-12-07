@@ -23,11 +23,15 @@ from sqlalchemy import select
 
 from models import StoryEvent, utcnow
 from sportsroom import config
-from sportsroom.detect import game_date
+from sportsroom.detect import final_time, game_date
 
 ET = ZoneInfo("America/New_York")
-SEVERITY = {"out": 4, "doubtful": 3, "questionable": 2, "day-to-day": 2, "probable": 1}
-STATUS_LABEL = {"out": "Out", "doubtful": "Doubtful", "questionable": "Questionable", "day-to-day": "Day-To-Day", "probable": "Probable"}
+# Every designation Bluff can report. "day-to-day" is ESPN's own catch-all: kept as is (never guessed into
+# questionable or out). "suspended" is not an injury but keeps a player out, so it's listed too.
+SEVERITY = {"out": 4, "suspended": 4, "doubtful": 3, "questionable": 2, "day-to-day": 2, "probable": 1, "available": 0}
+STATUS_LABEL = {"out": "Out", "suspended": "Suspended", "doubtful": "Doubtful", "questionable": "Questionable",
+                "day-to-day": "Day-To-Day", "probable": "Probable", "available": "Available"}
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SUFFIXES = {"jr.", "jr", "sr.", "sr", "ii", "iii", "iv", "v"}
 
 
@@ -56,15 +60,72 @@ def _md(start):
 
 
 def norm_status(value):
+    """ESPN's status / fantasy status -> a designation key, or None if it can't be read (never defaults to out)."""
     v = str(value or "").strip().lower()
-    if v.startswith("out"):
+    if not v:
+        return None
+    if v in ("o", "out") or v.startswith("out ") or v.startswith("out-") or v == "injury_status_out":
         return "out"
-    for key in ("doubtful", "questionable", "probable"):
+    if "suspen" in v or v == "susp":
+        return "suspended"
+    for key in ("doubtful", "questionable", "probable", "available"):
         if key in v:
             return key
-    if "day" in v:
+    if v in ("d",):
+        return "doubtful"
+    if v in ("q",):
+        return "questionable"
+    if v in ("p",):
+        return "probable"
+    if "day" in v or v in ("dtd", "gtd", "game-time decision", "game time decision"):
         return "day-to-day"
     return None
+
+
+_NOTE_PATTERNS = (     # (pattern, designation) applied to ESPN's note; the LAST one in the note wins
+    (r"\b(?:not available|unavailable|will not play|won'?t play|will miss|has been ruled out|is ruled out|ruled out|"
+     r"is out|been listed as out|is listed as out|listed out|out for)\b", "out"),
+    (r"\bdoubtful\b", "doubtful"),
+    (r"\bquestionable\b", "questionable"),
+    (r"\bprobable\b", "probable"),
+    (r"\b(?:is available|available to play|available for|will play|cleared to play|will return|will make his return|"
+     r"is active|will be active|in the starting lineup|will start)\b", "available"),
+)
+
+
+def note_designation(note):
+    """(designation, weekday) a note gives for a specific game, e.g. 'Eason (illness) is questionable for
+    Sunday's game' -> ('questionable', 'sunday'). (None, None) when the note doesn't designate a game
+    ('won't return to Friday's game' is about a game already played, not a designation)."""
+    text = str(note or "").lower()
+    if not text or "won't return" in text or "will not return" in text or "did not return" in text:
+        return None, None
+    hits = []
+    for pattern, key in _NOTE_PATTERNS:
+        for m in re.finditer(pattern, text):
+            hits.append((m.end(), key))
+    if not hits:
+        return None, None
+    pos, key = max(hits)
+    days = [(m.start(), m.group(1)) for m in re.finditer(r"\b(" + "|".join(WEEKDAYS) + r")\b", text)]
+    after = [d for at, d in days if at >= pos - 40]
+    day = after[0] if after else (days[-1][1] if days else ("today" if re.search(r"\b(tonight|today)\b", text) else None))
+    return key, day
+
+
+def designation(row, start):
+    """A listed player's designation for the game at `start` (naive UTC):
+    the note's game-specific designation when it names that game's day (or 'tonight' on that date);
+    otherwise ESPN's own status as given (Out stays Out, Day-To-Day stays Day-To-Day). None = unreadable."""
+    if row.get("note_status") and start is not None:
+        local = start.replace(tzinfo=timezone.utc).astimezone(ET)
+        day = row.get("note_day")
+        dated = row.get("date")
+        fresh = dated is None or (start - dated) <= timedelta(days=6)
+        if fresh and (day == WEEKDAYS[local.weekday()] or (day == "today" and dated and
+                                                            dated.replace(tzinfo=timezone.utc).astimezone(ET).date() == local.date())):
+            return row["note_status"]
+    return row.get("feed_status")
 
 
 def last_name(name):
@@ -104,17 +165,33 @@ def parse_injury_feed(raw, teams):
         for inj in block.get("injuries") or []:
             ath = inj.get("athlete") or {}
             team_abbr = abbr or str(((ath.get("team") or {}).get("abbreviation")) or "").upper()
-            status = norm_status(inj.get("status") or (inj.get("type") or {}).get("description"))
-            pid, name = _pid(ath), ath.get("displayName") or ath.get("fullName")
-            if not (team_abbr and status and pid and name):
-                continue
             details = inj.get("details") if isinstance(inj.get("details"), dict) else {}
+            raw = inj.get("status") or (inj.get("type") or {}).get("description") or ""
+            fantasy = ((details.get("fantasyStatus") or {}).get("description") or (details.get("fantasyStatus") or {}).get("abbreviation")
+                       if isinstance(details.get("fantasyStatus"), dict) else None)
+            feed_status = norm_status(raw) or norm_status(fantasy)
+            note_status, note_day = note_designation(inj.get("shortComment"))
+            pid, name = _pid(ath), ath.get("displayName") or ath.get("fullName")
+            if not (team_abbr and pid and name):
+                continue                                     # can't say who or which team: never guessed
             body = details.get("type") or details.get("location")
-            out.setdefault(team_abbr, []).append({"id": pid, "name": name, "status": status,
-                                                  "body": str(body).lower() if body and str(body).lower() not in ("other", "not specified") else None})
+            out.setdefault(team_abbr, []).append({
+                "id": pid, "name": name, "status": feed_status, "feed_status": feed_status, "raw_status": str(raw)[:40],
+                "fantasy": fantasy, "note_status": note_status, "note_day": note_day, "date": _utc(inj.get("date")),
+                "body": str(body).lower() if body and str(body).lower() not in ("other", "not specified") else None})
     for rows in out.values():
-        rows.sort(key=lambda r: (-SEVERITY[r["status"]], r["name"]))
+        rows.sort(key=lambda r: (-SEVERITY.get(r["status"] or "", -1), r["name"]))
     return out
+
+
+def for_game(rows, start):
+    """The team's listed players with their designation for this game; unreadable ones are returned apart."""
+    known, unclear = [], []
+    for x in rows:
+        st = designation(x, start)
+        (known if st else unclear).append({**x, "status": st})
+    known.sort(key=lambda r: (-SEVERITY[r["status"]], r["name"]))
+    return known, unclear
 
 
 def live_feeds():
@@ -173,7 +250,9 @@ def matchup_reports(games, feeds, rosters, ctx, cfg, now):
             reasons.append(f"the injury report data is {int(age) if age is not None else '?'} minutes old")
         sides = []
         for abbr in (g["visitor_abbreviation"], g["home_abbreviation"]):
-            listed = feeds["injuries"].get(abbr, [])
+            listed, unclear = for_game(feeds["injuries"].get(abbr, []), start)
+            for x in unclear:                                # never invented, never silently dropped
+                reasons.append(f"{x['name']}'s designation couldn't be read from the feed ({x['raw_status'] or 'blank'})")
             roster = rosters.get(abbr)
             if not roster:
                 reasons.append(f"Bluff has no current {abbr} roster to check names against")
@@ -182,7 +261,8 @@ def matchup_reports(games, feeds, rosters, ctx, cfg, now):
                 for x in listed:
                     if x["id"] not in on_roster:
                         reasons.append(f"{x['name']} isn't on the {abbr} roster in Bluff's data")
-            sides.append({**_team(ctx, abbr), "players": [{**x, "status_label": STATUS_LABEL[x["status"]]} for x in listed]})
+            sides.append({**_team(ctx, abbr), "players": [{"id": x["id"], "name": x["name"], "status": x["status"], "body": x["body"],
+                                                           "status_label": STATUS_LABEL[x["status"]]} for x in listed]})
         if not any(s["players"] for s in sides):
             continue                                         # nobody listed for either team: nothing to report
         facts = {"kind": "matchup_injury_report", "final": True, "date": _iso(now), "game_id": str(g["id"]),
@@ -213,7 +293,15 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
     for start, g in _slate(games, now):
         for abbr in (g["visitor_abbreviation"], g["home_abbreviation"]):
             playing.setdefault(abbr, (start, g))
-    current = {x["id"]: {**x, "team": abbr} for abbr, rows in feed.items() for x in rows}
+    current, unclear = {}, set()
+    for abbr, rows in feed.items():
+        start = playing.get(abbr, (None, None))[0]
+        for x in rows:
+            st = designation(x, start)
+            if st:
+                current[x["id"]] = {"id": x["id"], "name": x["name"], "body": x["body"], "status": st, "team": abbr}
+            else:
+                unclear.add(x["id"])                 # still listed, designation unreadable: not a change, not a removal
     events = []
     fresh = feeds.get("injuries_at") and (now - feeds["injuries_at"]).total_seconds() / 60 <= cfg["injury_report"]["max_feed_age_min"]
     for pid in set(current) | set(snap["players"]):
@@ -221,6 +309,8 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
         if now_row:
             snap["players"][pid] = {"team": now_row["team"], "status": now_row["status"], "name": now_row["name"],
                                     "body": now_row["body"], "missing": 0}
+        elif before and pid in unclear:
+            continue
         elif before:
             missing = int(before.get("missing") or 0) + 1
             if missing < 2:
@@ -389,7 +479,7 @@ def tournament_events(games, boxes, ctx, cfg, now):
         if hs is None or as_ is None or hs == as_ or not (real_team(ctx, box["home"]["abbr"]) and real_team(ctx, box["away"]["abbr"])):
             continue
         win, lose = (box["home"], box["away"]) if hs > as_ else (box["away"], box["home"])
-        facts = {"kind": "tournament", "final": True, "date": box["date"], "game_id": box["game_id"], "event": kind,
+        facts = {"kind": "tournament", "final": True, "date": box["date"], "occurred_at": final_time(box), "game_id": box["game_id"], "event": kind,
                  "competition": COMPETITION[kind], "stage": stage, "stage_label": stage_label, "label": label,
                  "year": start.year, "date_label": _date_label(start),
                  "winner": _team(ctx, win["abbr"]), "loser": _team(ctx, lose["abbr"]),
@@ -496,7 +586,7 @@ def record_events(boxes, ctx, cfg, recent=lambda abbr: False):
             if not best:
                 continue
             mood, n, w, l = best
-            facts = {"kind": "records", "sub": mood, "final": True, "date": box["date"], "game_id": box["game_id"],
+            facts = {"kind": "records", "sub": mood, "final": True, "date": box["date"], "occurred_at": final_time(box), "game_id": box["game_id"],
                      "team": _team(ctx, abbr), "last_n": n, "wins": w, "losses": l,
                      "season": {"wins": season_w, "losses": len(results) - season_w}, "verified": True, "verify_notes": []}
             out.append({"dedupe_key": f"records:{abbr}:{box['game_id']}", "kind": "records", "score": 60 + n,

@@ -60,10 +60,8 @@ def test_milestone_post_states_team_highs_and_season_count_from_data(db_url):
     assert f["team_highs"] == {"pts": "team-high", "reb": "T-team-high", "ast": "team-high", "stl": "team-high"}
     assert f["season_counts"] == {"triple_doubles": 3}
     draft = writer.template_write({**f, "date_label": "Dec 5"}, "k")
-    lines = draft["caption"].split("\n")
-    assert lines[0] in ("Ja Morant in Grizzlies 102-88 win vs. the Trail Blazers:", "Ja Morant vs. the Trail Blazers:")
-    assert "31 PTS (team-high)" in lines and "12 AST (team-high)" in lines and "12-22 FG" in lines
-    assert "3rd triple-double this season." in lines and draft["hashtags"] == []
+    assert draft["caption"] == "Ja Morant tonight vs. the Trail Blazers:\n\n31 PTS | 11 REB | 12 AST\n\n3rd triple-double this season."
+    assert draft["hashtags"] == []
     assert writer.check(draft, f, ([], list(TEAMS.values()))) == []
     # Log not up to date (tonight missing) -> no count is claimed, and a draft inventing one fails the check.
     stale = ctx(avg={"4279888": {"pts": 24.1, "gp": 20}}, logs={"4279888": tdlog(3, tonight="4999")})

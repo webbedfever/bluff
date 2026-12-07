@@ -98,8 +98,12 @@ def test_unverifiable_reports_are_flagged_not_trusted():
     traded = dict(BASE, PHX=[espn_row("99", "Someone Else", "Out")])          # listed for PHX but not on its roster
     f = detect_live.matchup_reports(games(), feeds(traded), ROSTERS, c, config.DEFAULTS, NOW)[0]["facts"]
     assert f["verified"] is False and "isn't on the PHX roster" in " ".join(f["verify_notes"])
-    junk = {"injuries": [{"displayName": "Houston Rockets", "injuries": [{"athlete": {"id": "11", "displayName": "X"}, "status": "Unclear"}]}]}
-    assert detect_live.parse_injury_feed(junk, ALL) == {}                     # unreadable status: dropped, never guessed
+    junk = {"injuries": [{"displayName": "Houston Rockets", "injuries": [{"athlete": {"id": "11", "displayName": "Fred VanVleet"}, "status": ""}]}]}
+    rows = detect_live.parse_injury_feed(junk, ALL)
+    assert rows["HOU"][0]["status"] is None                                   # unreadable: never guessed (not "Out")
+    fj = {"injuries": rows, "injuries_at": NOW - timedelta(minutes=3), "lineups": [], "lineups_at": None}
+    rep = detect_live.matchup_reports(games(), fj, ROSTERS, c, config.DEFAULTS, NOW)
+    assert rep == [] or (rep[0]["facts"]["verified"] is False and "couldn't be read" in " ".join(rep[0]["facts"]["verify_notes"]))
 
 
 def test_crowded_reports_still_fit_the_free_tier():
@@ -132,11 +136,11 @@ def test_status_changes_become_their_own_short_posts():
     assert sorted(e["facts"]["player"]["name"] for e in ev) == ["Steven Adams", "Victor Wembanyama"]
     assert len({e["score"] for e in ev}) == 1                                   # no ranking by points either
     adams = next(e["facts"] for e in ev if e["facts"]["player"]["name"] == "Steven Adams")
-    assert writer.template_write(adams, "k")["caption"] == f"Steven Adams (ankle) upgraded to questionable {adams['day']}."
+    assert writer.template_write(adams, "k")["caption"] == f"HOU: Steven Adams (ankle) upgraded to questionable {adams['day']}."
     f = next(e["facts"] for e in ev if e["facts"]["player"]["name"] == "Victor Wembanyama")
     assert f["change"] == "downgraded" and f["game_id"] == "g2" and f["verified"] is True
     d = writer.template_write(f, "k")
-    assert d["caption"] == f"Victor Wembanyama (calf) downgraded to doubtful {f['day']}."
+    assert d["caption"] == f"SAS: Victor Wembanyama (calf) downgraded to doubtful {f['day']}."
     assert writer.check(d, f, (["Victor Wembanyama"], ALL)) == []
     # The same feed again: nothing new. Someone off the report must stay off for two checks.
     assert detect_live.status_updates(games(), fd, snap2, ROSTERS, c, config.DEFAULTS, later)[0] == []
@@ -146,7 +150,7 @@ def test_status_changes_become_their_own_short_posts():
         fd2["injuries_at"] = NOW + timedelta(minutes=minutes)
         ev, snap2 = detect_live.status_updates(games(), fd2, snap2, ROSTERS, c, config.DEFAULTS, NOW + timedelta(minutes=minutes))
         assert [e["facts"]["change"] for e in ev] == expect
-    assert writer.template_write(ev[0]["facts"], "k")["caption"] == f"Cam Spencer (back) is off the injury report {ev[0]['facts']['day']}."
+    assert writer.template_write(ev[0]["facts"], "k")["caption"] == f"MEM: Cam Spencer (back) is off the injury report {ev[0]['facts']['day']}."
 
 
 # ---------------------------------------------------------
@@ -165,7 +169,7 @@ def test_only_confirmed_lineups_are_posted():
     ev = detect_live.lineup_alerts(games(), fd, ROSTERS, ctx(), config.DEFAULTS, NOW)
     assert len(ev) == 1 and ev[0]["facts"]["verified"] is True                # PHX is only "expected": skipped
     d = writer.template_write(ev[0]["facts"], "k")
-    assert d["caption"] == f"Lineup alert: Rockets will start VanVleet, Thompson, Durant, Smith Jr., Sengun on {ev[0]['facts']['day']}."
+    assert d["caption"] == f"Rockets will start VanVleet, Thompson, Durant, Smith Jr., Sengun on {ev[0]['facts']['day']}."
     assert writer.check(d, ev[0]["facts"], (five, ALL)) == []
     fd["lineups"] = [lineup_game("expected", five)]
     assert detect_live.lineup_alerts(games(), fd, ROSTERS, ctx(), config.DEFAULTS, NOW) == []
@@ -234,7 +238,7 @@ def test_reports_and_status_updates_publish_themselves_as_independent_posts(db_u
         upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
         assert upd.status == "published" and upd.follow_up_of is None and upd.x_post_id
         assert x.posts[-1] == {"text": upd.caption, "reply_to": None, "extra": {}}           # no reply, no quote, no thread
-        assert upd.caption.startswith("Victor Wembanyama (calf) downgraded to doubtful") and "\n" not in upd.caption
+        assert upd.caption.startswith("SAS: Victor Wembanyama (calf) downgraded to doubtful") and "\n" not in upd.caption
         assert len(x.posts) == 3                                                # the full report wasn't posted again
         assert db.scalar(select(StoryPublish).where(StoryPublish.story_id == upd.id)).user_id == "auto"
 
@@ -361,7 +365,7 @@ def test_low_stat_updates_publish_once_across_repeated_refreshes(db_url, monkeyp
             run_scan(db, later, NOW + timedelta(minutes=minutes), gs=[games()[0]], ctx_=c)
         ups = db.scalars(select(Story).where(Story.kind == "player_status")).all()
         assert len(ups) == 1 and ups[0].status == "published" and len(x.posts) == 2
-        assert x.posts[-1]["reply_to"] is None and x.posts[-1]["text"].startswith("Rookie Nostats (illness) downgraded to out")
+        assert x.posts[-1]["reply_to"] is None and x.posts[-1]["text"].startswith("PHX: Rookie Nostats (illness) downgraded to out")
 
 
 def test_reply_mechanic_is_gone(db_url, monkeypatch, client, outbox):  # noqa: F811

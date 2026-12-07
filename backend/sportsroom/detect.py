@@ -201,7 +201,7 @@ def _base_facts(box, team_abbr, ctx):
     my_side = "home" if opp_side == "away" else "away"
     mine, theirs = box[my_side], box[opp_side]
     won = (mine.get("score") or 0) > (theirs.get("score") or 0)
-    return {"game_id": box["game_id"], "date": box["date"], "final": True, "postseason": box["postseason"],
+    return {"game_id": box["game_id"], "date": box["date"], "occurred_at": final_time(box), "final": True, "postseason": box["postseason"],
             "team": {**ctx.team_info(team_abbr)}, "opponent": {**ctx.team_info(theirs["abbr"])},
             "home": my_side == "home", "result": "W" if won else "L",
             "score": {"team": mine.get("score"), "opp": theirs.get("score")}}
@@ -341,17 +341,29 @@ def night_event(boxes, all_final, ctx, cfg):
     if not top:
         return []
     date = game_date(boxes[0]["date"])
-    facts = {"kind": "night", "final": True, "date": date, "games": len(boxes), "leaders": top}
+    facts = {"kind": "night", "final": True, "date": date, "occurred_at": max(final_time(b) for b in boxes), "games": len(boxes), "leaders": top}
     return [{"dedupe_key": f"night:{date}", "kind": "night", "score": 40 + top[0]["pts"] // 2, "game_id": None,
              "player_id": top[0]["id"], "team_abbr": top[0]["team"], "facts": facts}]
 
 
+def final_time(box, now=None):
+    """When a final game's result became news: about 2.5 hours after tip-off (never later than now).
+    Old-news and fresh-start checks use this, not tip-off, so a game that started before the fresh start
+    but finished after it is still news."""
+    start = _when(box.get("date"))
+    if start is None:
+        return None
+    now = now or utcnow()
+    return min(start + timedelta(hours=2, minutes=30), now).isoformat() + "Z"
+
+
 def detect(boxes, ctx, cfg, all_final_by_date=None):
     """All candidate events for these final boxes, best first."""
+    from sportsroom import performance
     events = []
     finals = [b for b in boxes if b and b["final"]]
     for box in finals:
-        events += player_events(box, ctx, cfg)
+        events += performance.final_events(box, ctx, cfg, _base_facts, None)
         events += team_events(box, ctx, cfg)
     by_date = {}
     for box in finals:
@@ -440,6 +452,26 @@ def too_old(event, cfg, base, now):
     return None
 
 
+# Skips that say nothing about the performance itself: a later look (the final box, a retry) may qualify.
+TRANSIENT = ("Below the priority bar", "Draft failed")
+
+
+def revive(db, e, cfg, base, now):
+    """An event seen before and skipped for a passing reason gets a second chance when it now qualifies
+    (better final numbers, or a draft that failed for a technical reason). Never for old news, a
+    covered performance, a rejected draft or anything already drafted or published."""
+    row = db.scalar(select(StoryEvent).where(StoryEvent.dedupe_key == e["dedupe_key"]))
+    reason = str((row.reason if row else "") or "")
+    # Also: games that tipped before the fresh start but finished after it were wrongly set aside as
+    # "Before the fresh start" (the check used tip-off). Re-checked with the game's end time, they're news.
+    if row is None or row.status != "skipped" or not (reason.startswith(TRANSIENT) or reason.startswith("Before the fresh start")):
+        return None
+    if e["score"] < cfg["min_score"] or too_old(e, cfg, base, now) or e.get("covered_by"):
+        return None
+    row.status, row.reason, row.score, row.facts_json = "new", None, e["score"], json.dumps(e["facts"])
+    return row
+
+
 def record(db, events, cfg, now=None):
     """Store new events at or above the floor. Returns the newly stored rows. Re-running stores nothing twice.
     Old news (before the fresh start, or older than max_event_age_hours) is stored as skipped, so it is
@@ -449,11 +481,16 @@ def record(db, events, cfg, now=None):
     fresh = []
     known = set(db.scalars(select(StoryEvent.dedupe_key).where(StoryEvent.dedupe_key.in_([e["dedupe_key"] for e in events]))).all()) if events else set()
     for e in events:
-        if e["score"] < cfg["record_floor"] or e["dedupe_key"] in known:
+        if e["dedupe_key"] in known:
+            revive(db, e, cfg, base, now)
+            continue
+        if e["score"] < cfg["record_floor"]:
             continue
         reason = too_old(e, cfg, base, now)
         if reason is None and e["score"] < cfg["min_score"]:
             reason = f"Below the priority bar ({e['score']} < {cfg['min_score']})"
+        if reason is None and e.get("covered_by"):
+            reason = f"Covered in {e['covered_by']}"
         row = StoryEvent(dedupe_key=e["dedupe_key"], kind=e["kind"], score=e["score"], game_id=e["game_id"],
                          player_id=e["player_id"], team_abbr=e["team_abbr"], facts_json=json.dumps(e["facts"]),
                          status="new" if reason is None else "skipped", reason=reason)
@@ -483,9 +520,13 @@ def scan_live(db, cfg):
     import nba_data
 
     games = nba_data._providers["games"]() or []
-    boxes, all_final = [], {}
+    boxes, live, all_final = [], [], {}
     for g in games:
         date = game_date(g.get("scheduled_start"))
+        if g.get("status_state") == "in_progress":       # in-game milestones (40 points, a triple-double)
+            box = box_from_compact(g["id"], nba_data.game_data_for(g["id"]))
+            if box and not box["final"]:
+                live.append(box)
         if g.get("status_state") != "final":
             all_final[date] = False
             continue
@@ -498,6 +539,9 @@ def scan_live(db, cfg):
             all_final[date] = False
     ctx = live_context()
     events = detect(boxes, ctx, cfg, all_final)
+    from sportsroom import performance
+    for box in live:
+        events += performance.live_events(box, ctx, cfg, _base_facts)
     from sportsroom import detect_more
     events += detect_more.extra_events(db, boxes, ctx, cfg, games=games)
     from sportsroom import detect_live

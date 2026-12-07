@@ -49,6 +49,10 @@ def _refs(facts):
         players.append({"id": p["id"], "name": p["name"], "team": p.get("team")})
     for r in facts.get("leaders") or []:
         players.append({"id": r["id"], "name": r["name"], "team": r["team"]})
+    for x in facts.get("players") or []:            # two-player stories
+        p = x.get("player") or {}
+        if p.get("id"):
+            players.append({"id": p["id"], "name": p["name"], "team": p.get("team")})
     for key in ("team", "opponent", "from_team", "to_team"):
         if facts.get(key) and facts[key].get("abbr") and facts[key]["abbr"] not in teams:
             teams.append(facts[key]["abbr"])
@@ -93,7 +97,7 @@ CATEGORIES = {
     "tournament": ("Tournament updates (NBA Cup, Play-In, playoffs)", ("tournament",)),
     "standings": ("Notable standings updates", ("standings",)),
     "records": ("Notable and surprising records", ("records",)),
-    "performances": ("Player performances", ("triple_double", "scoring", "breakout", "efficient", "big_double")),
+    "performances": ("Player performances", ("statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double")),
     "multi_game": ("Multi-game recaps", ("stretch",)),
     "team_results": ("Team results and nightly leaders", ("comeback", "streak", "blowout", "offense", "defense", "night")),
     "availability": ("Injuries with a game line, returns, roster moves", ("injury", "return", "roster_move")),
@@ -237,45 +241,180 @@ def run_detection(db, limit=None):
     detect.expire_stale(db, cfg)
     expire_stories(db)
     db.commit()
+    retry_auto_failures(db, cfg)
+    try:
+        if backfill_art(db):
+            db.commit()
+    except Exception as error:   # noqa: BLE001  graphics never block detection
+        db.rollback()
+        print(f"Sportsroom graphics backfill error: {error}")
     return {"recorded": len(recorded), "drafted": draft_pending(db, cfg, limit)}
 
 
 def draft_pending(db, cfg=None, limit=None):
-    """Draft the best new events. Time-sensitive kinds (reports, status updates, lineups, tournament news)
-    have their own daily cap so a busy night of game stories never crowds them out. A fresh draft whose
-    category is set to auto-publish goes out right away if it passes every check."""
+    """Draft every new event that cleared detection. There is no daily quota: what qualifies as news is
+    decided by detection, the priority bar and the checks, not by how many stories came before it today.
+    A fresh draft whose category is set to auto-publish goes out right away if it passes every check
+    (and the Kill Switch is off). `limit` only bounds a single run (tests, the Studio's Scan button)."""
     cfg = cfg or config.load(db)
-    since = utcnow() - timedelta(hours=24)
-    made = db.execute(select(Story.kind, func.count()).where(Story.created_by.is_(None), Story.created_at >= since)
-                      .group_by(Story.kind)).all()
-    timely_made = sum(n for k, n in made if k in TIMELY)
-    room = {"timely": max(0, cfg["timely_daily_cap"] - timely_made), "other": max(0, cfg["daily_cap"] - (sum(n for _, n in made) - timely_made))}
-    if limit is not None:
-        room = {k: min(v, limit) for k, v in room.items()}
     drafted = 0
     for event in db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all():
-        lane = "timely" if event.kind in TIMELY else "other"
+        if limit is not None and drafted >= limit:
+            break
         until = json.loads(event.facts_json or "{}").get("valid_until")
         if until and utcnow() >= datetime.fromisoformat(until.replace("Z", "")):
             db.execute(update(StoryEvent).where(StoryEvent.id == event.id, StoryEvent.status == "new")
                        .values(status="skipped", reason="Expired: the game started before it was drafted."))
             db.commit()
             continue                    # a late lineup or status post is worse than none
-        if room[lane] <= 0:
-            continue
         try:
             story = create_from_event(db, event, cfg)
             if story:
                 drafted += 1
-                room[lane] -= 1
             db.commit()
             if story:
                 auto_publish(db, story, cfg)
         except Exception as error:   # noqa: BLE001  one bad event never blocks the rest
             db.rollback()
+            print(f"Sportsroom: drafting event {event.id} ({event.kind}) failed: {error}")
+            # "Draft failed" is a passing reason: the next scan can try this event again (detect.revive).
             db.execute(update(StoryEvent).where(StoryEvent.id == event.id).values(status="skipped", reason=f"Draft failed: {str(error)[:150]}"))
             db.commit()
     return drafted
+
+
+# ---------------------------------------------------------
+# Graphics backfill for stories published before graphics existed
+# ---------------------------------------------------------
+
+def _live_lookup(game_id):
+    """(home, away, start) from Bluff's own game data (live cache or archive), or None."""
+    import nba_data
+    compact = nba_data.game_data_for(game_id)
+    head = (compact or {}).get("header") or {}
+    h, a = head.get("home") or {}, head.get("away") or {}
+    if not (h.get("abbr") and a.get("abbr")):
+        return None
+    return {"home": {"abbr": h["abbr"], "score": detect.score(h.get("score"))},
+            "away": {"abbr": a["abbr"], "score": detect.score(a.get("score"))}, "start": head.get("date")}
+
+
+def _live_games():
+    import nba_data
+    return nba_data._providers["games"]() or []
+
+
+def _fill_tournament(facts, team_info, lookup, games):
+    """Older tournament facts -> the fields the graphic needs, only from matching game data. None if unsure."""
+    from sportsroom import detect_live
+    event = facts.get("event") or "nba_cup"
+    if facts.get("sub") in ("cup_result", "play_in", "playoff_game") and facts.get("game_id"):
+        g = lookup(facts["game_id"])
+        if not g:
+            return None
+        sc = facts.get("score") or {}
+        win, lose = (facts.get("winner") or {}).get("abbr"), (facts.get("loser") or {}).get("abbr")
+        sides = {g["home"]["abbr"]: g["home"]["score"], g["away"]["abbr"]: g["away"]["score"]}
+        if {win, lose} != set(sides) or sides.get(win) != detect.score(sc.get("winner")) or sides.get(lose) != detect.score(sc.get("loser")):
+            return None                                  # the story and the game data disagree: leave it alone
+        stage, stage_label = detect_live._stage(event, facts.get("label") or "")
+        start = detect_live._utc(g.get("start"))
+        if not stage_label or start is None:
+            return None
+        return {"away": {**team_info(g["away"]["abbr"]), "score": g["away"]["score"]},
+                "home": {**team_info(g["home"]["abbr"]), "score": g["home"]["score"]},
+                "stage": stage, "stage_label": stage_label, "competition": detect_live.COMPETITION.get(event),
+                "date_label": detect_live._date_label(start)}
+    if facts.get("sub") == "cup_set" and facts.get("matchups"):
+        found = []
+        for m in facts["matchups"]:
+            a, h = (m.get("away") or {}).get("abbr"), (m.get("home") or {}).get("abbr")
+            hit = [x for x in games if x.get("visitor_abbreviation") == a and x.get("home_abbreviation") == h
+                   and (x.get("special") or {}).get("kind") == "nba_cup"]
+            if len(hit) != 1:
+                return None
+            found.append(hit[0])
+        starts = [detect_live._utc(x.get("scheduled_start")) for x in found]
+        if None in starts or len({detect_live._et(st).date() for st in starts}) != 1 or not 1 <= len(found) <= 2:
+            return None                                  # one graphic = one day's one or two games
+        stage_label = detect_live.CUP_STAGE_LABEL.get(facts.get("stage") or "")
+        if not stage_label:
+            return None
+        return {"event": "nba_cup", "stage_label": stage_label, "competition": "NBA Cup", "date_label": detect_live._date_label(starts[0]),
+                "games": [{"game_id": str(x["id"]), "away": team_info(x["visitor_abbreviation"]), "home": team_info(x["home_abbreviation"]),
+                           "start": detect_live._iso(st), "time": detect_live._time_et(st)} for x, st in zip(found, starts)]}
+    return None
+
+
+def backfill_art(db, lookup=None, games=None, team_info=None):
+    """Give stories published before graphics existed the same graphic a new story would get.
+    Only stories with no graphic are touched; only missing facts are added (headline, text, dates, pin,
+    X post: unchanged); nothing is added that Bluff's game data doesn't confirm; nothing is republished.
+    Running it again changes nothing (a story with a graphic is skipped). Returns the ids it updated."""
+    from sportsroom import art
+    lookup = lookup or _live_lookup
+    team_info = team_info or detect.live_context().team_info
+    games = _live_games() if games is None else games
+    done = []
+    for story in db.scalars(select(Story).where(Story.status.in_((PUBLIC, "expired")))).all():
+        facts = json.loads(story.facts_json or "{}")
+        if art.for_story(story.kind, facts) is not None:
+            continue                                     # already has its graphic: never redrawn
+        try:
+            extra = _fill_tournament(facts, team_info, lookup, games) if story.kind == "tournament" else None
+        except Exception:   # noqa: BLE001  missing data: leave the story as it is
+            extra = None
+        if not extra:
+            continue
+        merged = {**facts, **{k: v for k, v in extra.items() if k not in facts or facts.get(k) in (None, "", [], {})}}
+        if art.for_story(story.kind, merged) is None:
+            continue
+        merged["art_backfilled"] = utcnow().isoformat() + "Z"
+        story.facts_json = json.dumps(merged)            # updated_at untouched: the story itself didn't change
+        log(db, story.id, "art_backfill", AUTO.id, None, None, None)
+        done.append(story.id)
+    return done
+
+
+RETRY_AFTER = timedelta(minutes=10)
+MAX_AUTO_ATTEMPTS = 5
+
+
+def retryable(attempt):
+    """X said no for a temporary reason (rate limit / too many requests) and certainly created nothing."""
+    err = (attempt.error or "").lower()
+    return attempt.status == "failed" and ("(429)" in err or "rate limit" in err or "too many requests" in err)
+
+
+def retry_auto_failures(db, cfg=None, now=None):
+    """Automatic posts that X held back for a rate limit stay queued and are retried here (every scan, at
+    most every 10 minutes, up to 5 tries) while they're still timely. An attempt whose outcome is unknown
+    is never retried automatically, so nothing can post twice. The Kill Switch and the category's setting
+    still apply. Returns how many went out."""
+    cfg = cfg or config.load(db)
+    now = now or utcnow()
+    if cfg.get("auto_publish_paused"):
+        return 0
+    sent = 0
+    for story in db.scalars(select(Story).where(Story.status == "failed", Story.approved_by == AUTO.id)).all():
+        attempts = db.scalars(select(StoryPublish).where(StoryPublish.story_id == story.id).order_by(StoryPublish.id.desc())).all()
+        if not attempts or len(attempts) >= MAX_AUTO_ATTEMPTS or any(a.status in ("unknown", "sending") for a in attempts):
+            continue
+        last = attempts[0]
+        if not retryable(last) or (last.finished_at and now - last.finished_at < RETRY_AFTER):
+            continue
+        cat = category_of(story.kind)
+        if not (cfg.get("auto_publish") or {}).get(cat):
+            continue
+        until = json.loads(story.facts_json or "{}").get("valid_until")
+        if until and now >= datetime.fromisoformat(until.replace("Z", "")):
+            continue
+        try:
+            publish(db, story.id, AUTO)
+            sent += 1
+        except StudioError:
+            db.rollback()
+    return sent
 
 
 def regenerate_text(db, story, user):
@@ -611,7 +750,8 @@ def public_payload(story, full=False):
     return out
 
 
-CATEGORY = {"matchup_injury_report": "Injury report", "player_status": "Player status", "lineup": "Lineups",
+CATEGORY = {"statline": "Player performance", "duo": "Player performance", "live_statline": "Live",
+            "matchup_injury_report": "Injury report", "player_status": "Player status", "lineup": "Lineups",
             "tournament": "Tournament", "standings": "Standings", "records": "Records",
             "triple_double": "Player performance", "scoring": "Player performance", "breakout": "Player performance",
             "efficient": "Player performance", "big_double": "Player performance", "comeback": "Team result",
@@ -624,6 +764,16 @@ CATEGORY = {"matchup_injury_report": "Injury report", "player_status": "Player s
 def _public_stats(facts):
     """The verified numbers a story was built on, for the story page."""
     rows = []
+    for x in facts.get("players") or []:            # two-player stories: each player's full line
+        l2 = x.get("line") or {}
+        bits = [f"{l2[k]} {lab}" for k, lab in (("pts", "PTS"), ("reb", "REB"), ("ast", "AST"), ("stl", "STL"), ("blk", "BLK")) if l2.get(k) is not None]
+        if l2.get("fga"):
+            bits.append(f"{l2['fgm']}-{l2['fga']} FG")
+        if l2.get("fg3a"):
+            bits.append(f"{l2['fg3m']}-{l2['fg3a']} 3P")
+        if l2.get("fta"):
+            bits.append(f"{l2['ftm']}-{l2['fta']} FT")
+        rows.append({"label": (x.get("player") or {}).get("name", ""), "value": " · ".join(bits)})
     ln = facts.get("line") or {}
     labels = [("pts", "Points"), ("reb", "Rebounds"), ("ast", "Assists"), ("stl", "Steals"), ("blk", "Blocks"), ("min", "Minutes")]
     for k, label in labels:

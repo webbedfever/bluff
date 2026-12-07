@@ -2059,6 +2059,10 @@ async def lifespan(app: FastAPI):
             started = sportsroom_detect.ensure_baseline(db)
             sportsroom_service.expire_stories(db)
             db.commit()
+            filled = sportsroom_service.backfill_art(db)
+            db.commit()
+            if filled:
+                print(f"Sportsroom: added graphics to {len(filled)} earlier stories")
             if started:
                 print(f"Sportsroom fresh start at {started['at']}: {started['events']} waiting events and "
                       f"{started['drafts']} unreviewed drafts set aside")
