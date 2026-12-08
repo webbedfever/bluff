@@ -7,7 +7,7 @@ Turn raw player photos into 2K Matchups cutouts (developer tool; not part of the
 The source folder has one folder per team, named like the team ("Boston Celtics" or
 "boston-celtics"), with photos named after the player ("jayson-tatum.jpg"). For each photo this
 removes the background, keeps only the main player, upscales small photos (Lanczos, light
-sharpening), crops consistently and writes a transparent WebP to frontend/assets/2k-photos/<team>/.
+sharpening), crops consistently and writes a transparent WebP to backend/feature_files/2k_matchups/photos/<team>/.
 New photos are added to manifest.json with faces "front"; edit it to "left" or "right" if the
 player clearly looks one way (the matchup prefers players who face the middle).
 The source photos are never changed. Look at every result before committing it: when another
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from cutout import cutout  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DEST = os.path.join(ROOT, "frontend", "assets", "2k-photos")
+DEST = os.path.join(ROOT, "backend", "feature_files", "2k_matchups", "photos")
 ALIASES = {"la-clippers": "los-angeles-clippers", "portland-trailblazers": "portland-trail-blazers"}
 
 

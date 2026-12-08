@@ -82,3 +82,11 @@ def verify(client, outbox, email):
     message = [m for m in outbox if m.to == email and "Verify" in m.subject][-1]
     response = client.post("/api/auth/verify", json={"token": token_from_email(message)})
     assert response.status_code == 200, response.text
+
+def without_closer(caption):
+    """A post without the short reaction line Bluff's voice may add at the end (sportsroom/voice.py).
+    Reactions never contain numbers, so a last paragraph with no digits is the reaction."""
+    parts = str(caption).split("\n\n")
+    if len(parts) > 1 and not re.search(r"\d", parts[-1]) and len(parts[-1]) <= 60:
+        parts = parts[:-1]
+    return "\n\n".join(parts)

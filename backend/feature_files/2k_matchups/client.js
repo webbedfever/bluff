@@ -1,15 +1,16 @@
-/* Bluff — NBA 2K Matchups (#matchup). Unlocked per account with a code in the Promo code box;
- * the server refuses every matchup request from an account without the unlock, so this page
- * only shows what the server allows.
+/* Bluff — NBA 2K Matchups (#matchup). Private: served by the API only to accounts that unlocked it
+ * (backend/matchups.py); js/features.js loads it. This script adds its own Tools link and page,
+ * and removes them again if the account signs out.
  *
- * The draw itself happens on the server (backend/matchups.py, using matchmaking.py's teams and tiers).
- * Player photos: assets/2k-photos/<team-slug>/*.webp, listed in assets/2k-photos/manifest.json with
- * which way each player faces. Add photos there; nothing here needs to change. */
+ * The draw happens on the server (matchups.py, using matchmaking.py's teams and tiers).
+ * Player photos: backend/feature_files/2k_matchups/photos/<team-slug>/*.webp, listed in
+ * photos/manifest.json with which way each player faces. They're fetched with the account's
+ * session, so they are never public either. */
 (function () {
   "use strict";
 
   const FEATURE = "2k_matchups";
-  const root = document.getElementById("matchupRoot");
+  let root = null;
   const auth = () => window.BluffAuth;
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const unlocked = () => { const a = auth(); return Boolean(a && a.user && (a.user.features || []).includes(FEATURE)); };
@@ -39,9 +40,21 @@
   /* ---------- Player photos ---------- */
   async function loadPhotos() {
     if (st.photos) return st.photos;
-    try { st.photos = (await (await fetch("assets/2k-photos/manifest.json", { cache: "no-cache" })).json()).teams || {}; }
+    try { st.photos = (await auth().api("/api/matchups/photos")).teams || {}; }
     catch (e) { st.photos = {}; }
     return st.photos;
+  }
+  // Photos need the session, so they're fetched and shown from memory (blob: URLs), kept for the visit.
+  const blobs = new Map();
+  function photoURL(path) {
+    if (!blobs.has(path)) {
+      const a = auth();
+      blobs.set(path, fetch(`${a.API_BASE}${path}`, { headers: { Authorization: `Bearer ${a.token}` } })
+        .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
+        .then((b) => URL.createObjectURL(b))
+        .catch((e) => { blobs.delete(path); return null; }));
+    }
+    return blobs.get(path);
   }
   // One of the team's photos, at random among those that face the middle (or straight ahead);
   // only if none do, any of them. Photos are never mirrored: jersey lettering would read backwards.
@@ -52,7 +65,7 @@
     const good = all.filter((p) => p.faces !== outward);
     const pool = good.length ? good : all;
     const p = pool[Math.floor(Math.random() * pool.length)];
-    return { ...p, src: `assets/2k-photos/${slug}/${p.file}` };
+    return { ...p, path: `/api/matchups/photos/${slug}/${p.file}` };
   }
   function preload(srcs, timeout = 1600) {
     return Promise.race([
@@ -105,16 +118,7 @@
   function render() {
     if (!root || ((location.hash || "").slice(1).split(/[/?]/)[0] !== "matchup")) return;
     const a = auth();
-    if (!a || !a.signedIn || !unlocked()) {
-      root.innerHTML = `<h1 class="page-title">NBA 2K Matchups</h1>
-        <div class="g-panel mx-locked">
-          <svg class="icon icon--lg" aria-hidden="true"><use href="#i-lock"/></svg>
-          <div><h2 class="g-panel__title">Locked</h2>
-          <p class="acct-hint">2K Matchups is unlocked with a code. Got one? Enter it in <b>Promo codes</b>${a && a.signedIn ? "" : " after you log in"}.</p>
-          <a class="btn btn--accent" href="${a && a.signedIn ? "#settings" : "#login"}">${a && a.signedIn ? "Enter a code" : "Log in"}</a></div>
-        </div>`;
-      return;
-    }
+    if (!a || !a.signedIn || !unlocked()) return;
     root.innerHTML = `
       <div class="mx-head">
         <div><h1 class="page-title">NBA 2K Matchups</h1>
@@ -129,9 +133,37 @@
       ${stageHTML()}
       ${st.error ? `<p class="form-error" role="alert">${esc(st.error)}</p>` : ""}
       <p class="acct-hint mx-note">Tiers: Good, Mid and Bad, by full rosters. "Same tier" draws two teams from one tier.</p>`;
+    fitNames();
+    fitNames();
   }
 
+  // Long team names ("Minnesota Timberwolves" on a phone) shrink until every word fits its half.
+  function fitNames() {
+    root.querySelectorAll(".mx-name").forEach((el) => {
+      el.style.fontSize = "";
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      while (size > 12 && el.scrollWidth > el.clientWidth + 1) {
+        size -= 1;
+        el.style.fontSize = `${size}px`;
+      }
+    });
+  }
+  window.addEventListener("resize", () => { if (root) fitNames(); });
+
   /* ---------- The draw: like the command-line version, team one, then VS, then team two ---------- */
+  // Long team names ("Minnesota Timberwolves" on a phone) shrink until every word fits its half.
+  function fitNames() {
+    root.querySelectorAll(".mx-name").forEach((el) => {
+      el.style.fontSize = "";
+      let size = parseFloat(getComputedStyle(el).fontSize);
+      while (size > 12 && el.scrollWidth > el.clientWidth + 1) {
+        size -= 1;
+        el.style.fontSize = `${size}px`;
+      }
+    });
+  }
+  window.addEventListener("resize", () => { if (root) fitNames(); });
+
   async function roll() {
     if (st.rolling) return;
     st.rolling = true; st.error = ""; st.result = null; st.phase = "rolling"; st.ticker = [null, null];
@@ -141,7 +173,11 @@
       await loadPhotos();
       const res = await auth().api("/api/matchups/roll", { method: "POST", body: { balanced: st.balanced } });
       const photos = [pickPhoto(res.teams[0].slug, "left"), pickPhoto(res.teams[1].slug, "right")];
-      const ready = preload(photos.map((p) => p && p.src));
+      const ready = Promise.all(photos.map(async (p) => {               // fetch, then decode, both in the spin's time
+        if (!p) return;
+        p.src = await photoURL(p.path);
+        if (p.src) await preload([p.src]); else photos[photos.indexOf(p)] = null;
+      }));
       const spin = async (side, ms) => {                  // flick through teams, slowing down
         const end = Date.now() + ms;
         let step = 55;
@@ -158,34 +194,51 @@
       st.phase = "first";
       render();
       await spin(1, 900);
-      await ready;
-      st.result = { teams: res.teams, photos };
+      await Promise.race([ready, wait(2500)]);
+      st.result = { teams: res.teams, photos: photos.map((p) => (p && p.src ? p : null)) };
       st.phase = "revealed";
     } catch (e) {
-      st.error = e.status === 403 ? "2K Matchups is locked on this account." : e.message;
+      st.error = e.message;
       st.phase = "idle"; st.result = null; st.ticker = [null, null];
-      if (e.status === 403 && auth() && auth().refresh) auth().refresh();
+      if (e.status === 404 && auth() && auth().refresh) auth().refresh();
     }
     st.rolling = false;
     render();
   }
 
-  if (root) {
+  /* ---------- Its own Tools link and page, only while this account has it ---------- */
+  function mount() {
+    if (document.getElementById("navMatchup")) return;
+    const nav = document.querySelector(".sidebar .nav") || document.querySelector("nav.nav");
+    if (nav) nav.insertAdjacentHTML("beforeend", `<p class="nav__group" id="navTools">Tools</p>
+        <a class="nav__item" href="#matchup" data-route="matchup" id="navMatchup">
+          <svg class="icon"><use href="#i-shuffle"/></svg><span>2K Matchups</span></a>`);
+    const main = document.getElementById("main");
+    const anchor = main && main.querySelector('[data-view="notfound"]');
+    const section = document.createElement("section");
+    section.className = "view view--matchup"; section.dataset.view = "matchup"; section.hidden = true;
+    section.innerHTML = `<div id="matchupRoot"></div>`;
+    if (anchor) anchor.before(section); else if (main) main.appendChild(section);
+    root = section.firstElementChild;
     root.addEventListener("click", (e) => { if (e.target.closest("[data-mx=roll]")) roll(); });
     root.addEventListener("change", (e) => { if (e.target.matches("[data-mx=balanced]")) st.balanced = e.target.checked; });
+    if (window.BluffRoutes) window.BluffRoutes.add("matchup", "2K Matchups");
   }
-
-  // The Tools link appears only for accounts with the unlock.
-  function nav() {
-    const link = document.getElementById("navMatchup");
-    if (link) link.hidden = !unlocked();
-    const head = document.getElementById("navTools");
-    if (head) head.hidden = !document.querySelector("[data-tool]:not([hidden])");
+  function unmount() {
+    ["navTools", "navMatchup"].forEach((id) => { const el = document.getElementById(id); if (el) el.remove(); });
+    const view = document.querySelector('[data-view="matchup"]');
+    if (view) view.remove();
+    root = null;
+    blobs.forEach((p) => p.then((u) => u && URL.revokeObjectURL(u)));
+    blobs.clear(); st.photos = null; st.teams = null; st.result = null; st.phase = "idle";
+    if (window.BluffRoutes) window.BluffRoutes.remove("matchup");
   }
-  function onRoute() { nav(); render(); }
+  function onRoute() {
+    if (unlocked()) { mount(); render(); } else unmount();
+  }
   window.addEventListener("hashchange", onRoute);
   window.addEventListener("bluff:auth", onRoute);
   window.addEventListener("bluff:account-changed", onRoute);
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onRoute); else onRoute();
+  onRoute();
   window.BluffMatchups = { pickPhoto, lightOf, loadPhotos };
 })();

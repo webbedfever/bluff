@@ -577,9 +577,11 @@
         <div class="acct-balance"><svg class="icon" aria-hidden="true"><use href="#i-coin"/></svg><b>${fmtCredits(me.balance)}</b><span>CR</span></div>
         <div class="acct-reward"><span>Daily login reward · ${daily.amount} CR every 20 hours</span>${reward}</div>
         ${promoFormHTML()}
-        <h3 class="acct-subhead">History</h3>
-        ${!history.loaded ? `<p class="g-muted g-small">Loading…</p>` : rows ? `<ul class="acct-history">${rows}</ul>` : `<p class="g-muted g-small">No credit activity yet.</p>`}
-        ${history.more ? `<button class="g-linkbtn acct-more" type="button" data-auth-action="more-history">Show more</button>` : ""}
+        <h3 class="acct-subhead">History <small>Newest first</small></h3>
+        ${!history.loaded ? `<p class="g-muted g-small">Loading…</p>` : rows
+          ? `<div class="acct-scroll" data-keep-scroll="credits" tabindex="0" aria-label="Credit history, newest first. Scroll for older activity."><ul class="acct-history">${rows}</ul>
+              ${history.more ? `<button class="g-linkbtn acct-more" type="button" data-auth-action="more-history">${history.loading ? "Loading…" : "Load older"}</button>` : ""}</div>`
+          : `<p class="g-muted g-small">No credit activity yet.</p>`}
       </section>`;
   }
 
@@ -726,7 +728,7 @@
   function accountTabsHTML(active) {
     const unread = me && me.unread_notifications;
     const tab = (route, label, extra = "") => `<a class="acct-tab${active === route ? " is-active" : ""}" href="#${route}" ${active === route ? 'aria-current="page"' : ""}>${label}${extra}</a>`;
-    return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("friends", "Friends")}${tab("following", "Following")}${tab("settings", "Settings")}</nav>`;
+    return `<nav class="acct-tabs" aria-label="Account">${tab("account", "Profile")}${tab("notifications", "Inbox", unread ? `<span class="acct-tab__count">${unread > 99 ? "99+" : unread}</span>` : "")}${tab("settings", "Settings")}</nav>`;
   }
 
   function passwordBlockHTML() {
@@ -884,16 +886,22 @@
     }
 
     const focusName = document.activeElement && root.contains(document.activeElement) ? document.activeElement.name : null;
+    const scrolls = {};                                          // keep inner scroll areas where they were
+    root.querySelectorAll("[data-keep-scroll]").forEach((el) => { scrolls[el.dataset.keepScroll] = el.scrollTop; });
 
     root.innerHTML = `
       <h1 class="page-title">${esc(me.display_name || me.username)}</h1>
       <p class="page-lede">${me.display_name ? `@${esc(me.username)} · ` : ""}Your account, credits and profile.</p>
       ${accountTabsHTML("account")}
       ${verifyPanelHTML()}
-      <div class="acct-grid">
-        <div class="acct-col">${creditsPanelHTML()}${betsPanelHTML()}${adminPanelHTML()}<div id="promoAdmin"></div></div>
+      <div class="acct-grid acct-grid--top">
+        <div class="acct-col acct-col--credits">${creditsPanelHTML()}</div>
         <div class="acct-col">${profilePanelHTML()}</div>
+      </div>
+      <div class="acct-grid acct-grid--rest">
+        <div class="acct-col">${betsPanelHTML()}${adminPanelHTML()}<div id="promoAdmin"></div></div>
       </div>`;
+    root.querySelectorAll("[data-keep-scroll]").forEach((el) => { if (scrolls[el.dataset.keepScroll]) el.scrollTop = scrolls[el.dataset.keepScroll]; });
     window.dispatchEvent(new CustomEvent("bluff:account-rendered"));
 
     if (focusName) {
@@ -1130,6 +1138,13 @@
     if (!document.hidden && token && Date.now() - lastRefresh > 30000) refresh();
   });
   setInterval(() => { if (me) { renderChrome(); if (onAccountPage() && !usernameEdit.open && !admin.busy) renderAccount(); } }, 60000);
+
+  // Credit history: older activity loads as you scroll to the bottom of its box.
+  document.addEventListener("scroll", (e) => {
+    const el = e.target;
+    if (!el || !el.dataset || el.dataset.keepScroll !== "credits") return;
+    if (history.more && !history.loading && el.scrollTop + el.clientHeight > el.scrollHeight - 80) loadHistory(true);
+  }, true);
 
   /* ---------- Public API for other scripts (group.js, later stages) ---------- */
   window.BluffAuth = {

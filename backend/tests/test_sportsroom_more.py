@@ -5,6 +5,7 @@ injury + stats, the daily injury report, a return, a trade, a meaningful Shams p
 Shams post (filtered), a duplicate post and a repeated event, and verified-only quotes.
 """
 
+from tests.conftest import without_closer
 import json
 from datetime import datetime, timedelta
 
@@ -60,7 +61,7 @@ def test_milestone_post_states_team_highs_and_season_count_from_data(db_url):
     assert f["team_highs"] == {"pts": "team-high", "reb": "T-team-high", "ast": "team-high", "stl": "team-high"}
     assert f["season_counts"] == {"triple_doubles": 3}
     draft = writer.template_write({**f, "date_label": "Dec 5"}, "k")
-    assert draft["caption"] == "Ja Morant tonight vs. the Trail Blazers:\n\n31 PTS | 11 REB | 12 AST\n\n3rd triple-double this season."
+    assert without_closer(draft["caption"]) == "Ja Morant tonight vs. the Trail Blazers:\n\n31 PTS | 11 REB | 12 AST\n\n3rd triple-double this season."
     assert draft["hashtags"] == []
     assert writer.check(draft, f, ([], list(TEAMS.values()))) == []
     # Log not up to date (tonight missing) -> no count is claimed, and a draft inventing one fails the check.

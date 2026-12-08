@@ -145,6 +145,7 @@ def lineup(facts):
 
 
 BUILDERS = {"duo": duo, "lineup": lineup, "tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
+            "player_available": lambda facts: _player(facts, "AVAILABLE"),
             **{k: performance for k in PERFORMANCES}}
 
 

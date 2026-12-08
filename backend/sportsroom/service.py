@@ -93,6 +93,7 @@ PAUSED = "automatic posting is paused (Kill Switch)"          # who approved/pub
 CATEGORIES = {
     "injury_reports": ("Team vs. team injury reports", ("matchup_injury_report",)),
     "player_status": ("Player status updates", ("player_status",)),
+    "player_available": ("Available after being on the injury report", ("player_available",)),
     "lineups": ("Lineup alerts", ("lineup",)),
     "tournament": ("Tournament updates (NBA Cup, Play-In, playoffs)", ("tournament",)),
     "standings": ("Notable standings updates", ("standings",)),
@@ -102,7 +103,7 @@ CATEGORIES = {
     "team_results": ("Team results and nightly leaders", ("comeback", "streak", "blowout", "offense", "defense", "night")),
     "availability": ("Injuries with a game line, returns, roster moves", ("injury", "return", "roster_move")),
 }
-TIMELY = {"matchup_injury_report", "player_status", "lineup", "tournament"}   # own daily cap; stale quickly
+TIMELY = {"matchup_injury_report", "player_status", "player_available", "lineup", "tournament"}   # own daily cap; stale quickly
 
 
 def category_of(kind):
@@ -261,8 +262,9 @@ def draft_pending(db, cfg=None, limit=None):
     cfg = cfg or config.load(db)
     drafted = 0
     pending = db.scalars(select(StoryEvent).where(StoryEvent.status == "new").order_by(StoryEvent.score.desc(), StoryEvent.id)).all()
-    # A game's team vs. team injury report always goes before that game's player status updates.
-    pending.sort(key=lambda e: {"matchup_injury_report": 0, "player_status": 2}.get(e.kind, 1))
+    # Within one pass a game's injury report is drafted first, but status updates never wait for it:
+    # the report (3 hours before tip-off) and the updates are separate posts.
+    pending.sort(key=lambda e: {"matchup_injury_report": 0, "player_status": 2, "player_available": 2}.get(e.kind, 1))
     for event in pending:
         if limit is not None and drafted >= limit:
             break
@@ -273,8 +275,6 @@ def draft_pending(db, cfg=None, limit=None):
                        .values(status="skipped", reason="Expired: no longer timely when its turn came."))
             db.commit()
             continue                    # a late post is worse than none
-        if event.kind == "player_status" and waiting_for_report(db, facts.get("game_id"), cfg):
-            continue                    # the game's injury report goes first (for a short while at most)
         try:
             story = create_from_event(db, event, cfg)
             if story:
@@ -388,27 +388,7 @@ def backfill_art(db, lookup=None, games=None, team_info=None):
 # Order and freshness
 # ---------------------------------------------------------
 
-def waiting_for_report(db, game_id, cfg, now=None):
-    """A status update waits while its game's injury report has been drafted but hasn't gone out, been
-    rejected or failed, for at most report_hold_minutes. No report at all (nobody listed, or the data
-    couldn't be verified) never holds anything back, so a real change is never stuck behind a report."""
-    if not game_id:
-        return False
-    now = now or utcnow()
-    hold = timedelta(minutes=cfg["player_status"]["report_hold_minutes"])
-    row = db.scalar(select(StoryEvent).where(StoryEvent.dedupe_key == f"matchup_injuries:{game_id}"))
-    if row is None:
-        return False
-    if row.story_id is None:
-        # Found but not drafted yet (it drafts first in the next pass): wait for it, briefly.
-        return row.status == "new" and now - row.detected_at < hold
-    report = db.get(Story, row.story_id)
-    if report is None or report.status not in ("draft", "approved", "publishing"):
-        return False
-    return now - report.created_at < hold
-
-
-TIMELY_STALE = ("matchup_injury_report", "player_status", "lineup", "tournament", "live_statline",
+TIMELY_STALE = ("matchup_injury_report", "player_status", "player_available", "lineup", "tournament", "live_statline",
                 "statline", "duo", "triple_double", "scoring", "breakout", "efficient", "big_double", "stretch")
 
 
@@ -645,7 +625,7 @@ def quality_problems(story, db=None):
 # Publishing to X
 # ---------------------------------------------------------
 
-STANDALONE_KINDS = {"matchup_injury_report", "player_status"}   # always their own X post, never in a thread
+STANDALONE_KINDS = {"matchup_injury_report", "player_status", "player_available"}   # always their own X post, never in a thread
 
 
 def thread_parent(db, story):
@@ -844,7 +824,7 @@ def public_payload(story, full=False):
 
 
 CATEGORY = {"statline": "Player performance", "duo": "Player performance", "live_statline": "Live",
-            "matchup_injury_report": "Injury report", "player_status": "Player status", "lineup": "Lineups",
+            "matchup_injury_report": "Injury report", "player_status": "Player status", "player_available": "Availability", "lineup": "Lineups",
             "tournament": "Tournament", "standings": "Standings", "records": "Records",
             "triple_double": "Player performance", "scoring": "Player performance", "breakout": "Player performance",
             "efficient": "Player performance", "big_double": "Player performance", "comeback": "Team result",

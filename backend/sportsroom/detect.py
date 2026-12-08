@@ -85,6 +85,7 @@ def box_from_compact(game_id, compact):
                             "position": p.get("position"), "starter": p.get("starter"), "line": player_line(p.get("stats") or {})})
         teams[t.get("team")] = players
     return {"game_id": str(game_id), "date": head.get("date"), "final": final,
+            "period": head.get("period"), "detail": head.get("detail"),           # live posts: Q1 and halftime only
             "postseason": bool(head.get("postseason")),
             "home": {"abbr": home["abbr"], "name": home.get("name"), "score": score(home.get("score"))},
             "away": {"abbr": away["abbr"], "name": away.get("name"), "score": score(away.get("score"))},
@@ -560,6 +561,9 @@ def record(db, events, cfg, now=None):
             reason = f"Covered in {e['covered_by']}"
         if reason is None:
             reason = already_covered(db, e)
+        if reason is None and e["kind"] == "live_statline":
+            from sportsroom.performance import live_covered
+            reason = live_covered(db, e)
         row = StoryEvent(dedupe_key=e["dedupe_key"], kind=e["kind"], score=e["score"], game_id=e["game_id"],
                          player_id=e["player_id"], team_abbr=e["team_abbr"], facts_json=json.dumps(e["facts"]),
                          status="new" if reason is None else "skipped", reason=reason)
@@ -595,6 +599,8 @@ def scan_live(db, cfg):
         if g.get("status_state") == "in_progress":       # in-game milestones (40 points, a triple-double)
             box = box_from_compact(g["id"], nba_data.game_data_for(g["id"]))
             if box and not box["final"]:
+                box["period"] = box.get("period") or g.get("period")
+                box["detail"] = box.get("detail") or g.get("time")        # the scoreboard says "Halftime" too
                 live.append(box)
         if g.get("status_state") != "final":
             all_final[date] = False
@@ -609,6 +615,8 @@ def scan_live(db, cfg):
     mark_final(db, boxes)
     ctx = live_context()
     events = detect(boxes, ctx, cfg, all_final)
+    from sportsroom import voice
+    voice.annotate_returns(db, events, ctx, cfg)           # "back from injury" only when verified
     from sportsroom import performance
     for box in live:
         events += performance.live_events(box, ctx, cfg, _base_facts)

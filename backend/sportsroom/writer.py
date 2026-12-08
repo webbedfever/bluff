@@ -7,14 +7,15 @@ Writers are interchangeable:
 
 Posts are text only. The voice follows the user's reference posts (sports-media style:
 the most interesting fact first, stats on their own lines, short context only when the
-data supports it, no filler, no emoji, no forced hashtags) and the format is picked per
+data supports it, no filler, no forced hashtags; editorial posts may end with a short reaction,
+see sportsroom/voice.py) and the format is picked per
 story (statline, injury report, multi-game table, breaking-news line, ...).
 
 An AI writer only ever sees the verified facts, and whatever it returns must pass
 check(): every number must come from the facts, every NBA player and team named must
 be in the facts, quotes only when they appear word for word in the credited report, no
 injury talk or "record"/"career" claims the data doesn't support, no links (a post with
-a URL costs X $0.20 instead of $0.015), no emoji, and the caption must fit in a post.
+a URL costs X $0.20 instead of $0.015), no emoji in informational posts, and the caption must fit in a post.
 Anything that fails is rejected and the template writer is used instead, so a draft is
 never built on an invented claim.
 """
@@ -37,8 +38,8 @@ def caption_limit(cfg):
     return LONG_POST_MAX if (cfg or {}).get("x_long_posts") else CAPTION_MAX
 
 
-STYLE = """You write NBA posts for Bluff's X account. Text only: no images, no emoji, no hashtags.
-Write like a sharp sports-media account, not like an AI:
+STYLE = """You write NBA posts for Bluff's X account. Text only: no images, no hashtags.
+Write like a sharp, human sports account, not like an AI or a stats database:
 - Open with the news or the performance itself. No warm-up line, no "What a night", no closing commentary.
 - Pick the format that fits the story:
   * Performance or recap: "<Player> in <Team> <score> <win/loss> vs. the <Opponent>:" then a blank line, then one
@@ -50,6 +51,11 @@ Write like a sharp sports-media account, not like an AI:
   * Team result: the result and the one number that makes it notable, with the final score.
   * A list (top scorers, injuries): a short title line, then one item per line.
 - Vary the wording between posts; don't force every story into one template.
+- Personality: a performance or team story may end with ONE short reaction line when the numbers earn it
+  ("Wow.", "What a run.", "He's been on another level.", "They're rolling 🔥"), and at most one emoji
+  (🔥 a big night or a hot run, 👀 something to watch, 🤯 something extraordinary). Not every post needs one.
+  The reaction never adds a fact, a number, a name or a claim (no comebacks, no injuries, no history).
+- Injury, availability, lineup and roster news stay plain and informational: no reactions, no emoji.
 - Use player and team names the way fans do (short team names like "Grizzlies").
 - Use ONLY the numbers, names, teams and facts given. No rankings, records, careers, milestones, awards, history
   or "first ever" unless the facts state them. Never invent quotes. No links."""
@@ -214,8 +220,19 @@ def _stretch_write(facts, key, recent, limit=CAPTION_MAX):
         options = [f"{name} over his last {n}: {av['pts']}, {av['reb']} and {av['ast']} a night"]
     headline = _pick(options, key, recent)
     rows = [stretch_row(g) for g in facts["games"]]
-    caption = f"{name} over his last {n} games:\n\n" + "\n".join(rows)
-    if x_length(caption) > limit:
+    from sportsroom import voice
+    avg_line = (f"Averaging {av['pts']} PTS, {av['reb']} REB, {av['ast']} AST"
+                + (f" on {_whole(av['fg_pct'])}% FG" if av.get("fg_pct") is not None else "") + " in that span.")
+    tail = voice.stretch_closer(facts, key)
+    caption = None
+    # The rows always; then the averages and the reaction while they fit (a shorter reaction, then none).
+    for extra in ([avg_line, tail], [avg_line, voice.stretch_closer(facts, key, shortest=True)], [avg_line], []):
+        extra = [x for x in extra if x]
+        text = f"{name} over his last {n} games:\n\n" + "\n".join(rows) + "".join(f"\n\n{x}" for x in extra)
+        if x_length(text) <= limit:
+            caption = text
+            break
+    if caption is None:
         caption = _fit(f"{name} over his last {n} games:", rows, [], limit)
     games = facts["games"]
     desc = (f"{name} is averaging {av['pts']} points, {av['reb']} rebounds and {av['ast']} assists over his last {n} games"
@@ -341,6 +358,14 @@ def _status_update_write(facts, key, recent, limit=CAPTION_MAX):
     return {"headline": head[:HEADLINE_MAX], "description": desc, "caption": line, "hashtags": []}
 
 
+def _available_write(facts, key, recent, limit=CAPTION_MAX):
+    """'Ja Morant is available tonight against the Lakers.' Plain and informational, like status updates."""
+    p, opp = facts["player"], _short(facts.get("opponent"))
+    line = f"{p['name']} is available {facts.get('when') or 'tonight'} against the {opp}."
+    desc = line + (f" He had been listed as {facts['previous_label'].lower()}." if facts.get("previous_label") else "")
+    return {"headline": f"{p['name']} is available vs. the {opp}"[:HEADLINE_MAX], "description": desc, "caption": line, "hashtags": []}
+
+
 def _lineup_write(facts, key, recent, limit=CAPTION_MAX):
     team = _short(facts["team"])
     names = [x["last"] for x in facts["starters"]]
@@ -418,7 +443,12 @@ def _records_write(facts, key, recent, limit=CAPTION_MAX):
         line = f"The {_team_name(t)} have won {w} of their last {n} games."
         head = f"{_short(t)} have won {w} of their last {n}"
     caption = line + f"\n\n{se['wins']}-{se['losses']} on the season."
-    return {"headline": head, "description": caption.replace("\n\n", " "), "caption": caption, "hashtags": []}
+    desc = caption.replace("\n\n", " ")
+    from sportsroom import voice
+    tail = voice.records_closer(facts, key)
+    if tail and x_length(caption + "\n\n" + tail) <= limit:
+        caption += "\n\n" + tail
+    return {"headline": head, "description": desc, "caption": caption, "hashtags": []}
 
 
 def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
@@ -438,6 +468,8 @@ def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
         return _status_update_write(facts, key, recent, limit)
     if k == "lineup":
         return _lineup_write(facts, key, recent, limit)
+    if k == "player_available":
+        return _available_write(facts, key, recent, limit)
     if k == "tournament":
         return _tournament_write(facts, key, recent, limit)
     if k == "standings":
@@ -536,7 +568,12 @@ def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
                           f"Defense wins it: {team} {score}"], key, recent)
         lead = f"The {team} held the {opp} to {facts['score']['opp']} points in a {score} win."
         first = f"The {team} held the {opp} to {facts['score']['opp']} points."
-    return {"headline": headline, "description": lead, "caption": _fit(first, [_final(facts)], [], limit), "hashtags": []}
+    caption = _fit(first, [_final(facts)], [], limit)
+    from sportsroom import voice
+    tail = voice.team_closer(k, facts, key)
+    if tail and x_length(caption + "\n\n" + tail) <= limit:
+        caption += "\n\n" + tail
+    return {"headline": headline, "description": lead, "caption": caption, "hashtags": []}
 
 
 # ---------------------------------------------------------
@@ -701,6 +738,10 @@ PLACEHOLDER = re.compile(r"\b(?:TBD|TBA|TBC|N/A|unknown|undefined|null|NaN|lorem
 DECIMAL_SCORE = re.compile(r"\b\d+\.\d+\s*[-–]\s*\d+(?:\.\d+)?\b|\b\d+\s*[-–]\s*\d+\.\d+\b")
 
 
+# Editorial posts may end with a short reaction and an emoji (sportsroom/voice.py). Injury reports, status
+# updates, availability, lineups, tournament results and reporter news stay strictly informational.
+EXPRESSIVE_KINDS = {"statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double",
+                    "stretch", "records", "streak", "comeback", "blowout", "offense", "defense", "night"}
 PERF_STAT_KINDS = {"statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double"}
 STAT_TOKEN = re.compile(r"\b\d+(?:/\d+)?\s+(?:PTS|REB|AST|STL|BLK|FG|3P|FT)\b")
 
@@ -784,8 +825,10 @@ def check(draft, facts, known=None, limit=CAPTION_MAX):
         for label in {t.get("name"), t.get("short")}:
             if label and re.search(rf"\b{re.escape(label)}\b", text) and label.lower() not in fact_text:
                 problems.append(f"mentions the {label}, who aren't in the facts")
-    if EMOJI.search(text):
-        problems.append("contains emoji (Bluff posts don't use them)")
+    if EMOJI.search(text) and str(facts.get("kind")) not in EXPRESSIVE_KINDS:
+        problems.append("contains emoji (informational posts stay plain)")
+    if len(EMOJI.findall(cap)) > 2:
+        problems.append("more than two emoji")
     try:
         from moderation import _profanity
         if _profanity and _profanity.contains_profanity(text):
@@ -806,7 +849,7 @@ def x_length(text):
     return sum(2 if ord(ch) > 0x10FF else 1 for ch in text)
 
 
-TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "lineup", "tournament", "standings", "records",
+TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "player_available", "lineup", "tournament", "standings", "records",
                  # performances: the stats that make the night stand out, in Bluff's statline format
                  "statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double",
                  "stretch"}                                    # multi-game: one row per game, always "@ OPP"

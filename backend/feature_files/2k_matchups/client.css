@@ -1,5 +1,5 @@
 /* =========================================================
-   NBA 2K Matchups (js/matchup.js): a dark arena, each half lit in its team's colors,
+   NBA 2K Matchups (backend/feature_files/2k_matchups/client.js; served only to unlocked accounts): a dark arena, each half lit in its team's colors,
    the players facing each other with VS in the middle.
    ========================================================= */
 .view--matchup { max-width: 1240px; }
@@ -12,9 +12,6 @@
 .mx-roll { min-height: 46px; padding-inline: 22px; font-size: 16px; }
 .mx-roll .icon { width: 18px; height: 18px; margin-right: 8px; }
 .mx-note { margin-top: var(--s-3); }
-.mx-locked { display: flex; gap: var(--s-4); align-items: flex-start; max-width: 560px; padding: var(--s-5); }
-.mx-locked .icon--lg { width: 40px; height: 40px; flex: none; color: var(--accent); }
-.mx-locked .g-panel__title { margin: 0 0 6px; }
 
 /* ---------- The arena ---------- */
 .mx-stage {
@@ -92,6 +89,7 @@
 .mx-side--left .mx-plate { justify-items: start; text-align: left; padding-right: 13%; }
 .mx-side--right .mx-plate { justify-items: end; text-align: right; padding-left: 13%; }
 .mx-name {
+  max-width: 100%; overflow: hidden;
   font-family: var(--font-display); font-weight: 400; text-transform: uppercase; letter-spacing: 0.01em;
   font-size: clamp(24px, 3.1vw, 44px); line-height: 0.95; color: #fff;
   text-shadow: 0 2px 18px var(--mx-light-soft);

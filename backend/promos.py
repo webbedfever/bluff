@@ -172,7 +172,9 @@ def redeem_code(body: RedeemBody, request: Request, user: User = Depends(verifie
     enforce(request, "promo", limit=10, window_seconds=600)
     enforce(request, "promo-user", limit=10, window_seconds=600, extra=user.id)
     import matchups                         # the permanent feature unlock rides on the same box
-    unlocked = matchups.try_unlock(db, user, body.code)
+    text = normalize(body.code)
+    ordinary = CODE_RE.match(text) and db.scalar(select(PromoCode.id).where(PromoCode.code == text)) is not None
+    unlocked = None if ordinary else matchups.try_unlock(db, user, text)
     if unlocked:
         return {"message": unlocked, "reward_kind": "feature", "reward_value": 0, "feature": matchups.FEATURE,
                 "balance": user.balance}

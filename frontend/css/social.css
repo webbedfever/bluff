@@ -267,3 +267,6 @@ a.fr-who:hover .pname b { text-decoration: underline; text-underline-offset: 3px
 .ab__title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ab__close { display: grid; place-items: center; width: 22px; height: 22px; margin: -4px -4px -4px 0; border-radius: 50%; color: var(--text-3); font-size: 16px; line-height: 1; letter-spacing: 0; }
 .ab__close:hover { background: var(--surface-2); color: var(--text); }
+
+/* Friends and Following open straight into their content (no account tabs): keep the gap under the intro. */
+#friendsRoot > .page-lede, #followingRoot > .page-lede { margin-bottom: var(--s-6); }

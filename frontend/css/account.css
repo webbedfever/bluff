@@ -101,6 +101,28 @@
 .acct .page-lede { margin-bottom: var(--s-6); }
 .acct-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--s-5); align-items: start; }
 .acct-col { display: grid; gap: var(--s-5); }
+/* Profile page: Credits and Profile side by side at the same height; the history scrolls inside. */
+.acct-grid--top { align-items: stretch; }
+.acct-grid--rest { margin-top: var(--s-5); }
+.acct-col--credits { contain: size; min-height: 560px; }          /* the row's height comes from the Profile card */
+.acct-col--credits > .acct-panel { display: flex; flex-direction: column; gap: var(--s-4); height: 100%; min-height: 0; }
+.acct-col--credits .acct-scroll { flex: 1 1 0; min-height: 150px; }
+.acct-subhead small { margin-left: 8px; color: var(--text-3); font-size: 12px; font-weight: 500; text-transform: none; letter-spacing: 0; }
+.acct-scroll {
+  overflow-y: scroll; overscroll-behavior: contain;
+  margin: calc(var(--s-2) * -1) 0 0; padding: 0 10px 0 12px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: linear-gradient(var(--panel) 30%, transparent) top / 100% 18px no-repeat local,
+              linear-gradient(transparent, var(--panel) 70%) bottom / 100% 18px no-repeat local,
+              linear-gradient(rgba(0, 0, 0, 0.35), transparent) top / 100% 8px no-repeat scroll,
+              linear-gradient(transparent, rgba(0, 0, 0, 0.45)) bottom / 100% 14px no-repeat scroll;
+  scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+}
+.acct-scroll::-webkit-scrollbar { width: 8px; }
+.acct-scroll::-webkit-scrollbar-track { background: transparent; }
+.acct-scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; }
+.acct-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acct-scroll .acct-more { margin: 6px 0 10px; }
 .acct-panel { display: grid; gap: var(--s-4); }
 .acct-panel .g-panel__head { margin-bottom: 0; }
 
@@ -224,6 +246,8 @@
 
 @media (max-width: 900px) {
   .acct-grid { grid-template-columns: minmax(0, 1fr); }
+  .acct-col--credits { contain: none; min-height: 0; }
+  .acct-col--credits .acct-scroll { flex: none; height: 340px; }
 }
 
 @media (max-width: 760px) {

@@ -22,7 +22,7 @@
     comeback: "Comeback", streak: "Streak", blowout: "Blowout", offense: "Offense", defense: "Defense", night: "Nightly leaders", manual: "Manual",
     stretch: "Multi-game", injury: "Injury", return: "Return", roster_move: "Roster move", news_transaction: "Trade (news)",
     news_signing: "Signing (news)", news_coaching: "Coaching (news)", news_injury: "Injury (news)", news_return: "Return (news)", news_other: "News", injury_report: "Injury report",
-    statline: "Statline", duo: "Two-player night", live_statline: "Live milestone", matchup_injury_report: "Injury report", player_status: "Player status", lineup: "Lineup alert", tournament: "Tournament",
+    statline: "Statline", duo: "Two-player night", live_statline: "Live milestone", matchup_injury_report: "Injury report", player_status: "Player status", player_available: "Available tonight", lineup: "Lineup alert", tournament: "Tournament",
     standings: "Standings", records: "Records" };
 
   const st = { tab: "draft", overview: null, list: null, events: null, id: null, story: null, error: "", busy: false,

@@ -48,7 +48,7 @@
     mine: null,               // GET /api/slips
     limits: { min_bet: 50, max_bet: 10000, max_legs: 8, max_singles: 20, multipliers: [1, 1.25, 1.7, 2.5, 3.25, 4, 4.75, 5.5], claim_hours: 48 },
     view: "board", slipId: null,
-    detail: null, detailError: "", plays: {},   // expanded slip; plays: {legId: 1|5|"all"|0}
+    detail: null, detailError: "", cameFrom: null, historyScroll: 0,   // expanded slip; where it was opened from
     history: null, historyBusy: false,
     claiming: {}
   };
@@ -179,7 +179,9 @@
     st.historyBusy = true;
     try {
       const before = more && st.history && st.history.next_before ? `&before=${st.history.next_before}` : "";
-      const data = await auth().api(`/api/slips/history?limit=30${before}`);
+      // A refresh reloads as many slips as are already shown, so "Load more" pages aren't lost.
+      const limit = more || !st.history ? 30 : Math.min(100, Math.max(30, st.history.slips.length));
+      const data = await auth().api(`/api/slips/history?limit=${limit}${before}`);
       if (more && st.history) {
         st.history.slips = st.history.slips.concat(data.slips);
         st.history.legacy = data.legacy.length ? data.legacy : st.history.legacy;
@@ -684,12 +686,14 @@
     if (l.kind !== "prop") return "";
     if (l.plays === null) return `<p class="pr-note pr-note--small">Play-by-play is loading…</p>`;
     if (!l.plays || !l.plays.length) return `<p class="pr-note pr-note--small">${l.game_state === "scheduled" || !l.game_state ? "Plays show up once the game starts." : `No plays involving ${esc(nick(l.player_name))} yet.`}</p>`;
-    const show = st.plays[l.id] ?? 1;
-    const list = show === "all" ? l.plays : l.plays.slice(0, show);
-    const btn = (v, label) => `<button class="pr-chip${show === v ? " is-on" : ""}" type="button" data-pr="plays" data-leg="${l.id}" data-v="${v}">${label}</button>`;
+    // Every play in one box, newest at the top. The box is as tall as the five newest plays;
+    // older ones are a scroll away (sized in fitPlays after rendering).
+    const more = l.plays.length > 5;
     return `<div class="sl-plays">
-      <div class="sl-plays__head"><b>Play-by-play</b><span class="pr-chips">${btn(1, "Latest")}${l.plays.length > 1 ? btn(5, "5") : ""}${l.plays.length > 5 ? btn("all", `All ${l.plays.length}`) : ""}${show ? `<button class="g-linkbtn" type="button" data-pr="plays" data-leg="${l.id}" data-v="0">Close</button>` : ""}</span></div>
-      ${show ? `<ol class="sl-plays__list">${list.map((p) => `<li><span class="sl-plays__t">${esc(p.period > 4 ? "OT" : `Q${p.period}`)} ${esc(p.clock)}</span><span>${esc(p.text)}</span>${p.scoring ? `<em>+${p.points}</em>` : ""}</li>`).join("")}</ol>` : ""}
+      <div class="sl-plays__head"><b>Play-by-play</b><small>${l.plays.length} play${l.plays.length === 1 ? "" : "s"} · newest first${more ? " · scroll for more" : ""}</small></div>
+      <div class="sl-plays__scroll${more ? " is-scrollable" : ""}" data-plays-leg="${l.id}" ${more ? `tabindex="0" aria-label="Play-by-play for ${esc(nick(l.player_name))}, newest first. Scroll for older plays."` : ""}>
+        <ol class="sl-plays__list">${l.plays.map((p) => `<li><span class="sl-plays__t">${esc(p.period > 4 ? "OT" : `Q${p.period}`)} ${esc(p.clock)}</span><span>${esc(p.text)}</span>${p.scoring ? `<em>+${p.points}</em>` : ""}</li>`).join("")}</ol>
+      </div>
     </div>`;
   }
 
@@ -720,7 +724,7 @@
   }
 
   function detailHTML() {
-    const back = `<a class="g-back" href="#predictions">‹ Predictions</a>`;
+    const back = `<a class="g-back" href="#predictions" data-pr="slip-back">‹ Back</a>`;
     if (st.detailError) return `${back}<p class="pr-note">${esc(st.detailError)}</p>`;
     const s = st.detail;
     if (!s || String(s.id) !== String(st.slipId)) return `${back}<p class="pr-note">Loading slip…</p>`;
@@ -767,6 +771,16 @@
       ${h.next_before ? `<div class="btn-row"><button class="btn btn--ghost" type="button" data-pr="more" ${st.historyBusy ? "disabled" : ""}>${st.historyBusy ? "Loading…" : "Load more"}</button></div>` : ""}`;
   }
 
+  // Each play box shows exactly the five newest plays; the rest scroll inside it.
+  function fitPlays(kept = {}) {
+    root.querySelectorAll(".sl-plays__scroll.is-scrollable").forEach((box) => {
+      const fifth = box.querySelectorAll("li")[4];
+      if (fifth) box.style.maxHeight = `${fifth.offsetTop - box.querySelector("ol").offsetTop + fifth.offsetHeight + 1}px`;
+      if (kept[box.dataset.playsLeg]) box.scrollTop = kept[box.dataset.playsLeg];
+    });
+  }
+  window.addEventListener("resize", () => { if (active && st.view === "slip") fitPlays(); });
+
   /* ---------- Render ---------- */
   function render() {
     if (!active) return;
@@ -774,7 +788,13 @@
     const view = root.closest(".view");
     if (view) view.classList.toggle("is-sub", st.view !== "board");
     if (!a || !a.verified) { root.innerHTML = signedOutHTML(); return; }
-    if (st.view === "slip") { root.innerHTML = detailHTML(); return; }
+    if (st.view === "slip") {
+      const kept = {};                                   // live refreshes keep each play box where it was
+      root.querySelectorAll("[data-plays-leg]").forEach((el) => { kept[el.dataset.playsLeg] = el.scrollTop; });
+      root.innerHTML = detailHTML();
+      fitPlays(kept);
+      return;
+    }
     if (st.view === "history") { root.innerHTML = historyHTML(); return; }
 
     const games = upcomingGames();
@@ -846,7 +866,13 @@
     if (action === "back") { st.reviewing = false; st.quote = null; render(); return; }
     if (action === "confirm") { st.slip.forEach((s) => { s.moved = false; }); placeSlip(); return; }
     if (action === "claim") { e.preventDefault(); claimSlip(Number(el.dataset.id)); return; }
-    if (action === "plays") { const v = el.dataset.v; st.plays[el.dataset.leg] = v === "all" ? "all" : Number(v); render(); return; }
+    if (action === "slip-back") {
+      e.preventDefault();
+      // Back to wherever the slip was opened from (Slip History, the board, a group...), with
+      // the browser's own history; opened straight from a link, there's nowhere to go back to: the board.
+      if (st.cameFrom) history.back(); else location.hash = "#predictions";
+      return;
+    }
     if (action === "more") { loadHistory(true).then(render); render(); return; }
     if (!game) return;
     const entry = entryFor(game.id);
@@ -893,7 +919,12 @@
     render();
   }
 
+  let lastHash = null;                     // the in-app page before this one (null right after the page loads)
+  // Where Slip History was scrolled to, kept as you scroll (the router scrolls to the top before onRoute runs).
+  window.addEventListener("scroll", () => { if (active && st.view === "history") st.historyScroll = window.scrollY; }, { passive: true });
   function onRoute() {
+    const previous = lastHash;
+    lastHash = location.hash || "#home";
     const parts = (location.hash || "").slice(1).split("/");
     const isHere = parts[0] === "predictions";
     if (!isHere) {
@@ -901,6 +932,8 @@
       return;
     }
     const view = parts[1] === "slip" && parts[2] ? "slip" : parts[1] === "history" ? "history" : "board";
+    const returning = view === "history" && st.view === "slip" && st.history && previous && previous.startsWith("#predictions/slip/");
+    if (view === "slip" && previous !== location.hash) st.cameFrom = previous;
     const changed = !active || view !== st.view || (view === "slip" && parts[2] !== st.slipId);
     st.view = view;
     st.slipId = view === "slip" ? decodeURIComponent(parts[2]) : null;
@@ -913,7 +946,12 @@
         if (st.view !== "history") refresh();
       }, 20000);
     }
-    if (changed) { render(); refresh(); window.scrollTo(0, 0); }
+    if (changed) {
+      render(); refresh();
+      // Back from a slip to Slip History: the same place in the list, with the pages already loaded.
+      if (returning) { const y = st.historyScroll || 0; requestAnimationFrame(() => window.scrollTo(0, y)); }
+      else window.scrollTo(0, 0);
+    }
   }
 
   // The pick pieces Your Predictions uses, shared so other pages (the group Draft Board) show picks the same way.

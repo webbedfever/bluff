@@ -227,12 +227,32 @@ def final_events(box, ctx, cfg, base_facts, extras):
 
 LIVE_TIERS = (("50pt", lambda ln: _n(ln.get("pts")) >= 50), ("40pt", lambda ln: _n(ln.get("pts")) >= 40),
               ("triple_double", lambda ln: sum(1 for k in ("pts", "reb", "ast", "stl", "blk") if _n(ln.get(k)) >= 10) >= 3))
+TIER_RANK = {"triple_double": 1, "40pt": 2, "50pt": 3}
+PHASE_TEXT = {"q1": "in the first quarter", "half": "at the half"}
+SECOND_POST_GAIN = 15          # a halftime follow-up to a first-quarter post: a higher milestone, or 15+ more points
+
+
+def live_phase(box):
+    """When a live post may go out: "q1" during the first quarter (and at the end of it), "half" at halftime.
+    Nothing during the second quarter (halftime comes first) and nothing from the third quarter on:
+    after that, only the final post once the game ends."""
+    period = int(_n(box.get("period")))
+    detail = str(box.get("detail") or "").lower()
+    if period == 2 and ("half" in detail or "end of 2" in detail):
+        return "half"
+    if period == 1:
+        return "q1"
+    return None
 
 
 def live_events(box, ctx, cfg, base_facts, now=None):
-    """In-game milestones only (40 points, 50 points, a triple-double), one event per milestone, so a
-    player's stats ticking up never makes a new post. The final story after the game is separate."""
+    """In-game milestones only (40 points, 50 points, a triple-double: the same bar as before), and only in
+    the first quarter or at halftime. One live post per player per game; a second only when a first-quarter
+    post is followed by a much bigger half (see live_covered). From the third quarter on: no live posts."""
     if not cfg["performance"].get("live", True) or box.get("final"):
+        return []
+    phase = live_phase(box)
+    if not phase:
         return []
     now = now or utcnow()
     out = []
@@ -243,16 +263,42 @@ def live_events(box, ctx, cfg, base_facts, now=None):
                 if not hit(ln) or not complete(highlights(ln)):
                     continue
                 facts = base_facts(box, team_abbr, ctx)
-                facts.update({"kind": "live_statline", "final": False, "tier": tier, "period": box.get("period"),
+                facts.update({"kind": "live_statline", "final": False, "tier": tier, "phase": phase, "period": box.get("period"),
                               "player": {"id": p["id"], "name": p["name"], "team": team_abbr}, "line": ln,
                               "highlights": highlights(ln), "date": now.isoformat() + "Z", "occurred_at": now.isoformat() + "Z",
                               "valid_until": (now + timedelta(minutes=cfg["performance"]["live_valid_minutes"])).isoformat() + "Z",
                               "verified": True})
-                out.append({"dedupe_key": f"perf_live:{box['game_id']}:{p['id']}:{tier}", "kind": "live_statline",
+                out.append({"dedupe_key": f"perf_live:{box['game_id']}:{p['id']}:{phase}", "kind": "live_statline",
                             "score": 90 if tier != "triple_double" else 85, "game_id": box["game_id"], "player_id": p["id"],
                             "team_abbr": team_abbr, "facts": facts})
                 break                                        # the highest milestone reached
     return out
+
+
+def live_covered(db, e):
+    """Why this live post must not go out (None = it may). Kept in the database, so restarts and repeated
+    scans can't post again: at most one live post per player per game, and a second only when the first came
+    in the first quarter and halftime brings a higher milestone or SECOND_POST_GAIN more points. Never three."""
+    import json
+    from sqlalchemy import select
+    from models import StoryEvent
+    pid = str(e.get("player_id"))
+    rows = [r for r in db.scalars(select(StoryEvent).where(StoryEvent.game_id == str(e["game_id"]),
+                                                           StoryEvent.kind == "live_statline")).all()
+            if str(r.player_id) == pid and r.dedupe_key != e["dedupe_key"] and r.status in ("new", "drafted")]
+    if not rows:
+        return None
+    if len(rows) >= 2:
+        return "Already two live posts for him in this game"
+    first = json.loads(rows[0].facts_json or "{}")
+    mine = e["facts"]
+    if first.get("phase") == "q1" and mine.get("phase") == "half":
+        bigger = TIER_RANK.get(mine.get("tier"), 0) > TIER_RANK.get(first.get("tier"), 0)
+        more = _n((mine.get("line") or {}).get("pts")) >= _n((first.get("line") or {}).get("pts")) + SECOND_POST_GAIN
+        if bigger or more:
+            return None
+        return "Already a live post for him in this game (the half didn't add enough)"
+    return "Already a live post for him in this game"
 
 
 # ---------------------------------------------------------
@@ -304,6 +350,10 @@ def write(facts, key=""):
         names = f"{a['player']['name']} and {b['player']['name']}"
         caption = (f"{names} tonight against the {opp}:\n\n"
                    + "\n\n".join(f"{x['player']['name']}: {' | '.join(x['highlights'])}" for x in (a, b)))
+        from sportsroom import voice
+        tail = voice.duo_closer(facts, key)
+        if tail:
+            caption += f"\n\n{tail}"
         head = f"{_last(a['player']['name'])} and {_last(b['player']['name'])} combine for {int(facts['combined_pts'])} vs. the {opp}"
         desc = f"{names} led the {_nick(facts.get('team'))} against the {opp}: " + "; ".join(
             f"{x['player']['name']} {', '.join(x['highlights'])}" for x in (a, b)) + "."
@@ -311,9 +361,14 @@ def write(facts, key=""):
     p = facts["player"]
     stats = " | ".join(facts.get("highlights") or [])
     if facts["kind"] == "live_statline":
-        caption = f"Live: {p['name']} so far vs. the {opp}:\n\n{stats}"
-        return {"headline": f"Live: {p['name']} has {int(_n(facts['line'].get('pts')))} vs. the {opp}",
-                "description": f"Live, in progress: {p['name']} has {', '.join(facts.get('highlights') or [])} against the {opp}.",
+        from sportsroom import voice
+        when = PHASE_TEXT.get(facts.get("phase"), "")
+        caption = f"Live: {p['name']} vs. the {opp}:\n\n{stats}"
+        tail = voice.live_closer(facts, key)
+        if tail:
+            caption += f"\n\n{tail}"
+        return {"headline": f"Live: {p['name']} has {int(_n(facts['line'].get('pts')))} {when} vs. the {opp}".replace("  ", " "),
+                "description": f"Live, in progress: {p['name']} has {', '.join(facts.get('highlights') or [])} against the {opp} {when}.".replace("  ", " ").replace(" .", "."),
                 "caption": caption, "hashtags": []}
     caption = f"{p['name']} tonight vs. the {opp}:\n\n{stats}"
     sc = facts.get("season_counts") or {}
@@ -321,5 +376,9 @@ def write(facts, key=""):
         caption += f"\n\n{_ordinal(sc['triple_doubles'])} triple-double this season."
     elif sc.get("forty") and _n(facts["line"].get("pts")) >= 40:
         caption += f"\n\n{_ordinal(sc['forty'])} 40-point game this season."
+    from sportsroom import voice
+    tail = voice.performance_closer(facts, key)
+    if tail:
+        caption += f"\n\n{tail}"
     return {"headline": _headline(facts, key), "description": f"{p['name']} finished with {', '.join(facts.get('highlights') or [])} against the {opp}.",
             "caption": caption, "hashtags": []}

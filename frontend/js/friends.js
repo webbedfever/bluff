@@ -12,14 +12,25 @@
      Friends tab
      ========================================================= */
   const root = document.getElementById("friendsRoot");
-  const st = { data: null, error: "", query: "", results: null, searching: false, busy: {}, nick: null, nickError: "" };
+  const st = { data: null, block: null, error: "", query: "", results: null, searching: false, busy: {}, nick: null, nickError: "" };
   let searchTimer = null;
 
   async function load() {
     if (!auth() || !auth().verified) { render(); return; }
-    try { st.data = await auth().api("/api/friends"); st.error = ""; }
-    catch (e) { st.error = e.message; }
+    const [friends, prefs] = await Promise.allSettled([auth().api("/api/friends"), auth().api("/api/settings/notifications")]);
+    if (friends.status === "fulfilled") { st.data = friends.value; st.error = ""; } else st.error = friends.reason.message;
+    if (prefs.status === "fulfilled") st.block = { on: prefs.value.block_requests, pending: prefs.value.pending_requests || 0 };
     render();
+  }
+
+  // Block All Requests (the same setting as before, saved through /api/settings/notifications).
+  function blockHTML() {
+    const b = st.block;
+    if (!b) return "";
+    return `<section class="g-panel fr-panel fr-block">
+        <div class="acct-row ns-block"><span><b>Block all requests</b><small>No one can send you new friend requests or group invitations.${b.pending ? ` ${b.pending} already waiting stay in your Inbox and can still be answered.` : ""}</small></span>
+          <label class="sw" title="Block all requests"><input type="checkbox" role="switch" data-fr-block ${b.on ? "checked" : ""} aria-label="Block all requests"><span aria-hidden="true"></span></label></div>
+      </section>`;
   }
 
   async function search(q) {
@@ -50,12 +61,11 @@
   function render() {
     if (!root || location.hash.slice(1) !== "friends") return;
     const a = auth();
-    const tabs = a && a.accountTabsHTML && a.signedIn ? a.accountTabsHTML("friends") : "";
     if (!a || !a.signedIn) {
       root.innerHTML = `<h1 class="page-title">Friends</h1><p class="page-lede">Log in to add friends and invite them to your groups.</p><div class="btn-row"><a class="btn btn--accent" href="#login">Log in</a><a class="btn btn--ghost" href="#register">Create an account</a></div>`;
       return;
     }
-    if (!a.verified) { root.innerHTML = `<h1 class="page-title">Friends</h1>${tabs}<p class="g-muted">Verify your email to add friends.</p>`; return; }
+    if (!a.verified) { root.innerHTML = `<h1 class="page-title">Friends</h1><p class="g-muted">Verify your email to add friends.</p>`; return; }
     const d = st.data;
     const results = st.results == null ? "" : st.searching ? `<p class="g-muted g-small">Searching…</p>`
       : st.results.length ? `<ul class="fr-list">${st.results.map((p) => personRow(p, relButton(p), { dot: false })).join("")}</ul>`
@@ -77,7 +87,6 @@
     root.innerHTML = `
       <h1 class="page-title">Friends</h1>
       <p class="page-lede">See who's online and invite friends to your groups without sharing codes.</p>
-      ${tabs}
       <div class="fr-grid">
         <div class="nba-col">
           <section class="g-panel fr-panel">
@@ -85,6 +94,7 @@
             ${list}
             ${outgoing}
           </section>
+          ${blockHTML()}
         </div>
         <div class="nba-col">
           ${incoming}
@@ -121,6 +131,16 @@
   }
 
   if (root) {
+    root.addEventListener("change", async (e) => {
+      if (!e.target.matches("[data-fr-block]")) return;
+      const on = e.target.checked;
+      try {
+        const prefs = await auth().api("/api/settings/notifications", { method: "PUT", body: { block_requests: on } });
+        st.block = { on: prefs.block_requests, pending: prefs.pending_requests || 0 };
+        if (auth().toast) auth().toast(on ? "Requests blocked." : "Requests allowed.");
+      } catch (err) { if (auth().toast) auth().toast(err.message); }
+      render();
+    });
     root.addEventListener("input", (e) => {
       if (e.target.id === "friendSearch") {
         clearTimeout(searchTimer);

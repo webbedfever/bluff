@@ -1,5 +1,5 @@
 /* Bluff — Settings (#settings): measurements, promo codes, notification
- * settings (which categories, which channels) and Block All Requests.
+ * settings (which categories, which channels). Block All Requests is on the Friends page.
  * The Inbox (#notifications) is separate: it's what you received.
  * Also the developers' promo code tools on the Profile page (admins only). */
 (function () {
@@ -75,11 +75,6 @@
       <div class="g-panel__head"><h2 class="g-panel__title">Sound</h2></div>
       <div class="acct-row ns-block"><span><b>Notification sound</b><small>A short chime when something new reaches your Inbox while Bluff is open. Saved on this device.</small></span>
         ${sw("sound", !window.BluffSocial || window.BluffSocial.sound.on, { label: "Notification sound" })}</div>
-    </section>
-    <section class="g-panel acct-panel">
-      <div class="g-panel__head"><h2 class="g-panel__title">Requests</h2></div>
-      <div class="acct-row ns-block"><span><b>Block all requests</b><small>No one can send you new friend requests or group invitations. ${p.pending_requests ? `${p.pending_requests} already waiting stay in your Inbox and can still be answered.` : ""}</small></span>
-        ${sw("block_requests", p.block_requests, { label: "Block all requests" })}</div>
     </section>`;
   }
 
@@ -110,12 +105,8 @@
       if (auth().toast) auth().toast(e.target.checked ? "Notification sound on." : "Notification sound off.");
       return;
     }
-    const body = {};
-    if (name === "block_requests") body.block_requests = e.target.checked;
-    else {
-      const [category, channel] = name.split(".");
-      body.prefs = { [category]: { [channel]: e.target.checked } };
-    }
+    const [category, channel] = name.split(".");
+    const body = { prefs: { [category]: { [channel]: e.target.checked } } };
     try {
       st.prefs = await auth().api("/api/settings/notifications", { method: "PUT", body });
       if (auth().toast) auth().toast("Saved.");

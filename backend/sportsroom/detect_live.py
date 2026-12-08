@@ -2,8 +2,11 @@
 
   matchup_injury_report  one report per game on today's slate, only the two teams in that game
                          (ESPN's league injury report, cross-checked against Bluff's rosters)
-  player_status          a player's designation changes after that (downgrade, upgrade, newly
-                         listed, off the report): a short standalone post, linked to the game's report
+  player_status          a player's designation changes on game day (downgrade, upgrade, newly
+                         listed, off the report): a short standalone post, never waiting for the report
+  player_available       "<Player> is available tonight against the <Team>.": only for a player who was
+                         on THAT game's injury report and is now listed as available (never inferred
+                         from a player simply dropping off the report)
   lineup                 a team's starting five once PropLine marks the lineup "confirmed"
   tournament             NBA Cup knockout results and "Semifinals are set", Play-In and playoff results
                          (ESPN's game labels)
@@ -133,6 +136,17 @@ def last_name(name):
     if len(parts) >= 3 and parts[-1].lower() in SUFFIXES:
         return " ".join(parts[-2:])
     return parts[-1] if parts else ""
+
+
+def name_key(name):
+    """A player's name for comparing two feeds: no accents, no punctuation, no Jr./Sr./II/III, lower case.
+    'Nikola Jović' == 'Nikola Jovic', "Kel'el Ware" == 'Kelel Ware', 'Jimmy Butler III' == 'Jimmy Butler'."""
+    import unicodedata
+    plain = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode()
+    words = re.sub(r"[^a-z0-9 ]+", "", plain.lower().replace("-", " ")).split()
+    while len(words) > 1 and words[-1] in {w.rstrip(".") for w in SUFFIXES}:
+        words.pop()
+    return " ".join(words)
 
 
 def _pid(athlete):
@@ -278,7 +292,7 @@ def matchup_reports(games, feeds, rosters, ctx, cfg, now):
 # Player status updates (changes after the report)
 # ---------------------------------------------------------
 
-def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
+def status_updates(games, feeds, previous, rosters, ctx, cfg, now, was_listed=lambda pid, game_id: False):
     """Compare the injury feed with the last snapshot. Returns (events, new_snapshot). A player leaving the
     report has to stay off it for two checks in a row before it counts (one missing row is not news).
     Order: a game's team vs. team injury report comes first. Changes before the report window opens
@@ -342,6 +356,12 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
             change = "downgraded" if SEVERITY[new] > SEVERITY[old] else "upgraded" if SEVERITY[new] < SEVERITY[old] else "changed"
         if change == "changed":
             continue
+        if new == "available":
+            # Confirmed available. Posted only for a player who was on this game's injury report, as its own
+            # kind of post; a player who was never listed for this game gets no post at all.
+            if old and old != "available" and was_listed(pid, str(g["id"])) and cfg.get("player_available", {}).get("enabled", True):
+                events.append(availability_event(g, start, pid, row, old, team, rosters, ctx, fresh, now))
+            continue
         reasons = [] if fresh else ["the injury report data isn't fresh"]
         roster = rosters.get(team)
         if not roster or pid not in {p["id"] for p in roster.get("players") or []}:
@@ -356,6 +376,49 @@ def status_updates(games, feeds, previous, rosters, ctx, cfg, now):
                        "score": 80, "game_id": str(g["id"]), "player_id": pid, "team_abbr": team,
                        "facts": facts})
     return events, snap
+
+
+def _when(start):
+    """'tonight' for a game starting at 5 p.m. Eastern or later, otherwise 'today'."""
+    return "tonight" if start.replace(tzinfo=timezone.utc).astimezone(ET).hour >= 17 else "today"
+
+
+def availability_event(g, start, pid, row, old, team, rosters, ctx, fresh, now):
+    reasons = [] if fresh else ["the injury report data isn't fresh"]
+    roster = rosters.get(team)
+    if not roster or str(pid) not in {str(p["id"]) for p in roster.get("players") or []}:
+        reasons.append(f"{row['name']} isn't on the {team} roster in Bluff's data")
+    opp = g["home_abbreviation"] if g["visitor_abbreviation"] == team else g["visitor_abbreviation"]
+    facts = {"kind": "player_available", "final": True, "date": _iso(now), "game_id": str(g["id"]),
+             "player": {"id": str(pid), "name": row["name"], "team": team}, "team": _team(ctx, team), "opponent": _team(ctx, opp),
+             "status": "available", "previous": old, "previous_label": STATUS_LABEL.get(old), "when": _when(start),
+             "day": _day_name(start), "valid_until": _iso(start), "verified": not reasons, "verify_notes": reasons,
+             "was_on_report": True}
+    return {"dedupe_key": f"available:{pid}:{g['id']}", "kind": "player_available", "score": 80, "game_id": str(g["id"]),
+            "player_id": str(pid), "team_abbr": team, "facts": facts}
+
+
+def listed_for_game(db):
+    """was_listed(pid, game_id): True when Bluff's own records show the player on that game's injury report:
+    in the game's team vs. team report, or in an earlier status update for that game with a designation."""
+    import json
+    cache = {}
+
+    def was_listed(pid, game_id):
+        if game_id not in cache:
+            seen = set()
+            for row in db.scalars(select(StoryEvent).where(StoryEvent.game_id == str(game_id),
+                                                           StoryEvent.kind.in_(("matchup_injury_report", "player_status")))).all():
+                f = json.loads(row.facts_json or "{}")
+                if row.kind == "player_status":
+                    if f.get("status") and f.get("status") != "available":
+                        seen.add(str((f.get("player") or {}).get("id")))
+                else:
+                    for side in (f.get("away") or {}, f.get("home") or {}):
+                        seen |= {str(x.get("id")) for x in side.get("players") or [] if x.get("status") != "available"}
+            cache[game_id] = seen
+        return str(pid) in cache[game_id]
+    return was_listed
 
 
 # ---------------------------------------------------------
@@ -385,9 +448,11 @@ def lineup_alerts(games, feeds, rosters, ctx, cfg, now):
             reasons = []
             if len(names) != 5 or not all(names):
                 reasons.append(f"PropLine lists {len(names)} starters")
-            roster = {p["name"].lower() for p in (rosters.get(abbr) or {}).get("players") or []}
+            roster = {name_key(p["name"]) for p in (rosters.get(abbr) or {}).get("players") or []}
             for n in names:
-                if n and roster and n.lower() not in roster:
+                # Same person, same spelling apart from accents, punctuation and suffixes: "Nikola Jovic" is
+                # ESPN's "Nikola Jović", "Kelel Ware" is "Kel'el Ware". Anyone else still fails the check.
+                if n and roster and name_key(n) not in roster:
                     reasons.append(f"{n} isn't on the {abbr} roster in Bluff's data")
             if not roster:
                 reasons.append(f"Bluff has no current {abbr} roster to check names against")
@@ -612,7 +677,7 @@ def scan(db, games, boxes, ctx, cfg, rosters=None, feeds=None, standings=None, n
         rosters = live_rosters()
     events = matchup_reports(games, feeds, rosters, ctx, cfg, now)
     prev = config.get_setting(db, "injury_feed_state", {}) or {}
-    more, snap = status_updates(games, feeds, prev, rosters, ctx, cfg, now)
+    more, snap = status_updates(games, feeds, prev, rosters, ctx, cfg, now, listed_for_game(db))
     if snap is not prev:
         config.put_setting(db, "injury_feed_state", snap)
     events += more

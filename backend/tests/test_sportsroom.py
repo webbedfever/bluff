@@ -1,6 +1,7 @@
 """Sportsroom: detection, fact-checked writing (text-only posts), the Content Studio workflow,
 X publishing (success, failure, unknown outcome, no duplicates) and the public Top Stories feed."""
 
+from tests.conftest import without_closer
 import json
 from datetime import timedelta
 
@@ -137,14 +138,16 @@ def test_a_bad_ai_draft_falls_back_to_the_template(monkeypatch):
     assert label == "anthropic:x" and draft["headline"] == good["headline"] and draft["hashtags"] == []   # no forced hashtags
 
 
-def test_posts_are_text_only_statlines_with_no_hashtags_or_emoji():
+def test_posts_are_text_only_statlines_with_no_hashtags_and_at_most_one_emoji():
     for facts in (FACTS, detect.team_events(box("402", ("TOR", 139), ("ORL", 87)), ctx(), config.DEFAULTS)[0]["facts"]):
         draft = writer.template_write(facts, "k")
-        assert draft["hashtags"] == [] and not writer.EMOJI.search(draft["caption"])
+        assert draft["hashtags"] == [] and len(writer.EMOJI.findall(draft["caption"])) <= 1   # editorial posts: a reaction at most
         assert writer.check(draft, facts, KNOWN) == [] and writer.x_length(draft["caption"]) <= writer.CAPTION_MAX
     from sportsroom import performance
     td = {**FACTS, "highlights": performance.highlights(FACTS["line"])}
-    assert writer.template_write(td, "k")["caption"] == "Luka Doncic tonight vs. the Pelicans:\n\n45 PTS | 12 REB | 11 AST | 5 STL"
+    luka = writer.template_write(td, "k")["caption"]
+    assert without_closer(luka) == "Luka Doncic tonight vs. the Pelicans:\n\n45 PTS | 12 REB | 11 AST | 5 STL"
+    assert luka != without_closer(luka)                       # a 45-point triple-double gets a reaction
     shooter = {**FACTS, "kind": "statline", "line": {"pts": 34, "reb": 3, "ast": 2, "stl": 0, "blk": 0, "fgm": 12, "fga": 19,
                                                      "fg3m": 7, "fg3a": 11, "ftm": 3, "fta": 3}}
     shooter["highlights"] = performance.highlights(shooter["line"])

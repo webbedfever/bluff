@@ -1,34 +1,42 @@
 """
-NBA 2K Matchups on the website: the draw from matchmaking.py (team IDs and tiers live
-there and only there), behind a permanent per-account unlock.
+NBA 2K Matchups: a private tool, invisible to everyone who hasn't unlocked it.
 
-The unlock: typing the unlock code into the normal Promo code box (promos.py calls
-try_unlock first). The code itself is never in this repository: it's the server
-setting MATCHUPS_UNLOCK_CODE (Render, and backend/.env locally). Without that
-setting, nothing unlocks. An unlocked account has a UserEntitlement row, so it
-stays unlocked on every device and after signing out and back in.
+The unlock: one permanent code, typed into the ordinary Promo code box. The code is not in this
+repository. Only a slow, salted hash of it is (UNLOCK_HASH below), so the code works on every
+server without any setting, and reading the source doesn't give it away. MATCHUPS_UNLOCK_CODE,
+if set, is accepted too (not needed). An unlocked account gets a UserEntitlement row, so it stays
+unlocked on every device and after signing out and back in.
 
-Every matchup route checks the unlock on the server; the website only hides the
-link for convenience.
+Nothing about the feature is in the public website. Its page script, styles and player photos live
+in feature_files/2k_matchups/ and are only served, by the routes below, to an unlocked account. To
+anyone else (signed out, unverified, not unlocked) every route here answers 404 Not Found, exactly
+like a URL that doesn't exist, and none of them appear in the API docs.
 """
 
+import hashlib
+import json
 import os
 import random
+import re
 import secrets
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse, Response
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import matchmaking
-from accounts import StrictModel, verified_user
+from accounts import StrictModel, current_user
 from db import get_db
 from models import User, UserEntitlement, utcnow
 
 FEATURE = "2k_matchups"
-router = APIRouter(prefix="/api/matchups", tags=["matchups"])
+router = APIRouter(include_in_schema=False)          # not listed in /docs or /openapi.json
+FILES = Path(__file__).resolve().parent / "feature_files" / FEATURE
+PHOTOS = FILES / "photos"
 
 # matchmaking.py's team names -> how the site shows them, the logo/photo folder slug, and colors.
 # (A display table only: IDs and tiers still come from matchmaking.teams.)
@@ -91,15 +99,33 @@ def team_payload(name, data):
 # The unlock
 # =========================================================
 
-def unlock_code():
-    """The permanent unlock code from the server settings, normalized like promo codes (or None)."""
-    code = os.getenv("MATCHUPS_UNLOCK_CODE", "").strip().upper()
-    return code or None
+# scrypt(code, salt, n=2**16, r=8, p=1): about a quarter second and 64 MB per guess, which makes
+# guessing the code from this hash slow and expensive (not impossible: codes are short).
+UNLOCK_SALT = bytes.fromhex("6be5f11aa60e51ae6d796289e07ba072")
+UNLOCK_HASH = bytes.fromhex("7b8e37ddb31410118e6a104b70cb6ccba7fa133682214eaf7b078b5cff81b776")
+REAL_SALT, REAL_HASH = UNLOCK_SALT, UNLOCK_HASH
+CODE_SHAPE = re.compile(r"^[A-Z]{4}-[0-9]{4}$")
+
+
+def _hash(code):
+    return hashlib.scrypt(code.encode(), salt=UNLOCK_SALT, n=2**16, r=8, p=1, maxmem=128 * 1024 * 1024, dklen=32)
 
 
 def is_unlock_code(text):
-    code = unlock_code()
-    return bool(code) and secrets.compare_digest(str(text or "").strip().upper(), code)
+    code = str(text or "").strip().upper()
+    if not CODE_SHAPE.match(code):
+        return False                                    # not even promo-code shaped: no need to hash
+    extra = os.getenv("MATCHUPS_UNLOCK_CODE", "").strip().upper()
+    if extra and secrets.compare_digest(code, extra):
+        return True
+    return secrets.compare_digest(_hash(code), UNLOCK_HASH)
+
+
+def compare_real(code):
+    """True only for the real unlock code, by the stored hash (even when tests swap UNLOCK_*). For the repo scan test."""
+    digest = hashlib.scrypt(str(code).strip().upper().encode(), salt=REAL_SALT, n=2**16, r=8, p=1,
+                            maxmem=128 * 1024 * 1024, dklen=32)
+    return secrets.compare_digest(digest, REAL_HASH)
 
 
 def has_feature(db, user_id, feature=FEATURE):
@@ -126,9 +152,14 @@ def try_unlock(db, user, text):
     return "NBA 2K Matchups unlocked! Find it under Tools."
 
 
-def entitled_user(user: User = Depends(verified_user), db: Session = Depends(get_db)):
-    if not has_feature(db, user.id):
-        raise HTTPException(status_code=403, detail="NBA 2K Matchups is locked on this account.")
+def entitled_user(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    """The signed-in, verified, unlocked account. Anyone else gets 404, as if nothing were here."""
+    try:
+        user = current_user(authorization, db)
+    except HTTPException:
+        user = None
+    if user is None or user.email_verified_at is None or not has_feature(db, user.id):
+        raise HTTPException(status_code=404, detail="Not Found")
     return user
 
 
@@ -140,12 +171,46 @@ class RollBody(StrictModel):
     balanced: bool = False           # same tier for both teams (the command-line "restrictions")
 
 
-@router.get("/teams")
+PRIVATE = {"Cache-Control": "private, no-store"}
+
+
+@router.get("/api/features/2k_matchups/client.js")
+def client_js(_user: User = Depends(entitled_user)):
+    return FileResponse(FILES / "client.js", media_type="text/javascript", headers=PRIVATE)
+
+
+@router.get("/api/features/2k_matchups/client.css")
+def client_css(_user: User = Depends(entitled_user)):
+    return FileResponse(FILES / "client.css", media_type="text/css", headers=PRIVATE)
+
+
+@router.get("/api/matchups/photos")
+def photo_list(_user: User = Depends(entitled_user)):
+    try:
+        teams = json.loads((PHOTOS / "manifest.json").read_text())["teams"]
+    except (OSError, ValueError, KeyError):
+        teams = {}
+    return Response(json.dumps({"teams": teams}), media_type="application/json", headers=PRIVATE)
+
+
+SAFE_PART = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.(?:webp|png))?$")
+
+
+@router.get("/api/matchups/photos/{slug}/{name}")
+def photo(slug: str, name: str, _user: User = Depends(entitled_user)):
+    path = PHOTOS / slug / name
+    if not SAFE_PART.match(slug) or not SAFE_PART.match(name) or "." not in name or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not Found")
+    media = "image/webp" if name.endswith(".webp") else "image/png"
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=604800"})
+
+
+@router.get("/api/matchups/teams")
 def all_teams(_user: User = Depends(entitled_user)):
     return {"teams": [team_payload(name, data) for name, data in sorted(matchmaking.teams.items(), key=lambda kv: kv[1]["id"])]}
 
 
-@router.post("/roll")
+@router.post("/api/matchups/roll")
 def roll(body: RollBody, _user: User = Depends(entitled_user)):
     name1, data1, name2, data2 = matchmaking.roll(body.balanced, rng=random.SystemRandom())
     return {"balanced": body.balanced, "teams": [team_payload(name1, data1), team_payload(name2, data2)]}

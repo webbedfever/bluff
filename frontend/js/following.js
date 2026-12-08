@@ -154,7 +154,6 @@
     root.innerHTML = `
       <h1 class="page-title">Following</h1>
       <p class="page-lede">Every team and player you follow, in one place. Use the bell to choose updates for each one.</p>
-      ${a.accountTabsHTML ? a.accountTabsHTML("following") : ""}
       <div class="nba-grid fw-grid">
         <section class="nba-panel"><header class="nba-panel__head"><h2>Teams</h2><span class="nba-note nba-note--small">${teams.length}</span></header>
           ${!nba.follows.loaded ? `<p class="nba-note">Loading…</p>` : teams.length ? `<ul class="fw-list">${teams.map(teamRow).join("")}</ul>` : `<p class="nba-note">No teams yet. Open any team from <a class="text-link" href="#stats">Stats</a> and press Follow.</p>`}

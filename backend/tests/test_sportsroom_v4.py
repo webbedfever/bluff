@@ -2,6 +2,7 @@
 review pipeline (the Dec 6 Rockets vs. Suns regression), live + final detection, no daily caps, X retries.
 """
 
+from tests.conftest import without_closer
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -269,17 +270,17 @@ def test_dec6_performances_are_detected_and_written():
     by = {e["dedupe_key"]: e for e in evs}
     duo = by["perf_duo:401937096:3155526:4871144"]["facts"]
     d = writer.template_write(duo, "k")
-    assert d["caption"] == ("Alperen Sengun and Dillon Brooks tonight against the Suns:\n\n"
+    assert without_closer(d["caption"]) == ("Alperen Sengun and Dillon Brooks tonight against the Suns:\n\n"
                             "Alperen Sengun: 35 PTS | 13 REB | 8 AST\n\nDillon Brooks: 32 PTS | 14/24 FG | 3/6 3P")
     assert writer.check(d, duo, (["Alperen Sengun", "Dillon Brooks"], ALL)) == []
     assert by["perf:401937096:4871144"]["covered_by"] and by["perf:401937096:3155526"]["covered_by"]
     booker = by["perf:401937096:3136193"]
     bd = writer.template_write(booker["facts"], "k")
-    assert bd["caption"] == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 5 AST | 14/15 FT" and "covered_by" not in booker
+    assert without_closer(bd["caption"]) == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 5 AST | 14/15 FT" and "covered_by" not in booker
     assert booker["facts"]["review_flags"] == ["30+ points"] and booker["score"] >= CFG["min_score"]
     assert bd["headline"] == "Devin Booker scores 31, goes 14-for-15 at the line"
     one = writer.template_write({**by["perf:401937096:4871144"]["facts"]}, "k")
-    assert one["caption"] == "Alperen Sengun tonight vs. the Suns:\n\n35 PTS | 13 REB | 8 AST"    # individual form still exists
+    assert without_closer(one["caption"]) == "Alperen Sengun tonight vs. the Suns:\n\n35 PTS | 13 REB | 8 AST"    # individual form still exists
     assert one["headline"] == "Sengun's 35-13-8 night vs. the Suns"
 
 
@@ -347,30 +348,70 @@ def test_skips_that_said_nothing_about_the_performance_get_a_second_look(db_url)
         assert st == {"perf:777:3136193": "new", "perf:888:3136193": "new", "perf:999:3136193": "skipped"}
 
 
-def test_live_milestones_then_the_final_story(db_url):
+def live_box(pts, period, detail="", reb=5, ast=4, game="555"):
+    b = dec6(game)
+    b["final"] = False
+    b["period"], b["detail"] = period, detail
+    b["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": pts, "reb": reb, "ast": ast}}]}
+    return b
+
+
+def test_live_posts_only_in_the_first_quarter_or_at_halftime_then_the_final(db_url):
     db_module.init_db(db_url)
     now = utcnow()
-    def live(pts, reb=5, ast=4):
-        b = dec6("555")
-        b["final"] = False
-        b["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": pts, "reb": reb, "ast": ast}}]}
-        return b
     with db_module.SessionLocal() as db:
-        made = []
-        for pts in (38, 41, 42, 44, 47, 51, 52):                       # many updates during the game
-            evs = performance.live_events(live(pts), ctx(), CFG, detect._base_facts, now=now)
-            made += [r.dedupe_key for r in detect.record(db, evs, CFG, now=now)]
-        assert made == ["perf_live:555:3136193:40pt", "perf_live:555:3136193:50pt"]   # one post per milestone, not per basket
+        def scan(b):
+            return [r.dedupe_key for r in detect.record(db, performance.live_events(b, ctx(), CFG, detect._base_facts, now=now), CFG, now=now)]
+        assert scan(live_box(42, 2, "5:12 - 2nd")) == []                       # second quarter: wait for the half
+        assert scan(live_box(44, 2, "Halftime")) == ["perf_live:555:3136193:half"]
+        assert scan(live_box(45, 2, "Halftime")) == []                          # the next refresh at the half
+        for detail in ("8:01 - 3rd", "End of 3rd", "2:10 - 4th"):
+            assert scan(live_box(55, 3 if "3rd" in detail else 4, detail)) == []   # never from the 3rd quarter on
         db.commit()
-        f = json.loads(db.scalar(select(StoryEvent.facts_json).where(StoryEvent.dedupe_key == "perf_live:555:3136193:50pt")))
+        f = json.loads(db.scalar(select(StoryEvent.facts_json).where(StoryEvent.dedupe_key == "perf_live:555:3136193:half")))
         d = writer.template_write(f, "k")
-        assert d["caption"] == "Live: Devin Booker so far vs. the Rockets:\n\n51 PTS | 5 REB | 4 AST | 14/15 FT" and "live" in d["headline"].lower()
-        # The final box barely adds to the 51-point live post: not posted again (round 5: no live/final repeats).
+        assert d["caption"].startswith("Live: Devin Booker vs. the Rockets:\n\n44 PTS | 5 REB | 4 AST | 14/15 FT\n\nAt ")
+        assert "so far" not in d["caption"] and "at the half" in d["headline"].lower()
+        assert writer.check(d, f, (["Devin Booker"], ALL)) == []
+        # After the game: the normal final post, since it's well beyond the halftime post.
         fin = dec6("555")
         fin["date"] = iso(now - timedelta(hours=3))
-        fin["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": 52}}]}
+        fin["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": 55}}]}
         rows = detect.record(db, detect.detect([fin], ctx(avg={}), CFG, {}), CFG, now=now)
-        assert [r.dedupe_key for r in rows] == ["perf:555:3136193"] and rows[0].reason == "Covered by the live post during the game"
+        assert [(r.dedupe_key, r.status) for r in rows] == [("perf:555:3136193", "new")]
+        # A final that barely adds to the live post isn't posted again.
+        fin2 = dec6("556"); fin2["date"] = iso(now - timedelta(hours=3))
+        fin2["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**BOOKER, "pts": 47}}]}
+        assert scan(live_box(44, 2, "Halftime", game="556")) == ["perf_live:556:3136193:half"]
+        rows = detect.record(db, detect.detect([fin2], ctx(avg={}), CFG, {}), CFG, now=now)
+        assert rows[0].reason == "Covered by the live post during the game"
+
+
+def test_first_quarter_post_and_a_second_only_for_a_much_bigger_half(db_url):
+    db_module.init_db(db_url)
+    now = utcnow()
+    with db_module.SessionLocal() as db:
+        def scan(b):
+            return [r.dedupe_key for r in detect.record(db, performance.live_events(b, ctx(), CFG, detect._base_facts, now=now), CFG, now=now)]
+        # Game 1: a triple-double in the first quarter, then 40 by the half: a higher milestone, so a second post.
+        assert scan(live_box(12, 1, "1:40 - 1st", reb=10, ast=10, game="601")) == ["perf_live:601:3136193:q1"]
+        q1 = json.loads(db.scalar(select(StoryEvent.facts_json).where(StoryEvent.dedupe_key == "perf_live:601:3136193:q1")))
+        assert "first quarter" in writer.template_write(q1, "k")["caption"].split("\n\n")[-1].lower()
+        assert scan(live_box(41, 2, "Halftime", reb=12, ast=11, game="601")) == ["perf_live:601:3136193:half"]
+        assert scan(live_box(41, 2, "Halftime", reb=12, ast=11, game="601")) == []          # never a third
+        # Game 2: 40 in the first quarter, 44 at the half: same milestone, not 15 more: one post only.
+        assert scan(live_box(40, 1, "End of 1st", game="602")) == ["perf_live:602:3136193:q1"]
+        rows = detect.record(db, performance.live_events(live_box(44, 2, "Halftime", game="602"), ctx(), CFG, detect._base_facts, now=now), CFG, now=now)
+        assert [(r.status, r.reason) for r in rows] == [("skipped", "Already a live post for him in this game (the half didn't add enough)")]
+        # Game 3: 40 in the first quarter, 55 at the half: 15 more points (and 50): a second post.
+        assert scan(live_box(40, 1, "0:30 - 1st", game="603")) == ["perf_live:603:3136193:q1"]
+        assert scan(live_box(55, 2, "Halftime", game="603")) == ["perf_live:603:3136193:half"]
+        # Game 4: a halftime post first: nothing more during the game.
+        assert scan(live_box(41, 2, "Halftime", game="604")) == ["perf_live:604:3136193:half"]
+        db.commit()
+        # A restart: the same scans again add nothing (kept in the database).
+        for b in (live_box(41, 2, "Halftime", game="604"), live_box(40, 1, "End of 1st", game="602")):
+            assert scan(b) == []
 
 
 # ---------------------------------------------------------

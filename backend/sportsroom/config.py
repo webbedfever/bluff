@@ -40,11 +40,14 @@ DEFAULTS = {
     "night": {"enabled": True, "top": 3, "min_games": 3},
     "writer": "auto",             # auto · anthropic · openai · template
     "x_long_posts": False,        # Bluff's X account has Premium: posts may run past 280 characters
-    "injury_report": {            # one report per game on today's slate (only the two teams in it)
-        "enabled": True, "hours_before_tip": 2, "max_feed_age_min": 30,
+    "injury_report": {            # one report per game on today's slate (only the two teams in it), 3 hours before tip-off
+        "enabled": True, "hours_before_tip": 3, "max_feed_age_min": 30,
     },
-    "player_status": {            # designation changes on game day: every rostered player, each its own post
-        "enabled": True, "report_hold_minutes": 20,   # after a game's report is drafted, its updates wait this long for it
+    "player_status": {            # designation changes on game day: every rostered player, each its own post. Independent
+        "enabled": True,          # of the game's injury report: an update never waits for the report to be posted.
+    },
+    "player_available": {         # "<Player> is available tonight against the <Team>.": only for a player on that game's report
+        "enabled": True,
     },
     "lineups": {"enabled": True},                 # confirmed starting fives (PropLine)
     "tournament": {"enabled": True, "previews": True, "preview_hours_before": 24},              # NBA Cup knockouts, Play-In, playoffs
@@ -55,7 +58,7 @@ DEFAULTS = {
     # waits for approval like any other draft. News from reporters always needs an admin.
     "auto_publish_paused": False,  # Kill Switch: nothing publishes by itself while on (category choices are kept)
     "auto_publish": {
-        "lineups": True, "player_status": True, "injury_reports": True, "tournament": True,
+        "lineups": True, "player_status": True, "player_available": True, "injury_reports": True, "tournament": True,
         "standings": False, "records": False, "performances": False, "team_results": False,
         "multi_game": False, "availability": False,
     },
@@ -65,6 +68,7 @@ DEFAULTS = {
     },
     "availability": {             # injury / return / roster stories from Bluff's roster data
         "enabled": True, "min_ppg": 15, "return_min_missed": 4, "injury_with_game": True,
+        "comeback_min_missed": 5,   # "Back like he never left": only after missing this many games, verified
     },
     "news": {                     # reporter feeds (X API); every item goes through admin approval
         "enabled": False, "min_relevance": 60, "credit": "Per @{handle}", "min_ppg_for_injury": 8,
@@ -104,8 +108,34 @@ def put_setting(db, key, value):
         row.updated_at = utcnow()
 
 
+# One-time changes to settings an admin saved before a default changed (applied once, then remembered).
+MIGRATIONS = (
+    # Injury reports moved from 2 to 3 hours before tip-off. A saved 2 was the old default, not a choice.
+    ("injury_report_3h", lambda c: c.get("injury_report", {}).get("hours_before_tip") == 2,
+     lambda c: c["injury_report"].__setitem__("hours_before_tip", 3)),
+)
+
+
+def _migrate(db, stored):
+    done = set(get_setting(db, "config_migrations", []) or [])
+    todo = [m for m in MIGRATIONS if m[0] not in done]
+    if not todo:
+        return stored
+    for name, applies, apply in todo:
+        if applies(stored):
+            apply(stored)
+        done.add(name)
+    put_setting(db, "config", stored)
+    put_setting(db, "config_migrations", sorted(done))
+    db.flush()
+    return stored
+
+
 def load(db):
-    return _merge(DEFAULTS, get_setting(db, "config", {}))
+    stored = get_setting(db, "config", {}) or {}
+    if stored:
+        stored = _migrate(db, stored)
+    return _merge(DEFAULTS, stored)
 
 
 def save(db, changes):

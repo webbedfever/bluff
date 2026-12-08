@@ -29,7 +29,7 @@ window.BluffTime = {
     : PRODUCTION_API_BASE;
 
   /* ---------- Hash routing between views ---------- */
-  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "matchup", "login", "register", "account",
+  const ROUTES = ["home", "scores", "stats", "groups", "predictions", "login", "register", "account",
     "notifications", "settings", "friends", "following", "stories", "studio", "install", "announcements", "unsubscribe"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
@@ -38,8 +38,9 @@ window.BluffTime = {
   // Team and player pages live under the Stats tab; people's profiles under Friends.
   const NAV_FOR = { teams: "stats", players: "stats", compare: "stats", users: "friends", stories: "home" };
 
-  const views = document.querySelectorAll("[data-view]");
-  const navLinks = document.querySelectorAll("[data-route]");
+  // Pages added later by a feature an account has (js/features.js) register here.
+  const EXTRA_TITLES = {};
+  const extraRoutes = new Set();
   const main = document.getElementById("main");
 
   function showRoute() {
@@ -52,12 +53,14 @@ window.BluffTime = {
 
     const route = isDetail
       ? DETAIL_VIEWS[section]
-      : ROUTES.includes(hash)
+      : ROUTES.includes(hash) || extraRoutes.has(hash)
         ? hash
         : "notfound";
 
     const navRoute = isDetail ? (NAV_FOR[section] || section) : route;
 
+    const views = document.querySelectorAll("[data-view]");
+    const navLinks = document.querySelectorAll("[data-route]");
     views.forEach((view) => {
       view.hidden = view.dataset.view !== route;
     });
@@ -76,7 +79,7 @@ window.BluffTime = {
 
     const title = route === "home"
       ? "Bluff — NBA hub"
-      : `${capitalize(route === "matchup" ? "2K Matchups" : route === "notifications" ? "Inbox" : route)} — Bluff`;
+      : `${capitalize(EXTRA_TITLES[route] || (route === "notifications" ? "Inbox" : route))} — Bluff`;
 
     document.title = title;
     trackPage(section, detail, isDetail);
@@ -103,6 +106,11 @@ window.BluffTime = {
   function capitalize(value) {
     return value.charAt(0).toUpperCase() + value.slice(1);
   }
+
+  window.BluffRoutes = {
+    add(name, title) { extraRoutes.add(name); EXTRA_TITLES[name] = title; showRoute(); },
+    remove(name) { extraRoutes.delete(name); delete EXTRA_TITLES[name]; showRoute(); },
+  };
 
   window.addEventListener("hashchange", () => {
     showRoute();

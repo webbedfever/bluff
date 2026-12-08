@@ -1,6 +1,7 @@
 """Sportsroom round 5: multi-game posts, injury report / status update order, publishing timeliness,
 and the Cup poster date. Historical examples are replayed only inside the test database; nothing here
 reaches X (FakeX records the posts instead) and no public story is created."""
+from tests.conftest import without_closer
 import json
 from datetime import timedelta
 
@@ -65,7 +66,8 @@ def test_multi_game_post_format_and_order():
     d = writer.template_write(f, "k")
     assert d["caption"] == ("Donovan Mitchell over his last 6 games:\n\n"
                             "31 PTS, 5 REB, 8 AST @ ORL\n28 PTS, 4 REB, 6 AST @ ATL\n34 PTS, 6 REB, 5 AST @ DET\n"
-                            "26 PTS, 7 REB, 9 AST @ BOS\n29 PTS, 3 REB, 7 AST @ MIA\n30 PTS, 5 REB, 6 AST @ NYK")
+                            "26 PTS, 7 REB, 9 AST @ BOS\n29 PTS, 3 REB, 7 AST @ MIA\n30 PTS, 5 REB, 6 AST @ NYK\n\n"
+                            "Averaging 29.7 PTS, 5.0 REB, 6.8 AST on 51% FG in that span.\n\nWhat a run 🔥")
     assert " vs" not in d["caption"] and writer.check(d, f, (["Donovan Mitchell"], list(TEAMS.values()))) == []
     assert f["games"][0]["opponent"] == "ORL"                               # most recent first
     # An edit that slips "vs." into a multi-game post is flagged.
@@ -105,7 +107,7 @@ def test_multi_game_post_needs_every_game_complete_and_comes_once():
 def test_other_formats_are_unchanged():
     evs = {e["dedupe_key"]: e for e in detect.detect([dec6()], ctx(avg={}), CFG, {})}
     single = writer.template_write(evs["perf:401937096:3136193"]["facts"], "k")
-    assert single["caption"] == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 5 AST | 14/15 FT"
+    assert without_closer(single["caption"]) == "Devin Booker tonight vs. the Rockets:\n\n31 PTS | 5 AST | 14/15 FT"
     duo = writer.template_write(evs["perf_duo:401937096:3155526:4871144"]["facts"], "k")
     assert duo["caption"].startswith("Alperen Sengun and Dillon Brooks tonight against the Suns:")
 
@@ -226,6 +228,7 @@ def test_live_and_final_posts_dont_repeat_each_other(db_url):
     def live(pts):
         b = dec6("556")
         b["final"] = False
+        b["period"], b["detail"] = 2, "Halftime"
         b["teams"] = {"PHX": [{"id": "3136193", "name": "Devin Booker", "line": {**dec6()["teams"]["PHX"][0]["line"], "pts": pts}}]}
         return b
     def final(pts):
@@ -322,7 +325,9 @@ def test_changes_before_the_report_window_go_into_the_report(db_url, monkeypatch
         assert db.scalars(select(Story).where(Story.kind == "player_status")).all() == []
 
 
-def test_status_update_waits_for_its_report_then_never_duplicates(db_url, monkeypatch):
+def test_status_update_goes_out_without_waiting_for_its_report_and_never_duplicates(db_url, monkeypatch):
+    """Report and updates are independent posts: an update is never held back because the game's
+    injury report hasn't been posted (here it's waiting for an admin)."""
     from tests.test_sportsroom_live import NOW
     db_module.init_db(db_url)
     x = FakeX(monkeypatch)
@@ -330,25 +335,18 @@ def test_status_update_waits_for_its_report_then_never_duplicates(db_url, monkey
         config.save(db, {"auto_publish": {"injury_reports": False}})
         db.commit()
         run_scan(db, BASE, NOW)
+        assert {r.status for r in db.scalars(select(Story).where(Story.kind == "matchup_injury_report"))} == {"draft"}
         out = dict(BASE, SAS=[espn_row("41", "Victor Wembanyama", "Out", "Calf")])
         run_scan(db, out, NOW + timedelta(minutes=5))
-        assert db.scalars(select(Story).where(Story.kind == "player_status")).all() == []   # waiting
-        # The report is rejected: the update goes on its own right away.
-        for r in db.scalars(select(Story).where(Story.kind == "matchup_injury_report")):
-            r.status = "rejected"
-        db.commit()
-        service.draft_pending(db)
-        db.commit()
         upd = db.scalars(select(Story).where(Story.kind == "player_status")).one()
         assert upd.status == "published" and len(x.posts) == 1
         run_scan(db, out, NOW + timedelta(minutes=15))                                        # same feed again
         assert len(db.scalars(select(Story).where(Story.kind == "player_status")).all()) == 1 and len(x.posts) == 1
 
 
-def test_no_report_at_all_never_holds_an_update(db_url):
-    db_module.init_db(db_url)
-    with db_module.SessionLocal() as db:
-        assert service.waiting_for_report(db, "123", CFG) is False
+def test_no_report_hold_exists_anymore():
+    assert not hasattr(service, "waiting_for_report") and "report_hold_minutes" not in CFG["player_status"]
+    assert CFG["injury_report"]["hours_before_tip"] == 3
 
 
 # ---------------------------------------------------------
@@ -396,17 +394,3 @@ def test_report_goes_before_its_updates_even_found_in_the_same_scan(db_url, monk
         monkeypatch.setattr(service, "auto_publish", lambda *a, **k: None)
         service.draft_pending(db)
         assert order[0] == "matchup_injury_report"
-
-
-def test_update_waits_for_a_report_found_but_not_drafted_yet(db_url):
-    db_module.init_db(db_url)
-    with db_module.SessionLocal() as db:
-        db.add(StoryEvent(dedupe_key="matchup_injuries:g2", kind="matchup_injury_report", score=95, game_id="g2",
-                          facts_json="{}", status="new"))
-        db.commit()
-        assert service.waiting_for_report(db, "g2", CFG) is True
-        later = utcnow() + timedelta(minutes=CFG["player_status"]["report_hold_minutes"] + 1)
-        assert service.waiting_for_report(db, "g2", CFG, now=later) is False          # never held for long
-        db.scalar(select(StoryEvent)).status = "skipped"                               # the report won't come
-        db.commit()
-        assert service.waiting_for_report(db, "g2", CFG) is False
