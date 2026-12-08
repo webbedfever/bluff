@@ -41,31 +41,44 @@ def get_team_info(target_id):
             return name, data
     return None, None
 
-selection = input("Restrictions? (y/n): ").strip().lower()
 
-team1_id = random.randint(1, 30)
-name1, data1 = get_team_info(team1_id)
+def roll(balanced, rng=random):
+    """The same draw as the command-line version below: a random first team, then a different second
+    team (the same tier when balanced). Returns (name1, data1, name2, data2)."""
+    team1_id = rng.randint(1, 30)
+    name1, data1 = get_team_info(team1_id)
+    allowed_ids = [data["id"] for data in teams.values()
+                   if data["id"] != team1_id and (not balanced or data["tier"] == data1["tier"])]
+    name2, data2 = get_team_info(rng.choice(allowed_ids))
+    return name1, data1, name2, data2
 
-if selection == "y":
-  allowed_ids = [
-      data["id"]
-      for data in teams.values()
-      if data["tier"] == data1["tier"] and data["id"] != team1_id
-  ]
-  team2_id = random.choice(allowed_ids)
-else:
-  allowed_ids = [
-      data["id"] for data in teams.values() if data["id"] != team1_id
-  ]
-  team2_id = random.choice(allowed_ids)
 
-name2, data2 = get_team_info(team2_id)
+if __name__ == "__main__":
+    selection = input("Restrictions? (y/n): ").strip().lower()
 
-# for dramatic effect
-print("Rolling...")
-time.sleep(1.5)
-print(name1)
-time.sleep(1)
-print("vs")
-time.sleep(2)
-print(name2)
+    team1_id = random.randint(1, 30)
+    name1, data1 = get_team_info(team1_id)
+
+    if selection == "y":
+      allowed_ids = [
+          data["id"]
+          for data in teams.values()
+          if data["tier"] == data1["tier"] and data["id"] != team1_id
+      ]
+      team2_id = random.choice(allowed_ids)
+    else:
+      allowed_ids = [
+          data["id"] for data in teams.values() if data["id"] != team1_id
+      ]
+      team2_id = random.choice(allowed_ids)
+
+    name2, data2 = get_team_info(team2_id)
+
+    # for dramatic effect
+    print("Rolling...")
+    time.sleep(1.5)
+    print(name1)
+    time.sleep(1)
+    print("vs")
+    time.sleep(2)
+    print(name2)

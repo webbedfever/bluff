@@ -52,7 +52,7 @@
   function notificationsHTML() {
     const p = st.prefs;
     if (!p) return `<section class="g-panel acct-panel"><p class="g-muted">${esc(st.error || "Loading…")}</p></section>`;
-    const channels = p.channels;
+    const channels = p.channels.filter((c) => c.key !== "sms");     // no text messages on the website
     const groups = [];
     p.categories.forEach((c) => { let g = groups.find((x) => x.name === c.group); if (!g) groups.push(g = { name: c.group, items: [] }); g.items.push(c); });
     const head = `<tr><th scope="col">Category</th>${channels.map((c) => `<th scope="col">${esc(c.label)}${c.available ? "" : `<small>${esc(c.note || "Not available")}</small>`}</th>`).join("")}</tr>`;
@@ -68,7 +68,7 @@
       <div class="g-panel__head"><h2 class="g-panel__title">Notification settings</h2></div>
       <p class="acct-hint">Choose what you hear about and where. Your <a class="text-link" href="#notifications">Inbox</a> keeps what you received. Alerts for one team or player are picked with the bell on their page or in <a class="text-link" href="#following">Following</a>; following alone doesn't turn any on.</p>
       <div class="ns-wrap"><table class="ns-table">${head}${rows}</table></div>
-      <p class="acct-hint">Push and text messages are for Announcements only, and need this device's push turned on or a confirmed phone number (below). Announcement emails are off until you turn them on. Email goes to your verified address.</p>
+      <p class="acct-hint">Push is for Announcements only and needs push turned on for this device (below). Announcement emails are off until you turn them on. Email goes to your verified address.</p>
     </section>
     <div id="deliveryPanels"></div>
     <section class="g-panel acct-panel">

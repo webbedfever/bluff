@@ -2846,6 +2846,8 @@ app.include_router(groups_router)
 import announcements as announcements_module  # noqa: E402
 import referrals as referrals_module  # noqa: E402
 app.include_router(referrals_module.router)
+import matchups as matchups_module  # noqa: E402
+app.include_router(matchups_module.router)
 app.include_router(announcements_module.router)
 app.include_router(predictions_router)
 app.include_router(game_updates.router)

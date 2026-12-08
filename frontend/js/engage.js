@@ -1,10 +1,10 @@
 /* Bluff — referrals, announcements and how people are reached.
- *   #invite            Invite Friends: your code and link, 5 text invites, results
+ *   Friends page       your referral code and link, under Add a friend (#invite now opens #friends)
  *   #register          fills in a friend's code from ?ref= (links look like /?ref=ABCD2345#register)
  *   #announcements     admins: write once, pick channels, preview, send; history and results
  *   #announcements/<id> anyone who received it: read the whole announcement
  *   #unsubscribe?u=&k=  the link in announcement emails (no sign-in needed)
- *   Settings            "Push on this device" and "Text messages" panels (filled into #deliveryPanels)
+ *   Settings            the "Push on this device" panel (filled into #deliveryPanels)
  * Every rule (limits, admin-only, consent) is enforced by the server; this file only shows it. */
 (function () {
   "use strict";
@@ -52,91 +52,53 @@
   document.addEventListener("change", (e) => { if (e.target.id === "registerReferral") fillRegister(); });
 
   /* =========================================================
-     #invite — Invite Friends
+     Friends page: your referral code (under "Add a friend")
      ========================================================= */
-  const inv = { data: null, error: "", busy: false };
-  const inviteRoot = document.getElementById("inviteRoot");
+  const inv = { data: null, error: "", loading: false };
 
-  async function loadInvite() {
+  async function loadReferral() {
+    if (inv.loading) return;
+    inv.loading = true;
     try { inv.data = await auth().api("/api/referrals/me"); inv.error = ""; } catch (e) { inv.error = e.message; }
-    renderInvite();
+    inv.loading = false;
+    renderReferral();
   }
 
-  function renderInvite() {
-    if (!inviteRoot || route()[0] !== "invite") return;
+  function renderReferral() {
+    const box = document.getElementById("friendsReferral");
+    if (!box) return;
     const a = auth();
-    const tabs = a && a.accountTabsHTML ? a.accountTabsHTML("invite") : "";
-    if (!a || !a.signedIn) {
-      inviteRoot.innerHTML = `<h1 class="page-title">Invite Friends</h1><p class="page-lede">Log in to get your referral link.</p><div class="btn-row"><a class="btn btn--accent" href="#login">Log in</a></div>`;
-      return;
-    }
+    if (!a || !a.signedIn) { box.innerHTML = ""; return; }
     const d = inv.data;
-    if (!d) { inviteRoot.innerHTML = `<h1 class="page-title">Invite Friends</h1>${tabs}<p class="g-muted">${esc(inv.error || "Loading…")}</p>`; return; }
-    const left = d.invites_max - d.invites_used;
-    const canText = a.verified && left > 0;
+    if (!d) { box.innerHTML = `<section class="g-panel fr-panel ref-panel"><div class="g-panel__head"><h2 class="g-panel__title">Invite friends to Bluff</h2></div><p class="g-muted g-small">${esc(inv.error || "Loading…")}</p></section>`; return; }
     const statusClass = { rewarded: "is-ok", pending: "", not_rewarded: "is-off" };
     const hist = d.history.length ? `<ul class="acct-history ref-history">${d.history.map((h) => `<li>
         <span><b>@${esc(h.username)}</b><small>Joined ${esc(new Date(h.joined_at).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}</small></span>
         <span class="acct-badge ${statusClass[h.status] || ""}">${esc(h.status === "rewarded" ? `+${d.rewards.referrer} CR` : h.status === "pending" ? "Pending" : "No reward")}</span>
-        <span class="ref-history__why">${esc(h.status === "not_rewarded" && h.reason ? h.reason : h.label)}</span></li>`).join("")}</ul>`
-      : `<p class="g-muted g-small">No one has joined with your code yet.</p>`;
-    inviteRoot.innerHTML = `
-      <h1 class="page-title">Invite Friends</h1>
-      <p class="page-lede">Bring friends to Bluff and go head-to-head in a Group. When a friend signs up with your code and verifies their email, you get <b>${d.rewards.referrer} credits</b> and they get <b>${d.rewards.referred}</b>.</p>
-      ${tabs}
-      <div class="acct-grid">
-        <div class="acct-col">
-          <section class="g-panel acct-panel ref-card">
-            <div class="g-panel__head"><h2 class="g-panel__title">Your referral code</h2></div>
-            <div class="ref-code"><b class="acct-code" id="refCode">${esc(d.code)}</b>
-              <button class="btn btn--ghost btn--sm" type="button" data-ref="copy-code"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy code</button></div>
-            <label class="acct-label" for="refLink">Your link</label>
-            <div class="acct-inline"><input class="acct-input" id="refLink" value="${esc(d.link)}" readonly>
-              <button class="btn btn--ghost" type="button" data-ref="copy-link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Copy link</button></div>
-            <h3 class="acct-subhead">Text a friend</h3>
-            <p class="acct-hint">Opens your phone's Messages app with an invite ready to send. <b>Each tap uses one of your ${d.invites_max} text invites</b>, even if you don't send the text: Bluff can't see your messages, so it can't tell whether you did. Copying your link is unlimited.</p>
-            <button class="btn btn--accent ref-sms" type="button" data-ref="sms" ${canText && !inv.busy ? "" : "disabled"}>
-              ${a.verified ? (left > 0 ? `Text a friend · ${left} left` : "No text invites left") : "Verify your email to send invites"}</button>
-            ${inv.error ? `<p class="form-error" role="alert">${esc(inv.error)}</p>` : ""}
-            ${d.invited_by ? `<p class="acct-hint">You joined with @${esc(d.invited_by.username)}'s code.</p>` : ""}
-          </section>
+        <span class="ref-history__why">${esc(h.status === "not_rewarded" && h.reason ? h.reason : h.label)}</span></li>`).join("")}</ul>` : "";
+    box.innerHTML = `<section class="g-panel fr-panel ref-panel" aria-labelledby="refTitle">
+        <div class="g-panel__head"><h2 class="g-panel__title" id="refTitle">Invite friends to Bluff</h2>
+          <span class="g-muted g-small">${d.successful}/${d.successful_max} joined</span></div>
+        <p class="acct-hint">When a friend signs up with your code and verifies their email, you get <b>${d.rewards.referrer} credits</b> and they get <b>${d.rewards.referred}</b>.</p>
+        <div class="ref-code"><b class="acct-code" id="refCode">${esc(d.code)}</b>
+          <button class="btn btn--ghost btn--sm" type="button" data-ref="copy-code"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy code</button></div>
+        <div class="acct-inline"><input class="acct-input" id="refLink" value="${esc(d.link)}" readonly aria-label="Your referral link">
+          <button class="btn btn--ghost" type="button" data-ref="copy-link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Copy link</button></div>
+        <div class="ref-stats">
+          <span><b>${d.successful}<small>/${d.successful_max}</small></b>Friends joined</span>
+          <span><b>${Number(d.credits_earned).toLocaleString()}</b>Credits earned</span>
         </div>
-        <div class="acct-col">
-          <section class="g-panel acct-panel">
-            <div class="g-panel__head"><h2 class="g-panel__title">Your results</h2></div>
-            <div class="ref-stats">
-              <span><b>${d.invites_used}<small>/${d.invites_max}</small></b>Text invites used</span>
-              <span><b>${d.successful}<small>/${d.successful_max}</small></b>Successful referrals</span>
-              <span><b>${Number(d.credits_earned).toLocaleString()}</b>Credits earned</span>
-            </div>
-            ${d.pending ? `<p class="acct-hint">${d.pending} friend${d.pending === 1 ? " has" : "s have"} joined and still need${d.pending === 1 ? "s" : ""} to verify their email.</p>` : ""}
-            <h3 class="acct-subhead">Friends who joined</h3>
-            ${hist}
-            <p class="acct-hint">Up to ${d.successful_max} successful referrals per account. Each new account can use one code, only while signing up.</p>
-          </section>
-        </div>
-      </div>`;
+        ${d.pending ? `<p class="acct-hint">${d.pending} friend${d.pending === 1 ? " has" : "s have"} joined and still need${d.pending === 1 ? "s" : ""} to verify their email.</p>` : ""}
+        ${hist}
+        ${d.invited_by ? `<p class="acct-hint">You joined with @${esc(d.invited_by.username)}'s code.</p>` : ""}
+      </section>`;
   }
 
-  document.addEventListener("click", async (e) => {
+  document.addEventListener("click", (e) => {
     const el = e.target.closest("[data-ref]");
     if (!el || !inv.data) return;
-    const what = el.dataset.ref;
-    if (what === "copy-code") copy(inv.data.code, "Code");
-    else if (what === "copy-link") copy(inv.data.link, "Link");
-    else if (what === "sms") {
-      const left = inv.data.invites_max - inv.data.invites_used;
-      if (!confirm(`This uses 1 of your ${left} remaining text invites, whether or not you send the text. Open Messages?`)) return;
-      inv.busy = true; renderInvite();
-      try {
-        const r = await auth().api("/api/referrals/invites", { method: "POST" });
-        inv.data.invites_used = r.invites_used;
-        const link = document.createElement("a");     // the phone's own Messages app, with the text filled in
-        link.href = r.sms_url;
-        link.click();
-      } catch (err) { inv.error = err.message; }
-      inv.busy = false; renderInvite();
-    }
+    if (el.dataset.ref === "copy-code") copy(inv.data.code, "Code");
+    else if (el.dataset.ref === "copy-link") copy(inv.data.link, "Link");
   });
 
   /* =========================================================
@@ -230,7 +192,6 @@
         <div class="ann-preview__inbox"><span class="pav pav--md pav--icon"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></span>
           <span><b>${esc(p.title)}</b><span>${esc(p.body.slice(0, 160))}${p.body.length > 160 ? "…" : ""}</span><small>Announcement · now</small></span></div>
         ${p.channels.includes("push") ? `<p class="acct-hint"><b>Push:</b> ${esc(p.push.title)} — ${esc(p.push.body)}</p>` : ""}
-        ${p.channels.includes("sms") ? `<p class="acct-hint"><b>Text:</b> ${esc(p.sms)}</p>` : ""}
         <ul class="ann-reach">${p.channels.map((c) => `<li><span>${esc(CH_LABEL[c])}</span><b>${p.reach[c]} of ${p.audience}</b></li>`).join("")}</ul>
         ${Object.keys(p.unavailable || {}).length ? `<p class="form-error">${esc(Object.values(p.unavailable).join(" "))}</p>` : ""}
         <div class="btn-row"><button class="btn btn--accent" type="button" data-ann="send" ${ann.busy ? "disabled" : ""}>Send to ${p.audience} ${p.audience === 1 ? "person" : "people"}</button>
@@ -260,7 +221,7 @@
               <input class="acct-input" name="usernames" placeholder="Usernames, e.g. Carlos, Caleb" value="${esc(v.usernames)}" ${v.audience === "users" ? "" : "hidden"}>
               <label class="ann-radio"><input type="checkbox" name="include_admins" ${v.include_admins ? "checked" : ""}> Include admin accounts</label>
             </fieldset>
-            <fieldset class="ann-fs"><legend>Send through</legend>${["inbox", "email", "sms", "push"].map(box).join("")}</fieldset>
+            <fieldset class="ann-fs"><legend>Send through</legend>${["inbox", "email", "push"].map(box).join("")}</fieldset>
             ${ann.error ? `<p class="form-error" role="alert">${esc(ann.error)}</p>` : ""}
             <button class="btn btn--accent" type="submit" ${ann.busy ? "disabled" : ""}>Preview</button>
           </form>
@@ -354,7 +315,7 @@
   /* =========================================================
      Settings: push on this device, and text messages
      ========================================================= */
-  const dl = { push: null, devices: [], sms: null, busy: false, error: "", codeSent: false };
+  const dl = { push: null, devices: [], busy: false, error: "" };
   const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const standalone = () => (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
   const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -375,8 +336,8 @@
     const a = auth();
     if (!a || !a.verified) return;
     try {
-      const [devices, sms] = await Promise.all([a.api("/api/push/subscriptions"), a.api("/api/sms")]);
-      dl.push = devices; dl.devices = devices.devices; dl.sms = sms;
+      const devices = await a.api("/api/push/subscriptions");
+      dl.push = devices; dl.devices = devices.devices;
       const sub = await currentSubscription().catch(() => null);
       dl.here = Boolean(sub);
     } catch (e) { dl.error = e.message; }
@@ -404,32 +365,10 @@
       <p class="acct-hint">Turning push off never affects your Inbox.</p></section>`;
   }
 
-  function smsHTML() {
-    const s = dl.sms;
-    let body;
-    if (!s) body = `<p class="g-muted g-small">Loading…</p>`;
-    else if (!s.available) body = `<p class="acct-hint">Text messages aren't available on Bluff yet.</p>`;
-    else if (s.status === "active") {
-      body = `<div class="acct-row ns-block"><span><b>Texts on: ${esc(s.phone)}</b><small>Announcements only. Reply STOP to any text, or turn them off here.</small></span>
-        <button class="btn btn--ghost" type="button" data-dl="sms-stop">Stop texts</button></div>`;
-    } else if (s.status === "pending" && dl.codeSent) {
-      body = `<form class="acct-inline" data-dl-form="sms-confirm" novalidate><input class="acct-input acct-input--code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" aria-label="Code from the text">
-        <button class="btn btn--accent" type="submit">Confirm</button></form><p class="acct-hint">We texted a code to ${esc(s.phone)}.</p>`;
-    } else {
-      body = `<form class="sms-optin" data-dl-form="sms-start" novalidate>
-          <label class="field"><span>Mobile number (US)</span><input class="acct-input" name="phone" type="tel" autocomplete="tel" placeholder="(901) 555-0123" value="${esc(dl.phone || "")}"></label>
-          <label class="sms-consent"><input type="checkbox" name="agree" ${dl.agree ? "checked" : ""}> <span>${esc(s.consent_text)}</span></label>
-          <button class="btn btn--accent" type="submit">Text me a code</button></form>
-        ${s.status === "opted_out" ? `<p class="acct-hint">You stopped texts. You can opt in again above.</p>` : ""}`;
-    }
-    return `<section class="g-panel acct-panel"><div class="g-panel__head"><h2 class="g-panel__title">Text messages</h2></div>${body}
-      ${dl.error ? `<p class="form-error" role="alert">${esc(dl.error)}</p>` : ""}</section>`;
-  }
-
   function renderDelivery() {
     const box = document.getElementById("deliveryPanels");
     if (!box) return;
-    box.innerHTML = pushHTML() + smsHTML();
+    box.innerHTML = pushHTML();
   }
 
   async function pushOn() {
@@ -461,33 +400,10 @@
       if (what === "push-on") { await pushOn(); toast("Push notifications are on for this device."); }
       else if (what === "push-off") { await pushOff(); toast("Push is off for this device. Your Inbox is unchanged."); }
       else if (what === "push-test") { const r = await auth().api("/api/push/test", { method: "POST" }); toast(`Test sent to ${r.sent} of ${r.devices} device${r.devices === 1 ? "" : "s"}.`); }
-      else if (what === "sms-stop") { dl.sms = await auth().api("/api/sms/stop", { method: "POST" }); toast("Texts stopped."); }
     } catch (err) { dl.error = err.message; }
     dl.busy = false;
     await loadDelivery();
     window.dispatchEvent(new CustomEvent("bluff:account-changed"));
-  });
-
-  document.addEventListener("submit", async (e) => {
-    const form = e.target.closest("[data-dl-form]");
-    if (!form) return;
-    e.preventDefault();
-    const f = new FormData(form);
-    dl.error = "";
-    try {
-      if (form.dataset.dlForm === "sms-start") {
-        dl.phone = String(f.get("phone") || ""); dl.agree = Boolean(f.get("agree"));      // kept if the form is shown again
-        if (!f.get("agree")) throw new Error("Check the box to agree to receive texts.");
-        dl.sms = await auth().api("/api/sms/start", { method: "POST", body: { phone: String(f.get("phone") || ""), agree: true } });
-        dl.codeSent = true;
-      } else {
-        dl.sms = await auth().api("/api/sms/confirm", { method: "POST", body: { code: String(f.get("code") || "") } });
-        dl.codeSent = false;
-        toast("Texts are on for announcements.");
-        window.dispatchEvent(new CustomEvent("bluff:account-changed"));
-      }
-    } catch (err) { dl.error = err.message; }
-    renderDelivery();
   });
 
   /* =========================================================
@@ -503,7 +419,7 @@
     const [r, id] = route();
     adminMenu();
     if (r === "register") fillRegister();
-    if (r === "invite") { renderInvite(); if (auth() && auth().signedIn) loadInvite(); }
+    if (r === "invite") { location.replace("#friends"); return; }        // the old Invite page lives on Friends now
     if (r === "announcements") {
       if (id) loadReader(id);
       else { renderAnnouncements(); if (auth() && auth().user && auth().user.is_admin) loadAdmin(); }
@@ -513,6 +429,8 @@
   window.addEventListener("hashchange", onRoute);
   window.addEventListener("bluff:auth", onRoute);
   window.addEventListener("bluff:settings-rendered", () => { renderDelivery(); if (!dl.push) loadDelivery(); });
+  window.addEventListener("bluff:friends-rendered", () => { renderReferral(); if (!inv.data && auth() && auth().signedIn) loadReferral(); });
+  window.addEventListener("bluff:account-changed", () => { inv.data = null; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onRoute); else onRoute();
   // The account tabs scroll sideways on phones: keep the current one in view (Invite is near the end).
   let tabsQueued = false;

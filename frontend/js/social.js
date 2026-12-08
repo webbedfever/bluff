@@ -180,7 +180,35 @@
     return icon;
   }
 
+  /* ---------- Article previews (their own template: css/inbox-preview.css) ----------
+     News alerts carry the article's own picture, often a wide graphic (two team logos on split
+     colors). It's shown whole at 16:9 beside the headline instead of being cropped into a square
+     avatar. This is only for the Inbox; story posters and other graphics are separate. */
+  const ARTICLE_KINDS = { team_news: "Team news", player_news: "Player news" };
+  const isArticle = (n) => /^https:\/\//.test(String(n.image || "")) && !n.actor && !n.action;
+  function sourceOf(link) {
+    try { const h = new URL(link).hostname.replace(/^www\./, ""); return /espn\./.test(h) ? "ESPN" : h; } catch (e) { return ""; }
+  }
+  function articleHTML(n, { compact = false } = {}) {
+    const open = n.link ? `data-nt="open" data-href="${esc(n.link)}" role="link" tabindex="0"` : "";
+    const kicker = [ARTICLE_KINDS[n.category] || "Article", sourceOf(n.link)].filter(Boolean).join(" · ");
+    return `<li class="nt nt--article${n.read ? "" : " is-unread"}${compact ? " nt--compact" : ""}" data-nid="${n.id}">
+      <div class="nt__main ibx-preview" ${open}>
+        <span class="ibx-preview__media"><img src="${esc(n.image)}" alt="" loading="lazy" decoding="async"
+          onerror="this.parentNode.classList.add('is-missing');this.remove()"></span>
+        <span class="ibx-preview__text">
+          <span class="ibx-preview__kicker">${esc(kicker)}</span>
+          <b class="ibx-preview__title">${esc(n.title)}</b>
+          ${n.body && !compact ? `<span class="ibx-preview__desc">${esc(n.body)}</span>` : ""}
+          <time class="ibx-preview__time" datetime="${esc(n.created_at)}">${esc(ago(n.created_at))}</time>
+        </span>
+      </div>
+      ${!compact ? `<button class="nt__dismiss" type="button" data-nt="dismiss" data-nid="${n.id}" aria-label="Remove from Inbox" title="Remove">×</button>` : ""}
+    </li>`;
+  }
+
   function itemHTML(n, { compact = false } = {}) {
+    if (isArticle(n)) return articleHTML(n, { compact });
     const a = n.action;
     const pending = a && a.status === "pending";
     const statusText = a && !pending ? { accepted: "Accepted", declined: "Declined", expired: "Expired", canceled: "Canceled" }[a.status] || a.status : "";

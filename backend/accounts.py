@@ -170,6 +170,12 @@ def _profile_bits(db, user):
             "pictures_enabled": headshots.moderation_mode() is not None}
 
 
+def _features(db, user):
+    """Features unlocked for this account (e.g. "2k_matchups")."""
+    import matchups
+    return matchups.features(db, user.id)
+
+
 def user_payload(db, user):
     available_at = credits.daily_reward_available_at(user)
     now = utcnow()
@@ -196,6 +202,7 @@ def user_payload(db, user):
         "unread_notifications": unread or 0,
         **_profile_bits(db, user),
         "is_admin": is_admin(user),
+        "features": _features(db, user),
         "server_time": iso(now),
     }
 

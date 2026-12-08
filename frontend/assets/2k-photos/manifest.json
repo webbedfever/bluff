@@ -1,0 +1,460 @@
+{
+ "_about": "Player cutouts for NBA 2K Matchups, by team (the same slugs as assets/logos). faces: which way the player looks (left, right or front); the matchup prefers players who face the middle. Add a photo: put a transparent WebP/PNG in the team's folder and add a line here (or run tools/2k-photos/process.py).",
+ "teams": {
+  "atlanta-hawks": [
+   {
+    "file": "jalen-johnson.webp",
+    "player": "Jalen Johnson",
+    "faces": "right"
+   }
+  ],
+  "boston-celtics": [
+   {
+    "file": "jayson-tatum.webp",
+    "player": "Jayson Tatum",
+    "faces": "front"
+   },
+   {
+    "file": "paul-george.webp",
+    "player": "Paul George",
+    "faces": "left"
+   }
+  ],
+  "brooklyn-nets": [
+   {
+    "file": "julius-randle.webp",
+    "player": "Julius Randle",
+    "faces": "left"
+   },
+   {
+    "file": "michael-porter-jr.webp",
+    "player": "Michael Porter Jr.",
+    "faces": "front"
+   }
+  ],
+  "charlotte-hornets": [
+   {
+    "file": "brandon-miller.webp",
+    "player": "Brandon Miller",
+    "faces": "left"
+   },
+   {
+    "file": "naz-reid.webp",
+    "player": "Naz Reid",
+    "faces": "right"
+   }
+  ],
+  "chicago-bulls": [
+   {
+    "file": "caleb-wilson.webp",
+    "player": "Caleb Wilson",
+    "faces": "left"
+   },
+   {
+    "file": "josh-giddey.webp",
+    "player": "Josh Giddey",
+    "faces": "right"
+   },
+   {
+    "file": "matas-buzelis.webp",
+    "player": "Matas Buzelis",
+    "faces": "left"
+   }
+  ],
+  "cleveland-cavaliers": [
+   {
+    "file": "donovan-mitchell.webp",
+    "player": "Donovan Mitchell",
+    "faces": "front"
+   },
+   {
+    "file": "james-harden.webp",
+    "player": "James Harden",
+    "faces": "front"
+   },
+   {
+    "file": "jarett-allen.webp",
+    "player": "Jarett Allen",
+    "faces": "front"
+   }
+  ],
+  "dallas-mavericks": [
+   {
+    "file": "cooper-flagg.webp",
+    "player": "Cooper Flagg",
+    "faces": "front"
+   },
+   {
+    "file": "kyrie-irving.webp",
+    "player": "Kyrie Irving",
+    "faces": "front"
+   }
+  ],
+  "denver-nuggets": [
+   {
+    "file": "aaron-gordon.webp",
+    "player": "Aaron Gordon",
+    "faces": "left"
+   },
+   {
+    "file": "jamal-murray.webp",
+    "player": "Jamal Murray",
+    "faces": "right"
+   },
+   {
+    "file": "nikola-jokic.webp",
+    "player": "Nikola Jokic",
+    "faces": "front"
+   }
+  ],
+  "detroit-pistons": [
+   {
+    "file": "cade-cunningham.webp",
+    "player": "Cade Cunningham",
+    "faces": "front"
+   },
+   {
+    "file": "jalen-duren.webp",
+    "player": "Jalen Duren",
+    "faces": "front"
+   }
+  ],
+  "golden-state-warriors": [
+   {
+    "file": "draymond-green.webp",
+    "player": "Draymond Green",
+    "faces": "front"
+   },
+   {
+    "file": "jimmy-butler.webp",
+    "player": "Jimmy Butler",
+    "faces": "right"
+   },
+   {
+    "file": "steph-curry.webp",
+    "player": "Stephen Curry",
+    "faces": "front"
+   },
+   {
+    "file": "yaxel-lendeborg.webp",
+    "player": "Yaxel Lendeborg",
+    "faces": "left"
+   }
+  ],
+  "houston-rockets": [
+   {
+    "file": "alperen-sengun.webp",
+    "player": "Alperen Sengun",
+    "faces": "front"
+   },
+   {
+    "file": "amen-thompson.webp",
+    "player": "Amen Thompson",
+    "faces": "front"
+   },
+   {
+    "file": "kevin-durant.webp",
+    "player": "Kevin Durant",
+    "faces": "front"
+   }
+  ],
+  "indiana-pacers": [
+   {
+    "file": "pascal-siakam.webp",
+    "player": "Pascal Siakam",
+    "faces": "left"
+   },
+   {
+    "file": "tyrese-haliburton.webp",
+    "player": "Tyrese Haliburton",
+    "faces": "front"
+   }
+  ],
+  "los-angeles-clippers": [
+   {
+    "file": "brandon-ingram.webp",
+    "player": "Brandon Ingram",
+    "faces": "front"
+   },
+   {
+    "file": "darius-garland.webp",
+    "player": "Darius Garland",
+    "faces": "left"
+   }
+  ],
+  "los-angeles-lakers": [
+   {
+    "file": "austin-reaves.webp",
+    "player": "Austin Reaves",
+    "faces": "front"
+   },
+   {
+    "file": "luka-doncic.webp",
+    "player": "Luka Doncic",
+    "faces": "right"
+   }
+  ],
+  "memphis-grizzlies": [
+   {
+    "file": "cam-spencer.webp",
+    "player": "Cam Spencer",
+    "faces": "front"
+   },
+   {
+    "file": "cameron-boozer.webp",
+    "player": "Cameron Boozer",
+    "faces": "front"
+   },
+   {
+    "file": "cedric-coward.webp",
+    "player": "Cedric Coward",
+    "faces": "front"
+   },
+   {
+    "file": "ty-jerome.webp",
+    "player": "Ty Jerome",
+    "faces": "left"
+   },
+   {
+    "file": "zach-edey.webp",
+    "player": "Zach Edey",
+    "faces": "front"
+   }
+  ],
+  "miami-heat": [
+   {
+    "file": "bam-adebayo.webp",
+    "player": "Bam Adebayo",
+    "faces": "front"
+   },
+   {
+    "file": "giannis-antetokounmpo.webp",
+    "player": "Giannis Antetokounmpo",
+    "faces": "front"
+   }
+  ],
+  "milwaukee-bucks": [
+   {
+    "file": "tyler-herro.webp",
+    "player": "Tyler Herro",
+    "faces": "left"
+   }
+  ],
+  "minnesota-timberwolves": [
+   {
+    "file": "anthony-edwards.webp",
+    "player": "Anthony Edwards",
+    "faces": "front"
+   },
+   {
+    "file": "jaden-mcdaniels.webp",
+    "player": "Jaden McDaniels",
+    "faces": "front"
+   },
+   {
+    "file": "lamelo-ball.webp",
+    "player": "LaMelo Ball",
+    "faces": "front"
+   },
+   {
+    "file": "rudy-gobert.webp",
+    "player": "Rudy Gobert",
+    "faces": "front"
+   }
+  ],
+  "new-orleans-pelicans": [
+   {
+    "file": "zion-williamson.webp",
+    "player": "Zion Williamson",
+    "faces": "left"
+   }
+  ],
+  "new-york-knicks": [
+   {
+    "file": "jalen-brunson.webp",
+    "player": "Jalen Brunson",
+    "faces": "right"
+   },
+   {
+    "file": "josh-hart.webp",
+    "player": "Josh Hart",
+    "faces": "front"
+   },
+   {
+    "file": "karl-anthony-towns.webp",
+    "player": "Karl-Anthony Towns",
+    "faces": "front"
+   },
+   {
+    "file": "og-anunoby.webp",
+    "player": "OG Anunoby",
+    "faces": "front"
+   }
+  ],
+  "oklahoma-city-thunder": [
+   {
+    "file": "chet-holmgren.webp",
+    "player": "Chet Holmgren",
+    "faces": "left"
+   },
+   {
+    "file": "jalen-williams.webp",
+    "player": "Jalen Williams",
+    "faces": "front"
+   },
+   {
+    "file": "shai-gilgeous-alexander.webp",
+    "player": "Shai Gilgeous-Alexander",
+    "faces": "right"
+   }
+  ],
+  "orlando-magic": [
+   {
+    "file": "desmond-bane.webp",
+    "player": "Desmond Bane",
+    "faces": "right"
+   },
+   {
+    "file": "franz-wagner.webp",
+    "player": "Franz Wagner",
+    "faces": "front"
+   },
+   {
+    "file": "paolo-banchero.webp",
+    "player": "Paolo Banchero",
+    "faces": "front"
+   }
+  ],
+  "philadelphia-76ers": [
+   {
+    "file": "jaylen-brown.webp",
+    "player": "Jaylen Brown",
+    "faces": "front"
+   },
+   {
+    "file": "joel-embiid.webp",
+    "player": "Joel Embiid",
+    "faces": "front"
+   },
+   {
+    "file": "lebron-james.webp",
+    "player": "LeBron James",
+    "faces": "front"
+   },
+   {
+    "file": "tyrese-maxey.webp",
+    "player": "Tyrese Maxey",
+    "faces": "left"
+   },
+   {
+    "file": "vj-edgecomb.webp",
+    "player": "VJ Edgecomb",
+    "faces": "front"
+   }
+  ],
+  "phoenix-suns": [
+   {
+    "file": "devin-booker.webp",
+    "player": "Devin Booker",
+    "faces": "front"
+   },
+   {
+    "file": "dillon-brooks.webp",
+    "player": "Dillon Brooks",
+    "faces": "front"
+   }
+  ],
+  "portland-trail-blazers": [
+   {
+    "file": "damian-lillard.webp",
+    "player": "Damian Lillard",
+    "faces": "right"
+   },
+   {
+    "file": "deni-avdija.webp",
+    "player": "Deni Avdija",
+    "faces": "front"
+   },
+   {
+    "file": "ja-morant.webp",
+    "player": "Ja Morant",
+    "faces": "front"
+   }
+  ],
+  "sacramento-kings": [
+   {
+    "file": "darius-acuff.webp",
+    "player": "Darius Acuff",
+    "faces": "left"
+   },
+   {
+    "file": "domantas-sabonis.webp",
+    "player": "Domantas Sabonis",
+    "faces": "front"
+   },
+   {
+    "file": "zach-lavine.webp",
+    "player": "Zach LaVine",
+    "faces": "front"
+   }
+  ],
+  "san-antonio-spurs": [
+   {
+    "file": "dylan-harper.webp",
+    "player": "Dylan Harper",
+    "faces": "right"
+   },
+   {
+    "file": "stephon-castle.webp",
+    "player": "Stephon Castle",
+    "faces": "right"
+   }
+  ],
+  "toronto-raptors": [
+   {
+    "file": "kawhi-leonard.webp",
+    "player": "Kawhi Leonard",
+    "faces": "front"
+   },
+   {
+    "file": "scottie-barnes.webp",
+    "player": "Scottie Barnes",
+    "faces": "front"
+   }
+  ],
+  "utah-jazz": [
+   {
+    "file": "darryn-peterson.webp",
+    "player": "Darryn Peterson",
+    "faces": "left"
+   },
+   {
+    "file": "jaren-jackson-jr.webp",
+    "player": "Jaren Jackson Jr.",
+    "faces": "front"
+   },
+   {
+    "file": "keyonte-george.webp",
+    "player": "Keyonte George",
+    "faces": "front"
+   },
+   {
+    "file": "lauri-markkanen.webp",
+    "player": "Lauri Markkanen",
+    "faces": "front"
+   }
+  ],
+  "washington-wizards": [
+   {
+    "file": "aj-dybantsa.webp",
+    "player": "AJ Dybantsa",
+    "faces": "left"
+   },
+   {
+    "file": "trae-young.webp",
+    "player": "Trae Young",
+    "faces": "left"
+   }
+  ]
+ }
+}

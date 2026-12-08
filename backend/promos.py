@@ -83,7 +83,8 @@ def normalize(text):
 def random_code(db):
     for _ in range(50):
         code = "".join(secrets.choice(string.ascii_uppercase) for _ in range(4)) + "-" + "".join(secrets.choice(string.digits) for _ in range(4))
-        if db.scalar(select(PromoCode.id).where(PromoCode.code == code)) is None:
+        import matchups
+        if db.scalar(select(PromoCode.id).where(PromoCode.code == code)) is None and not matchups.is_unlock_code(code):
             return code
     raise RuntimeError("couldn't find an unused promo code")
 
@@ -170,6 +171,11 @@ class RedeemBody(StrictModel):
 def redeem_code(body: RedeemBody, request: Request, user: User = Depends(verified_user), db: Session = Depends(get_db)):
     enforce(request, "promo", limit=10, window_seconds=600)
     enforce(request, "promo-user", limit=10, window_seconds=600, extra=user.id)
+    import matchups                         # the permanent feature unlock rides on the same box
+    unlocked = matchups.try_unlock(db, user, body.code)
+    if unlocked:
+        return {"message": unlocked, "reward_kind": "feature", "reward_value": 0, "feature": matchups.FEATURE,
+                "balance": user.balance}
     try:
         code, message = redeem(db, user, body.code)
     except PromoError as error:
@@ -249,6 +255,9 @@ def create_code(body: PromoCreateBody, admin: User = Depends(admin_user), db: Se
     code = normalize(body.code) if body.code else random_code(db)
     if not CODE_RE.match(code):
         raise HTTPException(status_code=422, detail="Codes are four letters, a hyphen and four digits, like XMAS-2026.")
+    import matchups
+    if matchups.is_unlock_code(code):
+        raise HTTPException(status_code=409, detail="That code already exists (codes are never reused).")
     expires = _parse_when(body.expires_at)
     if expires is not None and expires <= utcnow():
         raise HTTPException(status_code=422, detail="That expiration date has already passed.")

@@ -1,0 +1,39 @@
+/* =========================================================
+   Inbox article previews (js/social.js articleHTML).
+   Only for news articles inside the Inbox: the article's picture at 16:9, whole, beside a
+   kicker, the headline and a short summary. Separate from story posters and story graphics.
+   ========================================================= */
+.ibx-preview { align-items: flex-start; gap: 14px; }
+.ibx-preview__media {
+  position: relative;
+  flex: none;
+  width: 132px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface-2) url("../assets/bluff-logos/b_bluff_logo.jpg") center / 32px no-repeat;
+  border: 1px solid var(--line);
+}
+.ibx-preview__media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ibx-preview__media.is-missing { background-size: 28px; }
+.ibx-preview__text { min-width: 0; display: grid; gap: 3px; }
+.ibx-preview__kicker { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.ibx-preview__title {
+  font-size: 15px; line-height: 1.3; font-weight: 700; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ibx-preview__desc {
+  font-size: 13px; line-height: 1.4; color: var(--text-2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ibx-preview__time { font-size: 12px; color: var(--text-3); }
+.nt--article .nt__dismiss { align-self: flex-start; }
+.nt--article.nt--compact .ibx-preview { gap: 10px; }
+.nt--article.nt--compact .ibx-preview__media { width: 96px; }
+.nt--article.nt--compact .ibx-preview__title { font-size: 13px; }
+@media (max-width: 480px) {
+  .ibx-preview { gap: 10px; }
+  .ibx-preview__media { width: 104px; }
+  .ibx-preview__title { font-size: 14px; }
+  .ibx-preview__desc { -webkit-line-clamp: 3; }
+}

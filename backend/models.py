@@ -1123,3 +1123,19 @@ class SmsConsent(Base):
     consented_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     opted_out_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+
+# =========================================================
+# Feature unlocks (entitlements.py)
+# =========================================================
+
+class UserEntitlement(Base):
+    """A feature unlocked for one account, for good (e.g. "2k_matchups" from its unlock code)."""
+
+    __tablename__ = "user_entitlements"
+
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    feature: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(String(40), default="unlock_code")
+    granted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

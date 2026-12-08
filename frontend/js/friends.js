@@ -95,8 +95,10 @@
             ${results}
             <p class="acct-hint">They'll get a request and choose whether to accept. Your user ID is on your <a class="text-link" href="#account">profile</a>.</p>
           </section>
+          <div id="friendsReferral"></div>
         </div>
       </div>`;
+    window.dispatchEvent(new CustomEvent("bluff:friends-rendered"));      // the referral card fills in (engage.js)
     const input = root.querySelector("#friendSearch");
     if (input && document.activeElement && document.activeElement.id === "friendSearch") { /* keep focus */ }
     if (input && st.keepFocus) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); st.keepFocus = false; }

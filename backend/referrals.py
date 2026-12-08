@@ -164,7 +164,7 @@ def reward_on_verify(db, user):
         return referral                    # already paid by another request
     referral.status, referral.rewarded_at = "rewarded", utcnow()
     notify(db, referral.referrer_id, "referrals", f"+{REWARD_REFERRER} credits: @{user.username} joined",
-           "Thanks for inviting a friend to Bluff.", link="#invite", dedupe_key=f"referral-reward:{referral.id}:referrer")
+           "Thanks for inviting a friend to Bluff.", link="#friends", dedupe_key=f"referral-reward:{referral.id}:referrer")
     notify(db, user.id, "referrals", f"+{REWARD_REFERRED} credits for joining with a referral",
            f"@{referrer.username} invited you to Bluff.", link="#account", dedupe_key=f"referral-reward:{referral.id}:referred")
     return referral

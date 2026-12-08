@@ -1,0 +1,150 @@
+/* =========================================================
+   NBA 2K Matchups (js/matchup.js): a dark arena, each half lit in its team's colors,
+   the players facing each other with VS in the middle.
+   ========================================================= */
+.view--matchup { max-width: 1240px; }
+.mx-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--s-3) var(--s-5); margin-bottom: var(--s-4); }
+.mx-head .page-title { margin-bottom: 4px; }
+.mx-head .page-lede { margin: 0; }
+.mx-controls { display: flex; align-items: center; gap: var(--s-3); }
+.mx-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.mx-toggle input { width: 18px; height: 18px; accent-color: var(--accent); }
+.mx-roll { min-height: 46px; padding-inline: 22px; font-size: 16px; }
+.mx-roll .icon { width: 18px; height: 18px; margin-right: 8px; }
+.mx-note { margin-top: var(--s-3); }
+.mx-locked { display: flex; gap: var(--s-4); align-items: flex-start; max-width: 560px; padding: var(--s-5); }
+.mx-locked .icon--lg { width: 40px; height: 40px; flex: none; color: var(--accent); }
+.mx-locked .g-panel__title { margin: 0 0 6px; }
+
+/* ---------- The arena ---------- */
+.mx-stage {
+  --mx-h: clamp(440px, 46vw, 620px);
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: var(--mx-h);
+  border-radius: 18px;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(120% 70% at 50% 115%, rgba(255, 255, 255, 0.05), transparent 60%),
+    radial-gradient(90% 60% at 50% -10%, rgba(255, 255, 255, 0.04), transparent 70%),
+    #05060a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 30px 80px -40px rgba(0, 0, 0, 0.9);
+}
+/* Court floor: a faint perspective line and a sheen where the two lights meet */
+.mx-floor {
+  position: absolute; inset: auto 0 0 0; height: 30%; z-index: 0; pointer-events: none;
+  background:
+    linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent),
+    repeating-linear-gradient(90deg, transparent 0 79px, rgba(255, 255, 255, 0.025) 79px 80px);
+  transform: perspective(500px) rotateX(55deg); transform-origin: bottom;
+}
+.mx-side { position: relative; overflow: hidden; z-index: 1; }
+/* Each team's light: a spotlight from the top outer corner, a glow off the floor, and the team color in the air */
+.mx-side__light {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(70% 55% at var(--mx-x, 30%) -5%, var(--mx-light-soft), transparent 70%),
+    radial-gradient(90% 45% at 50% 105%, var(--mx-light-soft), transparent 70%),
+    linear-gradient(var(--mx-dir, 90deg), var(--mx-base), transparent 75%);
+  opacity: 0.95;
+  transition: opacity 0.4s ease;
+}
+.mx-side--left { --mx-x: 22%; --mx-dir: 90deg; }
+.mx-side--right { --mx-x: 78%; --mx-dir: 270deg; }
+.mx-side.is-empty .mx-side__light { background: radial-gradient(60% 50% at 50% 0%, rgba(255, 255, 255, 0.06), transparent 70%); }
+
+/* The team logo, big and dim behind the player */
+.mx-logo {
+  position: absolute; z-index: 1; top: 9%; width: min(64%, 360px); aspect-ratio: 1; object-fit: contain;
+  opacity: 0.2; filter: saturate(1.1) drop-shadow(0 0 40px var(--mx-light-soft));
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+.mx-side--left .mx-logo { left: 8%; }
+.mx-side--right .mx-logo { right: 8%; }
+.mx-side.is-rolling .mx-logo { opacity: 0.55; transform: scale(0.92); }
+
+/* The player cutout, standing on the floor, toward the middle */
+.mx-side__ph { position: absolute; z-index: 2; inset: 5% 4% 0 4%; display: flex; align-items: flex-end; }
+.mx-side--left .mx-side__ph { justify-content: flex-end; padding-right: 7%; }
+.mx-side--right .mx-side__ph { justify-content: flex-start; padding-left: 7%; }
+.mx-player {
+  display: block; max-height: 100%; max-width: 100%; object-fit: contain; object-position: bottom;
+  filter: drop-shadow(0 0 28px var(--mx-light-soft)) drop-shadow(0 18px 24px rgba(0, 0, 0, 0.55));
+  -webkit-mask-image: linear-gradient(to top, transparent 0, #000 16%);
+  mask-image: linear-gradient(to top, transparent 0, #000 16%);
+}
+.mx-player--logo { max-height: 46%; max-width: 70%; margin-bottom: 26%; -webkit-mask-image: none; mask-image: none; }
+.mx-side--left.is-shown .mx-player { animation: mx-in-left 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.mx-side--right.is-shown .mx-player { animation: mx-in-right 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both 0.08s; }
+@keyframes mx-in-left { from { opacity: 0; transform: translateX(-48px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes mx-in-right { from { opacity: 0; transform: translateX(48px) scale(0.97); } to { opacity: 1; transform: none; } }
+
+.mx-q { margin: auto auto 34%; font-family: var(--font-display); font-size: 120px; color: rgba(255, 255, 255, 0.08); }
+
+/* Name plates: team, tier, player */
+.mx-plate {
+  position: absolute; z-index: 3; left: 0; right: 0; bottom: 0;
+  display: grid; gap: 4px; padding: 56px 6% 22px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 15%, transparent);
+}
+.mx-side--left .mx-plate { justify-items: start; text-align: left; padding-right: 13%; }
+.mx-side--right .mx-plate { justify-items: end; text-align: right; padding-left: 13%; }
+.mx-name {
+  font-family: var(--font-display); font-weight: 400; text-transform: uppercase; letter-spacing: 0.01em;
+  font-size: clamp(24px, 3.1vw, 44px); line-height: 0.95; color: #fff;
+  text-shadow: 0 2px 18px var(--mx-light-soft);
+}
+.mx-who { color: rgba(255, 255, 255, 0.7); font-size: var(--fs-sm); font-weight: 600; }
+.mx-tier {
+  padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
+  border: 1px solid currentColor; background: rgba(0, 0, 0, 0.45);
+}
+.mx-tier--good { color: #45d483; }
+.mx-tier--mid { color: #ffb21a; }
+.mx-tier--bad { color: #ff7a6b; }
+.mx-side.is-rolling .mx-plate { opacity: 0.75; }
+
+/* VS, dead center, with a seam of light between the halves */
+.mx-vs { position: absolute; z-index: 4; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.mx-vs::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%);
+  background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.55) 40%, rgba(255, 255, 255, 0.55) 60%, transparent);
+  opacity: 0.6;
+}
+.mx-vs span {
+  position: relative; display: grid; place-items: center;
+  width: clamp(64px, 7vw, 96px); aspect-ratio: 1; border-radius: 50%;
+  font-family: var(--font-display); font-size: clamp(28px, 3vw, 42px); letter-spacing: 0.02em; color: #fff;
+  background: radial-gradient(circle at 50% 40%, #1b1d26, #07080c 70%);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.55), 0 0 40px rgba(255, 255, 255, 0.25);
+  transform: translateY(-8%);
+}
+.mx-stage.is-revealed .mx-vs span { animation: mx-vs 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.4) both 0.25s; }
+@keyframes mx-vs { from { transform: translateY(-8%) scale(0.4); opacity: 0; } to { transform: translateY(-8%) scale(1); opacity: 1; } }
+
+/* ---------- Phones: same duel, taller stage, smaller type ---------- */
+@media (max-width: 700px) {
+  .mx-head { align-items: stretch; }
+  .mx-controls { width: 100%; justify-content: space-between; }
+  .mx-roll { flex: 1; }
+  .mx-stage { --mx-h: clamp(430px, 128vw, 560px); border-radius: 14px; }
+  .mx-side__ph { inset: 10% 0 0 0; }
+  .mx-side--left .mx-side__ph { padding-right: 9%; }
+  .mx-side--right .mx-side__ph { padding-left: 9%; }
+  .mx-logo { top: 7%; width: 78%; }
+  .mx-side--left .mx-logo { left: 4%; }
+  .mx-side--right .mx-logo { right: 4%; }
+  .mx-plate { padding: 44px 6% 14px; }
+  .mx-side--left .mx-plate { padding-right: 16%; }
+  .mx-side--right .mx-plate { padding-left: 16%; }
+  .mx-name { font-size: clamp(18px, 5.6vw, 26px); }
+  .mx-who { font-size: 12px; }
+  .mx-vs span { width: 56px; font-size: 24px; transform: translateY(-30%); }
+  @keyframes mx-vs { from { transform: translateY(-30%) scale(0.4); opacity: 0; } to { transform: translateY(-30%) scale(1); opacity: 1; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mx-side.is-shown .mx-player, .mx-stage.is-revealed .mx-vs span { animation: none; }
+}
