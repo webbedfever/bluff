@@ -390,5 +390,34 @@ a.feature__media--poster:hover img { transform: scale(1.015); }
 .sa-s__state { font-size: 1.6cqw; font-weight: 800; letter-spacing: 0.16em; color: #f4c35d; }
 .sa--player:not(.sa--duo) .sa-p__info { bottom: 9cqw; }
 .sa--t2 .sa-brand { width: 5cqw; height: 3.2cqw; bottom: 1.3cqw; }
-.sa--duo .sa-d__info { bottom: 8cqw; }
+.sa--duo .sa-d__info { bottom: 3.2cqw; }      /* names and statlines low over the jerseys, clear of the faces */
 .sa-logo--s img { filter: drop-shadow(0 0 0.14cqw rgba(255, 255, 255, 0.95)) drop-shadow(0 0 0.14cqw rgba(255, 255, 255, 0.95)); }
+
+/* ---------- Champion (NBA Cup Final): the winner's colors, a giant logo watermark, the trophy, the title ---------- */
+.sa--champion { background: color-mix(in srgb, var(--team) 38%, #05060a); }
+.sa-c__wash { position: absolute; inset: 0; z-index: -3;
+  background:
+    radial-gradient(ellipse 42% 70% at 70% 40%, rgba(255, 199, 92, 0.42), transparent 70%),
+    radial-gradient(ellipse 70% 90% at 12% 100%, color-mix(in srgb, var(--team) 85%, #fff 10%), transparent 72%),
+    linear-gradient(115deg, color-mix(in srgb, var(--team) 92%, #000), color-mix(in srgb, var(--team) 30%, #030305) 70%); }
+.sa-c__rays { position: absolute; z-index: -2; left: 70%; top: 40%; width: 140cqw; height: 140cqw; transform: translate(-50%, -50%);
+  background: repeating-conic-gradient(from 0deg, rgba(255, 214, 128, 0.10) 0deg 5deg, transparent 5deg 15deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 55%); mask-image: radial-gradient(circle, #000 0%, transparent 55%); }
+.sa-c__mark { position: absolute; z-index: -2; left: -8cqw; top: 50%; width: 62cqw; height: 62cqw; transform: translateY(-50%); opacity: 0.13; filter: grayscale(0.2); }
+.sa-logo--cbg { width: 100%; height: 100%; font-size: 18cqw; }
+.sa-c__trophy { position: absolute; z-index: -1; right: 9cqw; top: 3cqw; height: 96%; display: block; pointer-events: none; }
+.sa-c__trophy img { display: block; height: 100%; width: auto; filter: drop-shadow(0 0 2.4cqw rgba(255, 190, 80, 0.45)) drop-shadow(0 1.4cqw 1.8cqw rgba(0, 0, 0, 0.55)); }
+.sa-c__crest { position: absolute; z-index: 3; left: 6cqw; top: 4.4cqw; }
+.sa-logo--c { width: 12.5cqw; height: 12.5cqw; font-size: 5cqw; }
+.sa-c__text { position: absolute; z-index: 3; left: 6cqw; bottom: 5.6cqw; display: grid; gap: 1.1cqw; max-width: 56cqw; }
+.sa-c__comp { font-size: 2cqw; font-weight: 800; letter-spacing: 0.34em; color: #f4c35d; }
+.sa-c__title { font-size: 7cqw; font-weight: 900; line-height: 0.88; letter-spacing: 0.005em;
+  background: linear-gradient(180deg, #fff7df, #f4c35d 70%, #d18d22); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0.4cqw 1cqw rgba(0, 0, 0, 0.5)); }
+.sa-c__team { font-size: 4.2cqw; font-weight: 900; text-shadow: 0 0.4cqw 1.2cqw rgba(0, 0, 0, 0.55); }
+.sa-c__final { font-size: 1.9cqw; font-weight: 700; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.78); }
+.sa-c__final b { color: #fff; font-weight: 900; }
+.sa--champion .sa-t__frame { z-index: 2; }
+
+/* ---------- Trade: the injury-report split with a swap mark ---------- */
+.sa-m__swap svg { width: 62%; height: 62%; fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }

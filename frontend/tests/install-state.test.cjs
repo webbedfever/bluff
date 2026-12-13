@@ -94,6 +94,11 @@ test("tutorial matches the device and browser", () => {
   assert.match(text("iphoneSafari17"), /Add to Home Screen/);
   assert.match(text("iphoneSafari26"), /•••/);
   assert.match(text("iphoneSafari26"), /Open as Web App/);
+  // Newer iPhones: Safari's menu button can be three dots or three lines; both are named, and step 1 shows both icons.
+  assert.match(text("iphoneSafari26"), /three dots ••• or three lines ☰/);
+  assert.equal(tutorialFor(P("iphoneSafari26"), false).steps[0][0], "dotsOrLines");
+  assert.match(text("iphoneSafari17"), /three dots ••• or three lines ☰/);    // in case Safari hides its Share button
+  assert.doesNotMatch(text("androidChrome"), /☰/);                           // Android steps unchanged
   assert.match(text("androidChrome"), /⋮/);
   assert.match(text("androidChrome"), /Install app/);
   assert.match(text("androidSamsung"), /≡/);

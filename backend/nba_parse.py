@@ -588,5 +588,47 @@ def birth_info(text):
     return {"city": city, "region": region, "country": country, "code": code, "flag": flag(code), "text": display}
 
 
+def ordinal(n):
+    n = int(n)
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+_SEASON_TEXT = re.compile(r"^\s*(\d+)(?:st|nd|rd|th)\s+season\s*$", re.I)
+
+
+def season_year(display=None, years=None):
+    """The player's season in the league as "8th Season" (the Year card). ESPN's displayExperience
+    already reads like that ("Rookie" -> "1st Season"); a bare count of past seasons (ESPN roster
+    `experience.years`, 7 for an 8th-year player) becomes the season he's in now."""
+    text = str(display or "").strip()
+    m = _SEASON_TEXT.match(text)
+    if m:
+        return f"{ordinal(m.group(1))} Season"
+    if text.lower() == "rookie":
+        return "1st Season"
+    try:
+        if years is not None and str(years).strip() != "":
+            return f"{ordinal(int(years) + 1)} Season"
+    except (TypeError, ValueError):
+        pass
+    return text or None
+
+
+# Birth countries ESPN doesn't give (checked by hand). Only used when ESPN has no country for the player.
+BIRTH_COUNTRY_OVERRIDES = {"yang hansen": "China", "hansen yang": "China"}
+
+
+def birth_for(name, birth):
+    """The player's birth info, with a known country filled in when ESPN's is missing."""
+    if birth and birth.get("country"):
+        return birth
+    country = BIRTH_COUNTRY_OVERRIDES.get(" ".join(str(name or "").lower().split()))
+    if not country:
+        return birth
+    code = COUNTRY_CODES.get(country)
+    return {"city": None, "region": None, "country": country, "code": code, "flag": flag(code), "text": country}
+
+
 def iso_now():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")

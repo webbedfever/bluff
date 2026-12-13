@@ -53,14 +53,16 @@
 .mx-side.is-empty .mx-side__light { background: radial-gradient(60% 50% at 50% 0%, rgba(255, 255, 255, 0.06), transparent 70%); }
 
 /* The team logo, big and dim behind the player */
+/* A fixed square, centered in its half: every logo (wide or tall) sits in the same box, so swapping them
+   during the spin never moves anything. No scaling while rolling (it used to restart on every tick). */
 .mx-logo {
-  position: absolute; z-index: 1; top: 9%; width: min(64%, 360px); aspect-ratio: 1; object-fit: contain;
+  position: absolute; z-index: 1; top: 9%; left: 50%; width: min(64%, 360px); aspect-ratio: 1; object-fit: contain;
+  transform: translateX(-50%);
   opacity: 0.2; filter: saturate(1.1) drop-shadow(0 0 40px var(--mx-light-soft));
-  transition: opacity 0.35s ease, transform 0.35s ease;
+  transition: opacity 0.35s ease;
 }
-.mx-side--left .mx-logo { left: 8%; }
-.mx-side--right .mx-logo { right: 8%; }
-.mx-side.is-rolling .mx-logo { opacity: 0.55; transform: scale(0.92); }
+.mx-side.is-rolling .mx-logo { opacity: 0.55; }
+.mx-side.is-rolling .mx-name { white-space: nowrap; }
 
 /* The player cutout, standing on the floor, toward the middle */
 .mx-side__ph { position: absolute; z-index: 2; inset: 5% 4% 0 4%; display: flex; align-items: flex-end; }
@@ -71,6 +73,12 @@
   filter: drop-shadow(0 0 28px var(--mx-light-soft)) drop-shadow(0 18px 24px rgba(0, 0, 0, 0.55));
   -webkit-mask-image: linear-gradient(to top, transparent 0, #000 16%);
   mask-image: linear-gradient(to top, transparent 0, #000 16%);
+}
+/* Every photo shares one canvas (same head size and height, body centered), so filling the side with it,
+   top aligned, gives every player the same scale. Narrow sides trim the canvas edges, never the head. */
+.mx-side__ph:has(.mx-player:not(.mx-player--logo):not(.mx-player--original)) { inset: 4% 0 0 0; padding: 0; justify-content: center; }
+.mx-player:not(.mx-player--logo):not(.mx-player--original) {
+  width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; object-position: 50% 0;
 }
 .mx-player--logo { max-height: 46%; max-width: 70%; margin-bottom: 26%; -webkit-mask-image: none; mask-image: none; }
 .mx-side--left.is-shown .mx-player { animation: mx-in-left 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
@@ -133,8 +141,6 @@
   .mx-side--left .mx-side__ph { padding-right: 9%; }
   .mx-side--right .mx-side__ph { padding-left: 9%; }
   .mx-logo { top: 7%; width: 78%; }
-  .mx-side--left .mx-logo { left: 4%; }
-  .mx-side--right .mx-logo { right: 4%; }
   .mx-plate { padding: 44px 6% 14px; }
   .mx-side--left .mx-plate { padding-right: 16%; }
   .mx-side--right .mx-plate { padding-left: 16%; }

@@ -187,10 +187,11 @@ def client_css(_user: User = Depends(entitled_user)):
 @router.get("/api/matchups/photos")
 def photo_list(_user: User = Depends(entitled_user)):
     try:
-        teams = json.loads((PHOTOS / "manifest.json").read_text())["teams"]
+        data = json.loads((PHOTOS / "manifest.json").read_text())
+        teams, version = data["teams"], data.get("version", 1)
     except (OSError, ValueError, KeyError):
-        teams = {}
-    return Response(json.dumps({"teams": teams}), media_type="application/json", headers=PRIVATE)
+        teams, version = {}, 1
+    return Response(json.dumps({"teams": teams, "version": version}), media_type="application/json", headers=PRIVATE)
 
 
 SAFE_PART = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.(?:webp|png))?$")

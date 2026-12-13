@@ -288,6 +288,11 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 }
 .search input::placeholder { color: var(--text-3); }
 .search input::-webkit-search-cancel-button { display: none; }
+.search__close {
+  display: none; flex: none; height: 100%; padding: 0 var(--s-3); border: 0; border-left: 1px solid var(--line-strong);
+  background: transparent; color: var(--text-2); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+}
+.search__close:hover { color: var(--text); }
 .search__kbd {
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
@@ -916,8 +921,24 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   .topbar__brand { display: flex; }
   .topbar__brand .brand__mark { width: 24px; height: 24px; }
   .topbar__brand .brand__word { font-size: 26px; }
-  .search { flex: 1; margin-left: var(--s-2); }
+  /* Search on phones. The top bar has no room for a text box next to the logo, credits, bell and avatar
+     (it used to shrink to a 4px input hidden under the credits chip), so search is a 40px icon button
+     that opens across the whole top bar, with Cancel to close it. Nothing else is hidden for good. */
+  .search { flex: none; width: 40px; justify-content: center; margin-left: auto; padding: 0; cursor: pointer; }
+  .search:not(.is-open) input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .search.is-open {
+    position: absolute; z-index: 26; top: 10px; left: var(--s-4); right: var(--s-4); width: auto;
+    justify-content: flex-start; margin: 0; padding: 0 0 0 var(--s-3); background: var(--bg); border-color: var(--text-3); cursor: auto;
+  }
+  .search.is-open .search__close { display: block; }
+  .search input { font-size: 16px; }    /* under 16px, iPhone zooms the page when the box is focused */
   .search__kbd { display: none; }
+  .search__list { max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain; }
+  .topbar { padding-left: max(var(--s-4), env(safe-area-inset-left)); padding-right: max(var(--s-4), env(safe-area-inset-right)); }
+  /* The logo gives up width first, so the bar never runs off a small phone. */
+  .topbar__brand { flex: 0 1 120px; min-width: 64px; }
+  .topbar__brand .brand__logo { width: 100%; max-width: 120px; }
+
   .profile { margin-left: 0; }
   .menu { width: min(280px, calc(100vw - 32px)); }
 
@@ -942,19 +963,32 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   .side-stack { grid-template-columns: minmax(0, 1fr); }
   .side-stack > .block + .block { padding-top: var(--s-6); border-top: 1px solid var(--line); }
 
+  /* Every destination lives here; the first five fill the screen and the rest are a sideways swipe away. */
   .tabbar {
     position: fixed;
     left: 0; right: 0; bottom: 0;
     z-index: 30;
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
     background: rgba(0, 0, 0, 0.92);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border-top: 1px solid var(--line);
   }
+  .tabbar::-webkit-scrollbar { display: none; }
+  /* A soft edge says there's more to the side (only when there is). */
+  .tabbar.has-more-right { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); }
+  .tabbar.has-more-left { -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px); mask-image: linear-gradient(90deg, transparent, #000 36px); }
+  .tabbar.has-more-left.has-more-right { -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
   .tabbar__item {
+    flex: 0 0 max(64px, calc((100vw - 8px) / 5));
+    scroll-snap-align: start;
     display: grid;
     justify-items: center;
     gap: 3px;
@@ -962,6 +996,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
     font-size: 11px;
     font-weight: 500;
     color: var(--text-3);
+    white-space: nowrap;
   }
   .tabbar__item.is-active { color: var(--text); }
   .tabbar__item.is-active .icon { color: var(--accent); }
@@ -1086,4 +1121,13 @@ img { filter: var(--logo-ring, none); }
 img[src$="san-antonio-spurs.svg"] {
   --logo-ring: drop-shadow(0.75px 0 0 rgba(255, 255, 255, 0.7)) drop-shadow(-0.75px 0 0 rgba(255, 255, 255, 0.7))
     drop-shadow(0 0.75px 0 rgba(255, 255, 255, 0.7)) drop-shadow(0 -0.75px 0 rgba(255, 255, 255, 0.7));
+}
+
+/* Small phones (iPhone SE/mini width): a little less room between header controls. */
+@media (max-width: 380px) {
+  .topbar { gap: 6px; }
+  .search { width: 36px; height: 36px; }
+  .search.is-open { top: 12px; height: 36px; }
+  .credit-chip { padding: 0 8px 0 6px; gap: 4px; }
+  .hb__btn, .profile .avatar { width: 34px; height: 34px; }
 }

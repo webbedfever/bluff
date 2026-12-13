@@ -556,7 +556,10 @@ def tournament_events(games, boxes, ctx, cfg, now):
                  "winner": _team(ctx, win["abbr"]), "loser": _team(ctx, lose["abbr"]),
                  "away": _side(ctx, box["away"]["abbr"], as_), "home": _side(ctx, box["home"]["abbr"], hs),
                  "score": {"winner": max(hs, as_), "loser": min(hs, as_)}, "verified": True, "verify_notes": []}
-        if kind == "nba_cup":
+        if kind == "nba_cup" and stage in ("championship", "final"):
+            # The NBA Cup Final: a championship story (its own wording and the champions graphic).
+            facts.update(sub="cup_champion", next_round=None, champion=_team(ctx, win["abbr"]))
+        elif kind == "nba_cup":
             facts.update(sub="cup_result", next_round=NEXT_CUP_ROUND.get(stage))
         elif kind == "play_in":
             facts.update(sub="play_in")

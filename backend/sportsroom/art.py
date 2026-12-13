@@ -44,6 +44,8 @@ def _date_label(iso):
 
 def tournament(facts):
     event = facts.get("event")
+    if facts.get("sub") == "cup_champion":
+        return champion(facts)
     if event not in TROPHY or not facts.get("stage_label"):
         return None
     stage = facts["stage_label"].upper()
@@ -68,6 +70,28 @@ def tournament(facts):
         date = _date_label(facts.get("date")) or facts.get("date_label")      # a result's "date" is its tip-off
     return {"type": "tournament", "trophy": TROPHY[event], "competition": COMPETITION[event].upper(),
             "stage": stage, "date": date, "games": games}
+
+
+def champion(facts):
+    """The champions graphic: the winner's logo and colors, the competition's own trophy, the title line.
+    Only for an NBA Cup Final for now (the Larry O'Brien trophy needs a series clincher, which isn't tracked)."""
+    event = facts.get("event")
+    win, lose = team(facts.get("winner")), team(facts.get("loser"))
+    sc = facts.get("score") or {}
+    if event != "nba_cup" or not (win and lose) or sc.get("winner") is None or sc.get("loser") is None or not facts.get("year"):
+        return None
+    return {"type": "champion", "trophy": TROPHY[event], "competition": COMPETITION[event].upper(),
+            "title": f"{facts['year']} CHAMPIONS", "team": win, "opponent": lose,
+            "score": f"{int(sc['winner'])}-{int(sc['loser'])}", "date": _date_label(facts.get("date")) or facts.get("date_label")}
+
+
+def trade(facts):
+    """Both teams' logos and colors with a TRADE chip (who moves is in the text)."""
+    a, b = team(facts.get("team_a")), team(facts.get("team_b"))
+    if not (a and b):
+        return None
+    return {"type": "trade", "label": "TRADE" if facts.get("stage") == "completed" else "TRADE AGREED", "away": a, "home": b,
+            "date": _date_label(facts.get("date"))}
 
 
 def matchup_report(facts):
@@ -144,7 +168,7 @@ def lineup(facts):
     return {"type": "lineup", "team": t, "date": _date_label(facts.get("valid_until"))}
 
 
-BUILDERS = {"duo": duo, "lineup": lineup, "tournament": tournament, "matchup_injury_report": matchup_report, "player_status": player_status,
+BUILDERS = {"duo": duo, "lineup": lineup, "tournament": tournament, "trade": trade, "matchup_injury_report": matchup_report, "player_status": player_status,
             "player_available": lambda facts: _player(facts, "AVAILABLE"),
             **{k: performance for k in PERFORMANCES}}
 

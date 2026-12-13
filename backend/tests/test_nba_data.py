@@ -116,6 +116,10 @@ def test_player_profile_views_ranks_and_draft(nba):
     last5 = luka["views"]["last5"]
     assert last5["stats"]["gp"] == 5 and last5["stats"]["pts"] == 24.0       # 26,25,24,23,22 (newest first)
     assert "ranks" not in last5
+    last = luka["views"]["last"]                                             # the "Last N" filter: 2 to 20 games
+    assert (last["min"], last["default"]) == (2, 5) and last["max"] == min(20, len(last["games"])) == len(last["by_count"]) + 1
+    assert last["by_count"]["5"] == last5["stats"]                           # Last 5 is the same numbers as before
+    assert last["by_count"]["2"]["gp"] == 2 and last["by_count"]["2"]["pts"] == 25.5
     assert luka["views"]["current"]["stats"]["ts_pct"] == nba_parse.true_shooting(36.3, 25.5, 9.7)
 
     jokic = c.get("/api/nba/players/3112335").json()

@@ -40,7 +40,7 @@
   /* ---------- Player photos ---------- */
   async function loadPhotos() {
     if (st.photos) return st.photos;
-    try { st.photos = (await auth().api("/api/matchups/photos")).teams || {}; }
+    try { const d = await auth().api("/api/matchups/photos"); st.photos = d.teams || {}; st.photoVersion = d.version || 1; }
     catch (e) { st.photos = {}; }
     return st.photos;
   }
@@ -65,7 +65,7 @@
     const good = all.filter((p) => p.faces !== outward);
     const pool = good.length ? good : all;
     const p = pool[Math.floor(Math.random() * pool.length)];
-    return { ...p, path: `/api/matchups/photos/${slug}/${p.file}` };
+    return { ...p, path: `/api/matchups/photos/${slug}/${p.file}?v=${st.photoVersion || 1}` };
   }
   function preload(srcs, timeout = 1600) {
     return Promise.race([
@@ -85,7 +85,7 @@
     const style = `--mx-light:${rgba(light, 0.85)};--mx-light-soft:${rgba(light, 0.32)};--mx-base:${rgba(base, 0.55)}`;
     const shown = phase === "revealed";
     const player = photo
-      ? `<img class="mx-player" src="${esc(photo.src)}" alt="${esc(photo.player)}" decoding="async">`
+      ? `<img class="mx-player${photo.framing === "original" ? " mx-player--original" : ""}" src="${esc(photo.src)}" alt="${esc(photo.player)}" decoding="async">`
       : `<img class="mx-player mx-player--logo" src="assets/logos/${esc(team.slug)}.svg" alt="${esc(team.name)} logo">`;
     return `<div class="mx-side mx-side--${side}${shown ? " is-shown" : ""}${phase === "rolling" ? " is-rolling" : ""}" style="${style}" data-team="${esc(team.slug)}">
         <div class="mx-side__light"></div>
@@ -134,35 +134,58 @@
       ${st.error ? `<p class="form-error" role="alert">${esc(st.error)}</p>` : ""}
       <p class="acct-hint mx-note">Tiers: Good, Mid and Bad, by full rosters. "Same tier" draws two teams from one tier.</p>`;
     fitNames();
-    fitNames();
   }
 
-  // Long team names ("Minnesota Timberwolves" on a phone) shrink until every word fits its half.
-  function fitNames() {
-    root.querySelectorAll(".mx-name").forEach((el) => {
-      el.style.fontSize = "";
-      let size = parseFloat(getComputedStyle(el).fontSize);
-      while (size > 12 && el.scrollWidth > el.clientWidth + 1) {
-        size -= 1;
-        el.style.fontSize = `${size}px`;
-      }
-    });
-  }
-  window.addEventListener("resize", () => { if (root) fitNames(); });
 
   /* ---------- The draw: like the command-line version, team one, then VS, then team two ---------- */
   // Long team names ("Minnesota Timberwolves" on a phone) shrink until every word fits its half.
-  function fitNames() {
-    root.querySelectorAll(".mx-name").forEach((el) => {
-      el.style.fontSize = "";
-      let size = parseFloat(getComputedStyle(el).fontSize);
-      while (size > 12 && el.scrollWidth > el.clientWidth + 1) {
-        size -= 1;
-        el.style.fontSize = `${size}px`;
-      }
-    });
+  function fitName(el) {
+    el.style.fontSize = "";
+    let size = parseFloat(getComputedStyle(el).fontSize);
+    while (size > 12 && el.scrollWidth > el.clientWidth + 1) {
+      size -= 1;
+      el.style.fontSize = `${size}px`;
+    }
   }
+  function fitNames() { root.querySelectorAll(".mx-name").forEach(fitName); }
   window.addEventListener("resize", () => { if (root) fitNames(); });
+
+  // The spin changes one side in place: same elements, new colors, logo and name. Rebuilding the whole
+  // arena on every tick (as before) made each logo a fresh image that had to decode and fade in again,
+  // which is what made the logos jitter.
+  const logoURL = (team) => `assets/logos/${team.slug}.svg`;
+  function paintSide(i, team) {
+    const el = root && root.querySelectorAll(".mx-side")[i];
+    if (!el || !team) return;
+    if (!el.querySelector(".mx-logo")) {                    // the "?" placeholder: build this side once
+      el.outerHTML = sideHTML(i ? "right" : "left", team, null, "rolling");
+      fitName(root.querySelectorAll(".mx-side")[i].querySelector(".mx-name"));
+      return;
+    }
+    const light = lightOf(team), base = hexToRgb(team.color);
+    el.style.setProperty("--mx-light", rgba(light, 0.85));
+    el.style.setProperty("--mx-light-soft", rgba(light, 0.32));
+    el.style.setProperty("--mx-base", rgba(base, 0.55));
+    el.dataset.team = team.slug;
+    el.querySelector(".mx-logo").src = logoURL(team);
+    const tier = el.querySelector(".mx-tier");
+    tier.className = `mx-tier mx-tier--${team.tier.toLowerCase()}`;
+    tier.textContent = team.tier;
+    const name = el.querySelector(".mx-name");
+    name.textContent = team.name;
+    fitName(name);
+  }
+  const logos = new Map();
+  function preloadLogos(teams) {                            // decoded once, so swapping them is instant
+    return Promise.all(teams.map((t) => {
+      if (!logos.has(t.slug)) {
+        const img = new Image();
+        img.src = logoURL(t);
+        logos.set(t.slug, (img.decode ? img.decode() : Promise.resolve()).catch(() => null).then(() => img));
+      }
+      return logos.get(t.slug);
+    }));
+  }
 
   async function roll() {
     if (st.rolling) return;
@@ -170,7 +193,7 @@
     render();
     try {
       if (!st.teams) st.teams = (await auth().api("/api/matchups/teams")).teams;
-      await loadPhotos();
+      await Promise.all([loadPhotos(), preloadLogos(st.teams)]);
       const res = await auth().api("/api/matchups/roll", { method: "POST", body: { balanced: st.balanced } });
       const photos = [pickPhoto(res.teams[0].slug, "left"), pickPhoto(res.teams[1].slug, "right")];
       const ready = Promise.all(photos.map(async (p) => {               // fetch, then decode, both in the spin's time
@@ -183,7 +206,7 @@
         let step = 55;
         while (Date.now() < end) {
           st.ticker[side] = st.teams[Math.floor(Math.random() * st.teams.length)];
-          render();
+          paintSide(side, st.ticker[side]);
           await wait(step);
           step = Math.min(170, step * 1.09);
         }
@@ -192,7 +215,8 @@
       st.result = { teams: [res.teams[0], null], photos };
       st.ticker = [res.teams[0], null];
       st.phase = "first";
-      render();
+      paintSide(0, res.teams[0]);
+      root.querySelectorAll(".mx-side")[0].classList.remove("is-rolling");
       await spin(1, 900);
       await Promise.race([ready, wait(2500)]);
       st.result = { teams: res.teams, photos: photos.map((p) => (p && p.src ? p : null)) };
@@ -213,6 +237,9 @@
     if (nav) nav.insertAdjacentHTML("beforeend", `<p class="nav__group" id="navTools">Tools</p>
         <a class="nav__item" href="#matchup" data-route="matchup" id="navMatchup">
           <svg class="icon"><use href="#i-shuffle"/></svg><span>2K Matchups</span></a>`);
+    const tabbar = document.querySelector(".tabbar");     // phones: at the end of the bottom bar
+    if (tabbar) tabbar.insertAdjacentHTML("beforeend", `<a class="tabbar__item" href="#matchup" data-route="matchup" id="tabMatchup">
+          <svg class="icon"><use href="#i-shuffle"/></svg><span>2K</span></a>`);
     const main = document.getElementById("main");
     const anchor = main && main.querySelector('[data-view="notfound"]');
     const section = document.createElement("section");
@@ -225,7 +252,7 @@
     if (window.BluffRoutes) window.BluffRoutes.add("matchup", "2K Matchups");
   }
   function unmount() {
-    ["navTools", "navMatchup"].forEach((id) => { const el = document.getElementById(id); if (el) el.remove(); });
+    ["navTools", "navMatchup", "tabMatchup"].forEach((id) => { const el = document.getElementById(id); if (el) el.remove(); });
     const view = document.querySelector('[data-view="matchup"]');
     if (view) view.remove();
     root = null;

@@ -30,7 +30,7 @@ window.BluffTime = {
 
   /* ---------- Hash routing between views ---------- */
   const ROUTES = ["home", "scores", "stats", "groups", "predictions", "login", "register", "account",
-    "notifications", "settings", "friends", "following", "stories", "studio", "install", "announcements", "unsubscribe"];
+    "notifications", "settings", "friends", "following", "stories", "studio", "install", "announcements", "unsubscribe", "analytics"];
 
   // "#groups/<id>" opens a group; "#scores/<id>" opens one game on the Scores tab.
   const DETAIL_VIEWS = { groups: "group", scores: "scores", teams: "team", players: "player", compare: "compare",
@@ -83,6 +83,32 @@ window.BluffTime = {
 
     document.title = title;
     trackPage(section, detail, isDetail);
+    revealActiveTab();
+  }
+
+  /* ---------- Phone tab bar: sideways scrolling ----------
+     The active tab is scrolled into view, and a faded edge shows when more tabs sit off to a side. */
+  const tabbar = document.querySelector(".tabbar");
+  function tabEdges() {
+    if (!tabbar) return;
+    const max = tabbar.scrollWidth - tabbar.clientWidth;
+    tabbar.classList.toggle("has-more-left", tabbar.scrollLeft > 2);
+    tabbar.classList.toggle("has-more-right", tabbar.scrollLeft < max - 2);
+  }
+  function revealActiveTab() {
+    if (!tabbar || getComputedStyle(tabbar).display === "none") return;   // desktop: no tab bar
+    const tab = tabbar.querySelector(".tabbar__item.is-active");
+    if (tab) {
+      const left = tab.offsetLeft, right = left + tab.offsetWidth;
+      if (left < tabbar.scrollLeft) tabbar.scrollLeft = left - 4;
+      else if (right > tabbar.scrollLeft + tabbar.clientWidth) tabbar.scrollLeft = right - tabbar.clientWidth + 4;
+    }
+    tabEdges();
+  }
+  if (tabbar) {
+    tabbar.addEventListener("scroll", tabEdges, { passive: true });
+    window.addEventListener("resize", tabEdges);
+    new MutationObserver(tabEdges).observe(tabbar, { childList: true });
   }
 
   /* ---------- Google Analytics: one page_view per route (see index.html) ----------

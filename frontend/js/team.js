@@ -182,14 +182,24 @@
 
   // Every stat shows its league rank among all 30 teams; trophies for the top 3 only.
   // Bars only for shooting percentages, where the bar is the percentage itself.
-  function statRow(x) {
+  // Rank bars (Per game and Advanced): where the team stands among all 30, not the stat itself.
+  // 1st is a full bar and last an empty one, evenly in between; ties share a rank, so they share a bar.
+  // The rank already accounts for direction (lowest is 1st for DRTG, points allowed, turnovers, TOV%).
+  function rankFill(x) {
+    if (!x.rank || !x.of) return null;
+    return x.of > 1 ? ((x.of - x.rank) / (x.of - 1)) * 100 : 100;
+  }
+
+  function statRow(x, { rankBar = false } = {}) {
     const nba = N();
     const value = x.kind === "pct" ? nba.pct(x.value) : x.kind === "ratio" ? Number(x.value).toFixed(3).replace(/^0/, "") : nba.fmt(x.value);
     const tip = `${x.label}: ${nba.ordinal(x.rank)} of ${x.of} teams${x.higher_is_better ? "" : " (lower is better)"}`;
-    return `<div class="ts-row${x.bar ? " has-bar" : ""}" title="${nba.esc(tip)}">
+    const fill = rankBar && !x.bar ? rankFill(x) : null;
+    return `<div class="ts-row${x.bar || fill !== null ? " has-bar" : ""}" title="${nba.esc(tip)}">
       <span>${nba.esc(x.label)}${x.calculated ? `<sup class="ts-calc" title="Calculated by Bluff">✱</sup>` : ""}</span>
       <b>${value}</b><em>${nba.rankBadge({ rank: x.rank, of: x.of })}</em>
-      ${x.bar ? `<span class="ts-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, x.value))}%"></i></span>` : ""}</div>`;
+      ${x.bar ? `<span class="ts-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, x.value))}%"></i></span>` : ""}
+      ${fill !== null ? `<span class="ts-bar ts-bar--rank" role="img" aria-label="${nba.esc(`${nba.ordinal(x.rank)} of ${x.of} in the league`)}" data-rank="${x.rank}" data-of="${x.of}"><i style="width:${fill.toFixed(1)}%"></i></span>` : ""}</div>`;
   }
 
   function teamStatsHTML(full) {
@@ -201,11 +211,13 @@
       return `<div class="ts-list">${pick.map((k) => list.find((x) => x.key === k)).filter(Boolean).map(statRow).join("")}</div>`;
     }
     const groups = [
-      ["Per game", list.filter((x) => x.kind === "count")],
-      ["Shooting", list.filter((x) => x.bar)],
-      ["Advanced", list.filter((x) => x.calculated && !x.bar)],
+      ["Per game", list.filter((x) => x.kind === "count"), true],
+      ["Shooting", list.filter((x) => x.bar), false],
+      ["Advanced", list.filter((x) => x.calculated && !x.bar), true],
     ].filter(([, rows]) => rows.length);
-    return groups.map(([title, rows]) => `<h3 class="ts-group">${title}</h3><div class="ts-list">${rows.map(statRow).join("")}</div>`).join("")
+    return groups.map(([title, rows, rankBar]) => `<h3 class="ts-group">${title}</h3>
+        ${rankBar ? `<p class="ts-note">Bars show league standing among all ${rows[0].of} teams (1st full, last empty), not the stat itself.</p>` : ""}
+        <div class="ts-list">${rows.map((x) => statRow(x, { rankBar })).join("")}</div>`).join("")
       + `<details class="ts-help"><summary>How the ✱ stats are calculated</summary>
         <p>${nba.esc(st.data.team_stats_note || "")}</p>
         <ul><li>Possessions ≈ FGA − OREB + TOV + 0.44 × FTA (team and opponents, averaged)</li>

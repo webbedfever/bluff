@@ -84,7 +84,9 @@
       const where = p.device === "tablet" ? "at the top of the screen" : "at the bottom of the screen";
       if (p.browser === "safari" && (p.safariMajor || 0) >= 26) {
         return T("Add Bluff to your Home Screen", [
-          ["dots", `Tap the ••• button next to the address bar (${p.device === "tablet" ? "top" : "bottom"} of the screen). If you see the Share button (a square with an arrow pointing up) right in the toolbar, tap that instead and skip to step 3.`],
+          // Safari's menu button looks like ••• or ☰ depending on the iPhone and the toolbar layout the person
+          // picked (Safari doesn't tell websites which), so both are shown side by side.
+          ["dotsOrLines", `Tap the menu button next to the address bar (${p.device === "tablet" ? "top" : "bottom"} of the screen). It looks like three dots ••• or three lines ☰, depending on your iPhone. If you see the Share button (a square with an arrow pointing up) right in the toolbar, tap that instead and skip to step 3.`],
           ["share", "Tap Share."],
           ["addbox", "Scroll down and tap Add to Home Screen. If it isn't in the list, tap View More."],
           ["toggle", "Leave Open as Web App switched on, then tap Add in the top-right corner."],
@@ -92,7 +94,7 @@
       }
       if (p.browser === "safari") {
         return T("Add Bluff to your Home Screen", [
-          ["share", `Tap the Share button (a square with an arrow pointing up) ${where}. If you don't see the toolbar, scroll up a little.`],
+          ["share", `Tap the Share button (a square with an arrow pointing up) ${where}. If you don't see the toolbar, scroll up a little. No Share button? Tap the menu button by the address bar (three dots ••• or three lines ☰), then Share.`],
           ["addbox", "Scroll down the list and tap Add to Home Screen. Not there? Tap Edit Actions… at the bottom and add it."],
           ["check", "Tap Add in the top-right corner."],
         ], { key: "ios-safari", iosNote: true });
@@ -302,11 +304,15 @@
     browser: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 8.5h17"/><circle cx="6.3" cy="6.5" r=".6" fill="currentColor"/>',
     phone: '<rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M10.5 18h3"/>',
   };
-  const icon = (k) => `<svg class="install-step__icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.check}</svg>`;
+  const one = (k) => `<svg class="install-step__icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ICONS.check}</svg>`;
+  // "dotsOrLines": the two looks of Safari's menu button, with "or" between them.
+  const icon = (k) => (k === "dotsOrLines"
+    ? `<span class="install-step__icons" aria-hidden="true">${one("dots")}<small>or</small>${one("menu")}</span>`
+    : one(k));
 
   // A small picture of the phone with the button to tap marked, so "bottom-right" is never a guess.
   function phonePicture(t) {
-    const spots = { "ios-safari-26": ["bottom", "right", "dots"], "ios-safari": ["bottom", "center", "share"], "ios-chrome": ["top", "right", "share"],
+    const spots = { "ios-safari-26": ["bottom", "right", "dotsOrLines"], "ios-safari": ["bottom", "center", "share"], "ios-chrome": ["top", "right", "share"],
       "android-chrome": ["top", "right", "kebab"], "android-samsung": ["bottom", "right", "menu"], "android-firefox": ["top", "right", "kebab"] };
     const s = spots[t.key];
     if (!s) return "";

@@ -54,6 +54,7 @@ HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
 TEAMS_EVERY = 24 * 3600
 LEAGUE_EVERY = 30 * 60
+NEWS_EVERY = 10 * 60          # ESPN's NBA news: also Sportsroom's trade source (one free request per 10 minutes)
 ROSTER_EVERY = 6 * 3600
 SCHEDULE_EVERY = 6 * 3600
 PLAYER_EVERY = 24 * 3600
@@ -391,7 +392,7 @@ def _candidates(now):
         yield ("league:current", job_league)
     if stale("teamstats", LEAGUE_EVERY):
         yield ("teamstats", job_team_stats)
-    if stale("news", LEAGUE_EVERY):
+    if stale("news", NEWS_EVERY):
         yield ("news", job_news)
     for team in sorted(teams(), key=lambda t: age(f"roster:{t['abbr']}") or 1e12, reverse=True):
         if stale(f"roster:{team['abbr']}", ROSTER_EVERY):
@@ -658,6 +659,7 @@ def compact_player(player, team=None, positions=None):
         "weight": player.get("weight"),
         "college": player.get("college"),
         "experience": player.get("experience"),
+        "year": parse.season_year(None, player.get("experience")),
         "injury": player.get("injury"),
         "season": {k: row.get(k) for k in ("gp", "min", "pts", "reb", "ast", "stl", "blk", "fg_pct", "fg3_pct", "ft_pct", "ts_pct")} if row else None,
     }
@@ -985,8 +987,9 @@ def player_page(player_id: str):
         "positions_from_depth_chart": bool(positions),
         "headshot": base.get("headshot") or bio.get("headshot") or f"https://a.espncdn.com/i/headshots/nba/players/full/{player_id}.png",
         "team": team_card(team) if team else None,
-        "bio": {k: (bio.get(k) or base.get(k)) for k in ("height", "weight", "age", "dob", "birthplace", "experience", "college", "college_id")},
-        "birth": bio.get("birth") or parse.birth_info(bio.get("birthplace")),
+        "bio": {**{k: (bio.get(k) or base.get(k)) for k in ("height", "weight", "age", "dob", "birthplace", "college", "college_id")},
+                "experience": parse.season_year(bio.get("experience"), base.get("experience"))},
+        "birth": parse.birth_for(bio.get("name") or base.get("name"), bio.get("birth") or parse.birth_info(bio.get("birthplace"))),
         "college_logo": college_logo(bio.get("college_id") or base.get("college_id")),
         "news": news,
         "news_updated": updated_at("news"),
@@ -1003,6 +1006,10 @@ def player_page(player_id: str):
                        "ranks_ready": bool(careers), "coverage": round(coverage, 2)},
             "last5": {"stats": parse.average_games(last5), "games": last5},
             "last10": {"stats": parse.average_games(games[:10]), "games": games[:10]},
+            # The "Last" filter: the player's most recent 2 to 20 games (as many as his game log has),
+            # averaged the same way as Last 5 / Last 10, so Last 5 here is exactly the old Last 5.
+            "last": {"min": 2, "max": min(20, len(games)), "default": 5, "games": games[:20],
+                     "by_count": {str(n): parse.average_games(games[:n]) for n in range(2, min(20, len(games)) + 1)}},
         },
         "profile_ready": cached is not None and not (cached or {}).get("error"),
         "updated": {"profile": updated_at(f"player:{player_id}"), "league": updated_at(f"league:{season}") if season else None},

@@ -659,12 +659,19 @@
   // Points over game time for a points leg (from the player's scoring plays).
   function pointsGraph(l) {
     if (l.market !== "player_points" || !Array.isArray(l.plays) || !l.plays.length) return "";
-    const mine = l.plays.filter((p) => p.scoring && p.points && String((p.athletes || [])[0]) === String(l.espn_athlete_id)).reverse();
+    // The clock is "10:51" above a minute and "26.0" (seconds) under one; reading "26.0" as 26 minutes put
+    // late baskets before earlier ones and made the line run backwards. Elapsed game time, clamped to the period.
     const minute = (p) => {
-      const [m, s] = String(p.clock || "0:0").split(":").map(Number);
-      const left = (m || 0) + (s || 0) / 60;
-      return p.period <= 4 ? (p.period - 1) * 12 + (12 - left) : 48 + (p.period - 5) * 5 + (5 - left);
+      const c = String(p.clock || "0:00");
+      const left = c.includes(":") ? Number(c.split(":")[0]) + Number(c.split(":")[1] || 0) / 60 : Number(c) / 60;
+      const len = p.period <= 4 ? 12 : 5;
+      const into = len - Math.min(len, Math.max(0, Number.isFinite(left) ? left : 0));
+      return p.period <= 4 ? (p.period - 1) * 12 + into : 48 + (p.period - 5) * 5 + into;
     };
+    const mine = l.plays.map((p, i) => ({ p, i }))
+      .filter(({ p }) => p.scoring && p.points && String((p.athletes || [])[0]) === String(l.espn_athlete_id))
+      .sort((a, b) => minute(a.p) - minute(b.p) || b.i - a.i)      // oldest first (the list is newest first)
+      .map(({ p }) => p);
     const periods = Math.max(4, ...l.plays.map((p) => p.period || 0));
     const total = 48 + Math.max(0, periods - 4) * 5;
     const end = l.game_state === "final" ? total : Math.max(...l.plays.map(minute), 1);
@@ -674,11 +681,11 @@
     steps.push([end, pts]);
     const line = Number(l.line);
     const top = Math.max(line * 1.25, pts + 2, 4);
-    const W = 320, H = 96, X = (x) => (x / total) * W, Y = (y) => H - (y / top) * H;
+    const W = 320, H = 96, X = (x) => (Math.min(total, Math.max(0, x)) / total) * W, Y = (y) => H - (y / top) * H;
     const path = steps.map(([x, y], i) => `${i ? "L" : "M"}${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join("");
     const qs = [12, 24, 36].map((q) => `<line x1="${X(q)}" x2="${X(q)}" y1="0" y2="${H}" class="gr-q"/>`).join("");
     return `<figure class="gr"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(l.player_name)} points over the game: ${pts} so far, line ${lineText(line)}">
-        ${qs}<line x1="0" x2="${W}" y1="${Y(line)}" y2="${Y(line)}" class="gr-line"/><path d="${path}" class="gr-path${pts > line ? " is-over" : ""}"/></svg>
+        ${qs}<line x1="0" x2="${W}" y1="${Y(line)}" y2="${Y(line)}" class="gr-line"/><path d="${path}" class="gr-path"/></svg>
       <figcaption><span>Q1</span><span>Q2</span><span>Q3</span><span>Q4</span><em>— line ${esc(lineText(line))}</em></figcaption></figure>`;
   }
 

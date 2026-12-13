@@ -47,6 +47,22 @@ def test_birthplaces_become_countries_only_from_bio_text():
     unknown = nba_parse.birth_info("Somewhere, Atlantis")
     assert unknown["country"] is None and unknown["flag"] is None      # never guessed
     assert nba_parse.birth_info(None) is None
+    # Yang Hansen: ESPN gives no usable country, so the checked fallback is China; nobody else is touched.
+    yang = nba_parse.birth_for("Yang  Hansen", nba_parse.birth_info("Zibo"))
+    assert (yang["country"], yang["flag"], yang["text"]) == ("China", "🇨🇳", "China")
+    assert nba_parse.birth_for("Yang Hansen", None)["code"] == "CN"
+    assert nba_parse.birth_for("Someone Else", unknown) is unknown
+    assert nba_parse.birth_for("Yang Hansen", mex) is mex                # a real ESPN country always wins
+
+
+def test_year_card_is_the_ordinal_season():
+    assert nba_parse.season_year("8th Season") == "8th Season"
+    assert nba_parse.season_year("Rookie") == "1st Season"
+    assert nba_parse.season_year(None, 7) == "8th Season"
+    assert nba_parse.season_year(None, 0) == "1st Season"
+    assert nba_parse.season_year(None, 10) == "11th Season" and nba_parse.season_year(None, 11) == "12th Season"
+    assert nba_parse.season_year(None, 1) == "2nd Season" and nba_parse.season_year(None, 2) == "3rd Season"
+    assert nba_parse.season_year(None, None) is None
 
 
 def test_traded_seasons_use_team_ids_and_mark_totals():
@@ -213,6 +229,72 @@ def test_openai_moderation_fails_closed(monkeypatch):
         raise OSError("offline")
 
     monkeypatch.setattr(headshots.requests, "post", down)
+    with pytest.raises(headshots.ImageRejected):
+        headshots.flagged(b"img")
+
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise headshots.requests.HTTPError(str(self.status_code))
+
+    def json(self):
+        return self._body
+
+
+def _azure_env(monkeypatch):
+    monkeypatch.setenv("IMAGE_MODERATION", "azure")
+    monkeypatch.setenv("AZURE_CONTENT_SAFETY_ENDPOINT", "https://bluff-test.cognitiveservices.azure.com/")
+    monkeypatch.setenv("AZURE_CONTENT_SAFETY_KEY", "test-key")
+
+
+def _azure_answer(**sev):
+    cats = {"Hate": 0, "SelfHarm": 0, "Sexual": 0, "Violence": 0, **sev}
+    return {"categoriesAnalysis": [{"category": k, "severity": v} for k, v in cats.items()]}
+
+
+def test_azure_moderation_approves_clean_and_refuses_flagged_pictures(monkeypatch):
+    _azure_env(monkeypatch)
+    assert headshots.moderation_mode() == "azure"
+    sent = {}
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.update(url=url, headers=headers, json=json)
+        return _Resp(200, answer)
+
+    monkeypatch.setattr(headshots.requests, "post", post)
+    answer = _azure_answer()
+    assert headshots.flagged(b"img") is False
+    # Server to Azure only: the key goes in a header, the picture as base64, to the image analyze endpoint.
+    assert sent["url"] == "https://bluff-test.cognitiveservices.azure.com/contentsafety/image:analyze?api-version=2024-09-01"
+    assert sent["headers"]["Ocp-Apim-Subscription-Key"] == "test-key" and sent["json"]["image"]["content"] == "aW1n"
+    for bad in ({"Sexual": 2}, {"Hate": 2}, {"SelfHarm": 4}, {"Violence": 4}, {"Sexual": 6}):
+        answer = _azure_answer(**bad)
+        assert headshots.flagged(b"img") is True, bad
+    answer = _azure_answer(Violence=2)                 # mild (sports contact) passes
+    assert headshots.flagged(b"img") is False
+
+
+def test_azure_moderation_fails_closed(monkeypatch):
+    _azure_env(monkeypatch)
+    for result in (_Resp(429, {}), _Resp(401, {}), _Resp(500, {}), _Resp(200, {"categoriesAnalysis": []}), OSError("offline")):
+        def post(*_a, result=result, **_k):
+            if isinstance(result, Exception):
+                raise result
+            return result
+        monkeypatch.setattr(headshots.requests, "post", post)
+        with pytest.raises(headshots.ImageRejected):          # quota used up, bad key, outage, odd answer: refused
+            headshots.flagged(b"img")
+
+
+def test_azure_needs_both_settings(monkeypatch):
+    monkeypatch.setenv("IMAGE_MODERATION", "azure")
+    monkeypatch.setenv("AZURE_CONTENT_SAFETY_ENDPOINT", "https://x.cognitiveservices.azure.com")
+    monkeypatch.delenv("AZURE_CONTENT_SAFETY_KEY", raising=False)
+    assert headshots.moderation_mode() is None                 # uploads stay off rather than unchecked
     with pytest.raises(headshots.ImageRejected):
         headshots.flagged(b"img")
 
