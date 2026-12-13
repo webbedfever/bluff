@@ -302,6 +302,49 @@ def _move_write(facts, key, recent, limit=CAPTION_MAX):
     return {"headline": headline, "description": desc, "caption": caption, "hashtags": []}
 
 
+def _asset_words(x):
+    return x.get("name") if x.get("type") == "player" else x.get("text") or ""
+
+
+def _and_list(items):
+    items = [i for i in items if i]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _trade_write(facts, key, recent, limit=CAPTION_MAX):
+    """Trade:
+    The Brooklyn Nets are trading <players and picks> to the New Orleans Pelicans for <players and picks>, per @ShamsCharania.
+    Every name and pick is the article's own, in its order; full team names, or nicknames if it wouldn't fit."""
+    a, b = facts["team_a"], facts["team_b"]
+    out = _and_list([_asset_words(x) for x in facts.get("sends_a") or []])
+    got = _and_list([_asset_words(x) for x in facts.get("sends_b") or []])
+    agreed = facts.get("stage") != "completed"
+    credit = facts.get("credit_text") or ""
+
+    def sentence(name):
+        if out and got:
+            body = f"The {name(a)} {'are trading' if agreed else 'have traded'} {out} to the {name(b)} for {got}"
+        elif out:
+            body = f"The {name(a)} {'are trading' if agreed else 'have traded'} {out} to the {name(b)}"
+        else:
+            body = f"The {name(a)} {'are acquiring' if agreed else 'have acquired'} {got} from the {name(b)}"
+        return body + (f", {credit}." if credit else ".")
+
+    line = sentence(_team_name)
+    if x_length("Trade:\n" + line) > limit:
+        line = sentence(_short)
+    moving = sorted(facts.get("players") or [], key=lambda p: -float((facts.get("season_ppg") or {}).get(p.get("id") or "", 0) or 0))
+    if moving:
+        star = moving[0]
+        dest = b if star.get("to") == b["abbr"] else a
+        head = f"Trade: {star['name']} headed to the {_short(dest)}"
+    else:
+        head = f"Trade: {_short(a)} and {_short(b)} make a deal"
+    return {"headline": head[:HEADLINE_MAX], "description": line, "caption": "Trade:\n" + line, "hashtags": []}
+
+
 def _matchup_report_write(facts, key, recent, limit=CAPTION_MAX):
     """One game's injury report, both teams. Tries the roomiest layout first and only tightens it
     (grouping by status, then last names) when it wouldn't fit in one post; nobody is dropped."""
@@ -414,9 +457,18 @@ def _tournament_write(facts, key, recent, limit=CAPTION_MAX):
     if sub == "cup_result" and facts.get("next_round"):
         line = f"The {w} beat the {l} {score} to advance to the {facts['year']} NBA Cup {facts['next_round']}."
         head = f"{w} advance to the NBA Cup {facts['next_round']}"
-    elif sub == "cup_result":
-        line = f"The {w} win the {facts['year']} NBA Cup, beating the {l} {score}."
-        head = f"{w} win the {facts['year']} NBA Cup"
+    elif sub in ("cup_result", "cup_champion"):
+        # The championship: a celebration, with the real teams, year and score (one of a few phrasings).
+        W, L, yr = _team_name(facts["winner"]), _team_name(facts["loser"]), facts["year"]
+        options = [
+            f"The {W} are the {yr} NBA Cup Champions.\n\nThey beat the {L} {score} in the final. 🏆🔥",
+            f"The {W} have overcome the {L} in the NBA Cup Final, {score}.\n\n{yr} NBA Cup Champions. 🏆",
+            f"The {W} are the {yr} NBA Cup Champions. 🔥🔥\n\nFinal: {w} {_whole(sc['winner'])}, {l} {_whole(sc['loser'])}.",
+        ]
+        line = _pick(options, key, recent)
+        head = f"{w} are the {yr} NBA Cup Champions"
+        return {"headline": head[:HEADLINE_MAX], "description": line.replace("\n\n", " ").replace(" 🏆🔥", "").replace(" 🏆", "").replace(" 🔥🔥", ""),
+                "caption": line, "hashtags": []}
     elif sub == "play_in":
         line = f"The {w} beat the {l} {score} in the Play-In Tournament."
         head = f"{w} beat the {l} in the Play-In"
@@ -482,6 +534,8 @@ def template_write(facts, key="", recent=(), limit=CAPTION_MAX):
         return _with_credit(_status_write(facts, key, recent, limit), facts)
     if k == "roster_move":
         return _with_credit(_move_write(facts, key, recent, limit), facts)
+    if k == "trade":
+        return _trade_write(facts, key, recent, limit)
     if k == "night":
         leaders = facts["leaders"]
         top = leaders[0]
@@ -825,7 +879,7 @@ def check(draft, facts, known=None, limit=CAPTION_MAX):
         for label in {t.get("name"), t.get("short")}:
             if label and re.search(rf"\b{re.escape(label)}\b", text) and label.lower() not in fact_text:
                 problems.append(f"mentions the {label}, who aren't in the facts")
-    if EMOJI.search(text) and str(facts.get("kind")) not in EXPRESSIVE_KINDS:
+    if EMOJI.search(text) and str(facts.get("kind")) not in EXPRESSIVE_KINDS and facts.get("sub") != "cup_champion":
         problems.append("contains emoji (informational posts stay plain)")
     if len(EMOJI.findall(cap)) > 2:
         problems.append("more than two emoji")
@@ -852,7 +906,8 @@ def x_length(text):
 TEMPLATE_ONLY = {"matchup_injury_report", "player_status", "player_available", "lineup", "tournament", "standings", "records",
                  # performances: the stats that make the night stand out, in Bluff's statline format
                  "statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double",
-                 "stretch"}                                    # multi-game: one row per game, always "@ OPP"
+                 "stretch",                                    # multi-game: one row per game, always "@ OPP"
+                 "trade"}                                      # the article's own players and picks, never rewritten
 
 
 def write(facts, setting="auto", key="", recent=(), known=None, limit=CAPTION_MAX):

@@ -208,6 +208,9 @@ def user_payload(db, user):
 
 
 def create_session(db, user):
+    """Sign a browser in (after a correct password, or right after signing up)."""
+    import activity
+    activity.record_login(db, user)
     token = new_token()
     db.add(AuthSession(
         token_hash=hash_token(token),
@@ -263,6 +266,18 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
 def verified_user(user: User = Depends(current_user)):
     if user.email_verified_at is None:
         raise HTTPException(status_code=403, detail="Verify your email to use this feature.")
+    return user
+
+
+def admin_or_404(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    """Admin-only pages that shouldn't even admit they exist (Advanced preview, Analytics):
+    anyone who isn't a verified admin, signed out included, gets the same 404 as a wrong URL."""
+    try:
+        user = current_user(authorization, db)
+    except HTTPException:
+        user = None
+    if user is None or not is_admin(user):
+        raise HTTPException(status_code=404, detail="Not Found")
     return user
 
 

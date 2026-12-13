@@ -80,6 +80,12 @@ def compact_plays(summary):
             "away_score": _num(play.get("awayScore")),
             "scoring": bool(play.get("scoringPlay")),
             "points": _num(play.get("scoreValue")) or 0,
+            # ESPN's play type ("Pullup Jump Shot", "Substitution"…) and shot flag: used by nba_analytics.
+            "type": str((play.get("type") or {}).get("text") or ""),
+            "shooting": bool(play.get("shootingPlay")),
+            # Where the shot was taken (ESPN feet: x 0-50 across, y from the baseline). Corner threes are
+            # sometimes written as "23-foot jump shot" with no "three": the corner tells them apart.
+            "xy": [(play.get("coordinate") or {}).get("x"), (play.get("coordinate") or {}).get("y")] if play.get("shootingPlay") else None,
             # Players involved (shooter, assister, fouler…): powers player profiles' live feed.
             "athletes": [str((p.get("athlete") or {}).get("id")) for p in play.get("participants") or []
                          if isinstance(p, dict) and (p.get("athlete") or {}).get("id")],

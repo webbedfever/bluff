@@ -397,11 +397,11 @@
 .sl-leg .pg-lbl { font-size: var(--fs-sm); }
 
 .gr { margin: 0; }
-.gr svg { display: block; width: 100%; height: 96px; overflow: visible; }
+.gr svg { display: block; width: 100%; height: 96px; overflow: hidden; }
 .gr-q { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .gr-line { stroke: var(--text-3); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
-.gr-path { fill: none; stroke: var(--text-2); stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.gr-path.is-over { stroke: var(--accent); }
+/* One look for every leg, won, lost or live: the points line in the accent color against the dashed line. */
+.gr-path { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .gr figcaption { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 4px; margin-top: 4px; color: var(--text-3); font-size: 10.5px; font-weight: 700; }
 .gr figcaption em { font-style: normal; }
 

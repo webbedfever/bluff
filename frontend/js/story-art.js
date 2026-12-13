@@ -6,6 +6,8 @@
  *
  * Formats (add new ones to FORMATS):
  *   tournament  premium matchup card: trophy in the middle, visitor left, home right; 1 or 2 games
+ *   champion    NBA Cup Final winner: the team's logo and colors with the Cup trophy
+ *   trade       both teams' colors and logos with a swap mark and a TRADE chip
  *   matchup     two teams split on the diagonal (injury reports)
  *   player      headshot on the team's color with its logo (status updates, statline performances)
  *
@@ -83,6 +85,39 @@
     </div>`;
   }
 
+  /* ---------- champion (NBA Cup Final): the winner's logo, colors and the competition's trophy ---------- */
+  function champion(a) {
+    const t = a.team, trophy = TROPHIES[a.trophy];
+    return `<div class="sa sa--champion" style="--team:${teamColor(t)};--team2:${hex(t.alt_color, "#f4c35d")}" role="img"
+        aria-label="${esc(`${t.name}, ${a.competition} ${a.title}. Final: ${t.name} ${a.score.split("-")[0]}, ${a.opponent.name} ${a.score.split("-")[1]}`)}">
+      <span class="sa-c__wash" aria-hidden="true"></span>
+      <span class="sa-c__rays" aria-hidden="true"></span>
+      <span class="sa-c__mark" aria-hidden="true">${logo(t, "sa-logo--cbg")}</span>
+      ${trophy ? `<span class="sa-c__trophy" aria-hidden="true"><img src="${esc(trophy)}" alt="" decoding="async"></span>` : ""}
+      <span class="sa-c__crest">${logo(t, "sa-logo--c")}</span>
+      <div class="sa-c__text">
+        <span class="sa-c__comp">${esc(a.competition)}</span>
+        <span class="sa-c__title">${esc(a.title)}</span>
+        <span class="sa-c__team">${esc(t.name)}</span>
+        <span class="sa-c__final">FINAL <b>${esc(t.abbr)} ${esc(a.score.split("-")[0])}</b> · ${esc(a.opponent.abbr)} ${esc(a.score.split("-")[1])}</span>
+      </div>
+      <span class="sa-t__frame" aria-hidden="true"></span>
+      ${BRAND}
+    </div>`;
+  }
+
+  /* ---------- trade: both teams, a swap mark and the TRADE chip (who moves is in the story text) ---------- */
+  function trade(a) {
+    return `<div class="sa sa--matchup sa--trade" style="--away:${teamColor(a.away)};--home:${teamColor(a.home)}" role="img"
+        aria-label="${esc(`Trade between the ${a.away.name} and the ${a.home.name}`)}">
+      <span class="sa-m__side sa-m__side--away"><i class="sa-m__abbr">${esc(a.away.abbr)}</i>${logo(a.away, "sa-logo--m")}</span>
+      <span class="sa-m__side sa-m__side--home"><i class="sa-m__abbr">${esc(a.home.abbr)}</i>${logo(a.home, "sa-logo--m")}</span>
+      <span class="sa-m__at sa-m__swap" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 8h13l-3.5-3.5M19 16H6l3.5 3.5"/></svg></span>
+      <span class="sa-chip">${esc(a.label || "TRADE")}${a.date ? ` <em>${esc(a.date)}</em>` : ""}</span>
+      ${BRAND}
+    </div>`;
+  }
+
   /* ---------- matchup (injury reports) ---------- */
   function matchup(a) {
     return `<div class="sa sa--matchup" style="--away:${teamColor(a.away)};--home:${teamColor(a.home)}" role="img"
@@ -138,7 +173,7 @@
     </div>`;
   }
 
-  const FORMATS = { tournament, matchup, player, duo, lineup };
+  const FORMATS = { tournament, matchup, player, duo, lineup, champion, trade };
 
   function html(art) {
     if (!art || !FORMATS[art.type]) return "";

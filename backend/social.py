@@ -22,7 +22,7 @@ People on Bluff: profiles, friends, group invitations and the Inbox.
 import hashlib
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import Field
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -31,7 +31,9 @@ from sqlalchemy.orm import Session
 import headshots
 import moderation
 import notify as notify_module
-from accounts import StrictModel, iso, verified_user
+import activity
+from accounts import StrictModel, current_user, iso, verified_user
+from security import hash_token
 from db import get_db
 from groups import MAX_GROUP_MEMBERS, MAX_GROUPS_PER_USER, event, hub
 from models import (FriendRequest, Friendship, Group, GroupInvite, GroupMember, Notification, PersonNickname, User,
@@ -186,11 +188,14 @@ def get_avatar(user_id: str, version: str, db: Session = Depends(get_db)):
 
 
 @router.post("/presence", status_code=204)
-def heartbeat(user: User = Depends(verified_user), db: Session = Depends(get_db)):
-    row = _profile(db, user.id, create=True)
-    now = utcnow()
-    if row.last_seen_at is None or (now - row.last_seen_at).total_seconds() > 20:
-        row.last_seen_at = now
+def heartbeat(user: User = Depends(current_user), db: Session = Depends(get_db),
+              authorization: str | None = Header(default=None)):
+    """Once a minute while a Bluff page is open and visible. Friends' online dot, plus admin Analytics
+    activity (activity.py): writes only what's due, so at most a few small writes a minute per person.
+    Accounts that haven't verified their email send it too now (they still can't see or be seen online
+    by anyone: Friends needs a verified account)."""
+    token_hash = hash_token(authorization[7:].strip()) if authorization and authorization.lower().startswith("bearer ") else None
+    if activity.record_heartbeat(db, user, token_hash):
         db.commit()
     return Response(status_code=204)
 

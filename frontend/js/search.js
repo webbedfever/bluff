@@ -207,5 +207,30 @@
     }
   });
 
+  // Phones: the search box is a button until it's opened across the top bar.
+  const closeBtn = document.getElementById("globalSearchClose");
+  const compact = () => window.matchMedia("(max-width: 760px)").matches;
+  function openBar() {
+    if (box.classList.contains("is-open")) return;
+    box.classList.add("is-open");
+    input.focus({ preventScroll: true });
+  }
+  function closeBar() {
+    box.classList.remove("is-open");
+    close();
+    input.value = "";
+    input.blur();
+  }
+  box.addEventListener("click", (e) => {
+    if (e.target.closest("#globalSearchClose, #globalSearchList")) return;
+    if (compact()) openBar();
+  });
+  input.addEventListener("focus", () => { if (compact()) box.classList.add("is-open"); });
+  if (closeBtn) closeBtn.addEventListener("click", (e) => { e.preventDefault(); closeBar(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape" && compact()) closeBar(); });
+  document.addEventListener("click", (e) => { if (compact() && !box.contains(e.target) && !input.value) box.classList.remove("is-open"); });
+  window.addEventListener("hashchange", () => { if (box.classList.contains("is-open")) closeBar(); });
+  window.matchMedia("(max-width: 760px)").addEventListener("change", (m) => { if (!m.matches) box.classList.remove("is-open"); });
+
   window.BluffSearch = { search: (q) => { items = search(q); return items; }, loadIndex };
 })();

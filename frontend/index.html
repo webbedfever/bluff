@@ -72,6 +72,7 @@
   <link rel="stylesheet" href="css/sportsroom.css" />
   <link rel="stylesheet" href="css/install.css" />
   <link rel="stylesheet" href="css/engage.css" />
+  <link rel="stylesheet" href="css/analytics.css" />
   <link rel="stylesheet" href="css/inbox-preview.css" />
 </head>
 
@@ -196,6 +197,8 @@
           <input type="search" id="globalSearchInput" placeholder="Search teams and players" autocomplete="off"
             role="combobox" aria-expanded="false" aria-controls="globalSearchList" aria-autocomplete="list" spellcheck="false" />
           <kbd class="search__kbd">/</kbd>
+          <!-- Phones: search is an icon that opens across the top bar; Cancel closes it again -->
+          <button class="search__close" id="globalSearchClose" type="button">Cancel</button>
           <ul class="search__list" id="globalSearchList" role="listbox" hidden></ul>
         </div>
 
@@ -240,6 +243,7 @@
               <a role="menuitem" href="#settings" class="menu__item"><svg class="icon"><use href="#i-settings"/></svg>Settings</a>
               <a role="menuitem" href="#studio" class="menu__item" id="menuStudio" hidden><svg class="icon"><use href="#i-sliders"/></svg>Content Studio</a>
               <a role="menuitem" href="#announcements" class="menu__item" id="menuAnnouncements" hidden><svg class="icon"><use href="#i-bell"/></svg>Announcements</a>
+              <a role="menuitem" href="#analytics" class="menu__item" id="menuAnalytics" hidden><svg class="icon"><use href="#i-stats"/></svg>Analytics</a>
               <a role="menuitem" href="#account" class="menu__item">
                 <svg class="icon"><use href="#i-coin"/></svg>Credits
                 <span class="menu__meta" id="menuCredits">—</span>
@@ -543,6 +547,7 @@
         </section>
 
         <section class="view" data-view="announcements" hidden><div id="announcementsRoot"></div></section>
+        <section class="view" data-view="analytics" hidden><div id="analyticsRoot"></div></section>
         <section class="view" data-view="unsubscribe" hidden><div id="unsubscribeRoot"></div></section>
 
         <section class="view" data-view="account" hidden>
@@ -580,6 +585,10 @@
       <a class="tabbar__item" href="#stats" data-route="stats"><svg class="icon"><use href="#i-stats"/></svg><span>Stats</span></a>
       <a class="tabbar__item" href="#groups" data-route="groups"><svg class="icon"><use href="#i-groups"/></svg><span>Groups</span></a>
       <a class="tabbar__item" href="#predictions" data-route="predictions"><svg class="icon"><use href="#i-predict"/></svg><span>Predict</span></a>
+      <!-- Past the first five: swipe the bar sideways (it scrolls on narrow screens) -->
+      <a class="tabbar__item" href="#stories" data-route="stories"><svg class="icon"><use href="#i-stories"/></svg><span>Stories</span></a>
+      <a class="tabbar__item" href="#following" data-route="following"><svg class="icon"><use href="#i-star"/></svg><span>Following</span></a>
+      <a class="tabbar__item" href="#friends" data-route="friends"><svg class="icon"><use href="#i-friends"/></svg><span>Friends</span></a>
     </nav>
   </div>
 
@@ -603,6 +612,7 @@
   <script src="js/story-art.js"></script>
   <script src="js/stories.js"></script>
   <script src="js/studio.js"></script>
+  <script src="js/analytics.js"></script>
   <script src="js/install.js"></script>
   <script src="js/engage.js"></script>
   <script src="js/features.js"></script>

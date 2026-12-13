@@ -14,7 +14,7 @@
 
   const CORE = [["pts", "PTS", "Points"], ["reb", "REB", "Rebounds"], ["ast", "AST", "Assists"], ["blk", "BLK", "Blocks"], ["stl", "STL", "Steals"]];
   const SHOOT = [["fg_pct", "FG%", "Field goal %"], ["fg3_pct", "3P%", "Three-point %"], ["ft_pct", "FT%", "Free throw %"], ["ts_pct", "TS%", "True shooting %"]];
-  const st = { id: null, data: null, error: "", view: "current", season: null, live: null, nickEdit: false, nickError: "", busy: false,
+  const st = { id: null, data: null, error: "", view: "season", season: "now", lastN: 5, live: null, nickEdit: false, nickError: "", busy: false,
     gameId: null, game: null, gameTeam: null, shotBusy: false, shotError: "" };
   let gameTimer = null;
   let pollTimer = null;
@@ -31,7 +31,6 @@
       st.data = data;
       st.live = data.live;
       st.error = "";
-      if (st.season == null && data.views.seasons.length) st.season = data.views.seasons[data.views.seasons.length - 1].year;
       document.title = `${data.name} — Bluff`;
       // Profile still arriving from the background cache: check again shortly.
       clearTimeout(pollTimer);
@@ -84,7 +83,7 @@
       d.positions.length ? `<span class="fact"><b>${nba.esc(d.positions.join("/"))}</b></span>` : "",
       d.jersey ? `<span class="fact"><b>#${nba.esc(d.jersey)}</b></span>` : "",
       d.bio.height ? `<span class="fact">${nba.esc(nba.height(d.bio.height))}${d.bio.weight ? ` · ${nba.esc(nba.weight(d.bio.weight))}` : ""}</span>` : "",
-      birth && birth.flag ? `<span class="fact fact--birth" title="Born in ${nba.esc(birth.text)}"><span class="flag" role="img" aria-label="Born in ${nba.esc(birth.country)}">${birth.flag}</span></span>` : "",
+      birth && birth.flag ? `<span class="fact fact--birth" title="Born in ${nba.esc(birth.country || birth.text)}"><span class="flag" role="img" aria-label="Born in ${nba.esc(birth.country)}">${birth.flag}</span></span>` : "",
       d.bio.age ? `<span class="fact">Age ${nba.esc(d.bio.age)}</span>` : "",
       d.injury && d.injury.status ? `<span class="fact fact--inj" title="${nba.esc(d.injury.detail || "")}">${nba.esc(d.injury.status)}</span>` : "",
     ].join("");
@@ -180,18 +179,30 @@
   }
 
   /* ---------- Stats ---------- */
+  // Season (the current one by default, or any past one), Career, or Last N games (2 to 20, default 5).
+  function lastInfo() {
+    const v = st.data.views;
+    const last = v.last || { min: 5, max: v.last10 && v.last10.games ? v.last10.games.length : 0, by_count: { 5: v.last5.stats, 10: (v.last10 || {}).stats }, games: (v.last10 || {}).games || v.last5.games };
+    const n = Math.max(last.min || 2, Math.min(st.lastN, last.max || 0));
+    return { last, n };
+  }
+
   function currentView() {
     const v = st.data.views;
     if (st.view === "season") {
+      const currentLabel = v.current && v.current.label;
+      if (st.season === "now" || !st.season) return { stats: v.current.stats, ranks: v.current.ranks, ranksReady: true, label: `${currentLabel} season` };
       const rows = v.seasons.filter((s) => s.year === st.season);
       if (!rows.length) return { stats: null };
       const row = rows[rows.length - 1];
       return { stats: row.stats, ranks: row.ranks, ranksReady: row.ranks_ready, label: `${row.label}${rows.length > 1 ? " (last team)" : ""}`, team: row.team, multi: rows };
     }
     if (st.view === "career") return { stats: v.career.stats, ranks: v.career.ranks, ranksReady: v.career.ranks_ready, label: "Career (regular season)", career: true };
-    if (st.view === "last5") return { stats: v.last5.stats, ranks: null, noRanks: true, label: "Last 5 games", games: v.last5.games };
-    if (st.view === "last10") return { stats: (v.last10 || {}).stats, ranks: null, noRanks: true, label: "Last 10 games", games: (v.last10 || {}).games };
-    return { stats: v.current.stats, ranks: v.current.ranks, ranksReady: true, label: `${v.current.label} season` };
+    if (st.view === "last") {
+      const { last, n } = lastInfo();
+      return { stats: (last.by_count || {})[String(n)] || null, ranks: null, noRanks: true, label: `Last ${n} games`, games: (last.games || []).slice(0, n), lastN: n };
+    }
+    return { stats: null };
   }
 
   function tile(key, short, label, view, isPct) {
@@ -208,19 +219,33 @@
     const d = st.data;
     const v = d.views;
     const view = currentView();
-    const seasonOptions = v.seasons.map((s) => s.year).filter((y, i, a) => a.indexOf(y) === i).reverse()
-      .map((y) => { const s = v.seasons.find((x) => x.year === y); return `<option value="${y}"${st.season === y ? " selected" : ""}>${nba.esc(s.label)}</option>`; }).join("");
+    const currentLabel = v.current && v.current.label;
+    const past = v.seasons.map((x) => x.year).filter((y, i, a) => a.indexOf(y) === i).reverse()
+      .map((y) => v.seasons.find((x) => x.year === y)).filter((x) => x.label !== currentLabel);
+    const seasonOptions = `<option value="now"${st.season === "now" ? " selected" : ""}>${nba.esc(currentLabel || "This season")}</option>`
+      + past.map((x) => `<option value="${x.year}"${st.season === x.year ? " selected" : ""}>${nba.esc(x.label)}</option>`).join("");
+    const { last, n } = lastInfo();
+    const lastOptions = Array.from({ length: Math.max(0, (last.max || 0) - (last.min || 2) + 1) }, (_, i) => i + (last.min || 2))
+      .map((k) => `<option value="${k}"${k === n ? " selected" : ""}>Last ${k} games</option>`).join("");
+    const advancedHref = `#players/${encodeURIComponent(st.id)}/advanced`;
     const tabs = `
-      <div class="pp-periods" role="tablist" aria-label="Stats period">
-        <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "current"}" data-pp="view" data-v="current">This season</button>
-        <span class="pp-season${st.view === "season" ? " is-on" : ""}"><button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "season"}" data-pp="view" data-v="season" ${seasonOptions ? "" : "disabled"}>Season</button>
-          ${seasonOptions ? `<select data-pp="season" aria-label="Choose a season">${seasonOptions}</select>` : ""}</span>
-        <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "career"}" data-pp="view" data-v="career" ${v.career.stats ? "" : "disabled"}>Career</button>
-        <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "last5"}" data-pp="view" data-v="last5" ${v.last5.stats ? "" : "disabled"}>Last 5</button>
-        <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "last10"}" data-pp="view" data-v="last10" ${v.last10 && v.last10.stats ? "" : "disabled"}>Last 10</button>
+      <div class="pp-filterbar">
+        <div class="pp-periods" role="tablist" aria-label="Stats period">
+          <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "season"}" data-pp="view" data-v="season">Season</button>
+          <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "career"}" data-pp="view" data-v="career" ${v.career.stats ? "" : "disabled"}>Career</button>
+          <button class="segmented__btn" role="tab" type="button" aria-selected="${st.view === "last"}" data-pp="view" data-v="last" ${lastOptions ? "" : "disabled"}>Last</button>
+        </div>
+        <a class="pp-advanced" href="${advancedHref}">Advanced <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></a>
       </div>`;
+    // The period line above the stats: the season or the game count is the picker (a ▾ says so).
+    const picker = (kind, options, label) => `<label class="pp-pick"><span class="visually-hidden">${label}</span>
+        <select data-pp="${kind}" aria-label="${label}">${options}</select><svg class="pp-pick__caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M0 0h10L5 6z"/></svg></label>`;
+    const periodLine = st.view === "season"
+      ? `<p class="pp-viewlabel">${picker("season", seasonOptions, "Choose a season")}${view.label && /\(last team\)/.test(view.label) ? " (last team)" : ""}${view.team ? ` · ${nba.esc(view.team)}` : ""}</p>`
+      : st.view === "last" ? `<p class="pp-viewlabel">${picker("last", lastOptions, "How many recent games")}</p>`
+      : `<p class="pp-viewlabel">${nba.esc(view.label)}</p>`;
     if (!view.stats) {
-      return `${tabs}<p class="nba-note">${d.profile_ready ? "No stats for this period." : "Loading this player's history… it usually takes under a minute."}</p>`;
+      return `${tabs}${periodLine}<p class="nba-note">${d.profile_ready ? "No stats for this period." : "Loading this player's history… it usually takes under a minute."}</p>`;
     }
     const s = view.stats;
     const pair = (m, a) => (nba.isNum(s[m]) && nba.isNum(s[a]) ? `${nba.fmt(s[m])}–${nba.fmt(s[a])}` : "—");
@@ -241,7 +266,7 @@
         <td>${nba.isNum(g.stats.fgm) ? `${g.stats.fgm}-${g.stats.fga}` : "—"}</td><td>${nba.isNum(g.stats.fg3m) ? `${g.stats.fg3m}-${g.stats.fg3a}` : "—"}</td></tr>`).join("")}</tbody></table>` : "";
     const traded = view.multi && view.multi.length > 1 ? `<p class="nba-note nba-note--small">Played for ${view.multi.map((r) => nba.esc(r.team || "?")).join(" and ")} this season; showing the last stint.</p>` : "";
     return `${tabs}
-      <p class="pp-viewlabel">${nba.esc(view.label)}${view.team && st.view === "season" ? ` · ${nba.esc(view.team)}` : ""}</p>
+      ${periodLine}
       <div class="pp-tiles">${CORE.map(([k, a, b]) => tile(k, a, b, view, false)).join("")}</div>
       <div class="pp-tiles pp-tiles--shoot">${SHOOT.map(([k, a, b]) => tile(k, a, b, view, true)).join("")}</div>
       <dl class="pp-details">${details.map(([k, val]) => `<div><dt>${k}</dt><dd>${nba.esc(val)}</dd></div>`).join("")}</dl>
@@ -270,8 +295,11 @@
     } else {
       origin = ["School", nba.esc(d.profile_ready ? "Not listed" : "…")];
     }
-    const rows = [origin, ["Born", d.birth ? `${d.birth.flag ? `<span class="flag" aria-hidden="true">${d.birth.flag}</span> ` : ""}${nba.esc(d.birth.text)}` : d.bio.birthplace ? nba.esc(d.bio.birthplace) : ""], ["Birthday", nba.esc(d.bio.dob || "")],
-      ["Experience", nba.esc(d.bio.experience || "")], ["Height", nba.esc(nba.height(d.bio.height))], ["Weight", nba.esc(nba.weight(d.bio.weight))]].filter(([, val]) => val);
+    // Born: the country only (with its flag), so the card always fits. Year: ESPN's "8th Season".
+    // (No country known: no Born card, rather than guessing whether "Zibo" is a city or a country.)
+    const bornCountry = d.birth && d.birth.country ? d.birth.country : "";
+    const rows = [origin, ["Born", bornCountry ? `${d.birth && d.birth.flag ? `<span class="flag" aria-hidden="true">${d.birth.flag}</span> ` : ""}${nba.esc(bornCountry)}` : ""], ["Birthday", nba.esc(d.bio.dob || "")],
+      ["Year", nba.esc(d.bio.experience || "")], ["Height", nba.esc(nba.height(d.bio.height))], ["Weight", nba.esc(nba.weight(d.bio.weight))]].filter(([, val]) => val);
     return `<section class="nba-panel"><header class="nba-panel__head"><h2>Player info</h2></header>
       ${draftHTML}
       <dl class="pp-info">${rows.map(([k, val]) => `<div><dt>${k}</dt><dd>${val}</dd></div>`).join("")}</dl>
@@ -380,6 +408,7 @@
     const nickValue = focused ? document.activeElement.value : null;
     const boxWrap = root.querySelector(".lg .sc-box-wrap");
     const boxScroll = boxWrap ? boxWrap.scrollLeft : 0;
+    if (st.advanced) { renderAdvanced(); return; }
     root.innerHTML = `${headerHTML()}${st.gameId ? lastGameHTML() : liveHTML()}
       <div class="nba-grid pp-grid">
         <div class="nba-col">
@@ -394,6 +423,43 @@
     const newBox = root.querySelector(".lg .sc-box-wrap");
     if (newBox) newBox.scrollLeft = boxScroll;
     if (focused) { const el = document.getElementById("ppNick"); if (el) { el.value = nickValue; el.focus(); } }
+  }
+
+  /* ---------- Advanced (admins get a preview; the API itself refuses everyone else) ---------- */
+  let advancedJob = null;
+  function loadAdvancedPreview() {
+    if (window.BluffAdvancedPreview) return Promise.resolve(true);
+    if (advancedJob) return advancedJob;
+    const a = window.BluffAuth;
+    const get = async (path) => {
+      const res = await fetch(`${a.API_BASE}${path}`, { headers: { Authorization: `Bearer ${a.token}` }, cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      return res.text();
+    };
+    advancedJob = Promise.all([get("/api/advanced/preview/client.css"), get("/api/advanced/preview/client.js")]).then(([css, js]) => {
+      const style = document.createElement("style"); style.dataset.feature = "advanced"; style.textContent = css; document.head.appendChild(style);
+      const script = document.createElement("script"); script.dataset.feature = "advanced"; script.textContent = js; document.body.appendChild(script);
+      return Boolean(window.BluffAdvancedPreview);
+    }).catch(() => { advancedJob = null; return false; });
+    return advancedJob;
+  }
+
+  function renderAdvanced() {
+    const a = window.BluffAuth;
+    const back = `<nav class="crumb"><a href="#players/${encodeURIComponent(st.id)}">Back to ${N().esc(st.data.name)}</a></nav>`;
+    const soon = `<section class="nba-panel pp-adv"><header class="nba-panel__head"><h2>Advanced</h2></header>
+      <p class="pp-adv__soon">This feature is soon to be implemented. Stay tuned!</p></section>`;
+    if (root.querySelector("[data-adv-mounted]")) return;     // already showing the preview
+    const admin = Boolean(a && a.token && a.user && a.user.is_admin);
+    root.innerHTML = `${back}<h1 class="page-title pp-adv__title">${N().esc(st.data.name)} · Advanced</h1><div class="pp-adv__body">${admin ? `<p class="nba-note">Loading the preview…</p>` : soon}</div>`;
+    if (!admin) return;
+    loadAdvancedPreview().then((ok) => {
+      const body = root.querySelector(".pp-adv__body");
+      if (!st.advanced || !body) return;
+      if (!ok) { body.innerHTML = soon; return; }
+      body.dataset.advMounted = "1";
+      window.BluffAdvancedPreview.mount(body, { api: (path) => a.api(path) });
+    });
   }
 
   /* ---------- Events ---------- */
@@ -426,7 +492,11 @@
     }
   });
   root.addEventListener("change", async (e) => {
-    if (e.target.dataset.pp === "season") { st.season = Number(e.target.value); st.view = "season"; render(); }
+    if (e.target.dataset.pp === "season") { st.season = e.target.value === "now" ? "now" : Number(e.target.value); st.view = "season"; render(); }
+    if (e.target.dataset.pp === "last") {
+      const k = Number(e.target.value);
+      if (Number.isInteger(k) && k >= 2 && k <= 20) { st.lastN = k; st.view = "last"; render(); }
+    }
     if (e.target.dataset.pp === "shot-file") {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
@@ -457,8 +527,10 @@
     clearTimeout(gameTimer);
     if (section !== "players" || !detail) { st.id = null; return; }
     const id = decodeURIComponent(detail);
-    if (id !== st.id) { Object.assign(st, { id, data: null, error: "", view: "current", season: null, live: null, nickEdit: false, nickError: "", shotError: "" }); }
+    if (id !== st.id) { Object.assign(st, { id, data: null, error: "", view: "season", season: "now", lastN: 5, live: null, nickEdit: false, nickError: "", shotError: "" }); }
     const gameId = sub === "last-game" && subId ? decodeURIComponent(subId) : null;
+    const advanced = sub === "advanced";
+    if (advanced !== st.advanced) { st.advanced = advanced; window.scrollTo({ top: 0 }); }
     if (gameId !== st.gameId) { st.gameId = gameId; st.game = null; st.gameTeam = null; }
     render();
     if (st.gameId) { loadGame(); window.scrollTo({ top: 0 }); }

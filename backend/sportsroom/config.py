@@ -59,6 +59,7 @@ DEFAULTS = {
     "auto_publish_paused": False,  # Kill Switch: nothing publishes by itself while on (category choices are kept)
     "auto_publish": {
         "lineups": True, "player_status": True, "player_available": True, "injury_reports": True, "tournament": True,
+        "trades": True,           # only a fully identified, sourced two-team trade; anything unsure waits for an admin
         "standings": False, "records": False, "performances": False, "team_results": False,
         "multi_game": False, "availability": False,
     },
@@ -69,6 +70,9 @@ DEFAULTS = {
     "availability": {             # injury / return / roster stories from Bluff's roster data
         "enabled": True, "min_ppg": 15, "return_min_missed": 4, "injury_with_game": True,
         "comeback_min_missed": 5,   # "Back like he never left": only after missing this many games, verified
+    },
+    "trades": {                   # trades from ESPN's NBA news (sportsroom/trades.py); no extra requests
+        "enabled": True, "max_age_hours": 24,
     },
     "news": {                     # reporter feeds (X API); every item goes through admin approval
         "enabled": False, "min_relevance": 60, "credit": "Per @{handle}", "min_ppg_for_injury": 8,

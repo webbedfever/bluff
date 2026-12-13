@@ -1,5 +1,5 @@
 {
- "_about": "Player cutouts for NBA 2K Matchups, by team (the same slugs as assets/logos). faces: which way the player looks (left, right or front); the matchup prefers players who face the middle. Add a photo: put a transparent WebP/PNG in the team's folder and add a line here (or run tools/2k-photos/process.py).",
+ "_about": "Player photos for the private 2K Matchups tool, one folder per team. Every photo shares one canvas (1100x1200): same head size and height, body centered (tools/2k-photos/normalize.py). 'faces' says which way the player looks; the arena never mirrors a photo. Bump 'version' when photos change so browsers fetch the new ones.",
  "teams": {
   "atlanta-hawks": [
    {
@@ -13,19 +13,9 @@
     "file": "jayson-tatum.webp",
     "player": "Jayson Tatum",
     "faces": "front"
-   },
-   {
-    "file": "paul-george.webp",
-    "player": "Paul George",
-    "faces": "left"
    }
   ],
   "brooklyn-nets": [
-   {
-    "file": "julius-randle.webp",
-    "player": "Julius Randle",
-    "faces": "left"
-   },
    {
     "file": "michael-porter-jr.webp",
     "player": "Michael Porter Jr.",
@@ -99,7 +89,8 @@
    {
     "file": "jamal-murray.webp",
     "player": "Jamal Murray",
-    "faces": "right"
+    "faces": "right",
+    "framing": "original"
    },
    {
     "file": "nikola-jokic.webp",
@@ -203,11 +194,6 @@
    {
     "file": "cameron-boozer.webp",
     "player": "Cameron Boozer",
-    "faces": "front"
-   },
-   {
-    "file": "cedric-coward.webp",
-    "player": "Cedric Coward",
     "faces": "front"
    },
    {
@@ -456,5 +442,6 @@
     "faces": "left"
    }
   ]
- }
+ },
+ "version": 2
 }

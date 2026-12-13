@@ -213,7 +213,7 @@
 .tl__shot { width: 48px !important; height: 48px !important; }
 .tl.is-empty { display: grid; gap: 2px; color: var(--text-3); }
 
-.rs-wrap { overflow-x: auto; }
+.rs-wrap { position: relative; overflow-x: auto; }   /* relative: keeps the table's hidden screen-reader labels inside the scroll box (they widened phone pages to 682px) */
 .rs-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .rs-table th, .rs-table td { padding: 9px 10px; text-align: right; white-space: nowrap; }
 .rs-table thead th { background: var(--surface-2); color: var(--text-3); font-size: 11px; font-weight: 800; letter-spacing: 0.06em; }
@@ -559,3 +559,25 @@ img.is-custom-shot { object-fit: cover; }
 .cmp-id.is-hidden b { color: var(--text-2); }
 .cmp-reveal { color: var(--accent); font-size: 12px; font-weight: 700; }
 .cmp-reveal:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Team stats: rank bars (league standing among all 30, not the stat's value) */
+.ts-bar--rank i { background: linear-gradient(90deg, color-mix(in srgb, #8ab4ff 35%, transparent), #8ab4ff); }
+.ts-note { margin: calc(var(--s-2) * -1) 0 var(--s-3); color: var(--text-3); font-size: 12px; }
+
+/* Player stats: Season | Career | Last, the Advanced link, and the inline period picker */
+.pp-filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); margin-bottom: var(--s-4); }
+.pp-filterbar .pp-periods { margin-bottom: 0; }
+.pp-advanced { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-size: var(--fs-sm); font-weight: 700; text-decoration: none; }
+.pp-advanced:hover { text-decoration: underline; }
+.pp-advanced .icon { width: 14px; height: 14px; }
+.pp-pick { position: relative; display: inline-flex; align-items: center; }
+.pp-pick select {
+  appearance: none; -webkit-appearance: none; border: 0; border-bottom: 1px dashed var(--line-strong); border-radius: 0;
+  background: transparent; color: var(--text); font: inherit; font-weight: 700; padding: 2px 18px 2px 0; cursor: pointer;
+}
+.pp-pick select:hover { border-bottom-color: var(--accent); }
+.pp-pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pp-pick select option { background: var(--surface-2); color: var(--text); }
+.pp-pick__caret { position: absolute; right: 2px; width: 9px; height: 6px; fill: var(--accent); pointer-events: none; }
+.pp-adv__title { margin: var(--s-3) 0 var(--s-4); }
+.pp-adv__soon { padding: var(--s-6) var(--s-4); text-align: center; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }

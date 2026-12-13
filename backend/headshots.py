@@ -13,10 +13,15 @@ Safety, in order:
      480×480 and saved as a fresh WebP. Nothing from the original file (EXIF,
      GPS, hidden data, scripts) survives.
   5. Image moderation must approve it before it's stored. The checker is
-     pluggable (IMAGE_MODERATION): "openai" uses OpenAI's free moderation
-     endpoint (needs OPENAI_API_KEY); "off" skips it (local development only).
-     With neither set, uploads are turned off. If the checker can't be reached
-     the upload is refused (it fails closed).
+     pluggable (IMAGE_MODERATION):
+       "azure"  Azure AI Content Safety (free F0 tier: 5,000 images a month, no
+                overage charges; needs AZURE_CONTENT_SAFETY_ENDPOINT and
+                AZURE_CONTENT_SAFETY_KEY)
+       "openai" OpenAI's moderation endpoint (needs OPENAI_API_KEY)
+       "off"    skips it (local development only)
+     With none set, uploads are turned off. If the checker can't be reached,
+     answers with an error or the free quota is used up, the upload is refused
+     (it fails closed): nothing is ever approved without a check.
   6. Pictures live in the database and are only ever sent to their owner,
      with an authenticated request. There are no public file URLs.
 """
@@ -53,6 +58,8 @@ class ImageRejected(Exception):
 
 def moderation_mode():
     mode = os.getenv("IMAGE_MODERATION", "").strip().lower()
+    if mode == "azure" and os.getenv("AZURE_CONTENT_SAFETY_ENDPOINT", "").strip() and os.getenv("AZURE_CONTENT_SAFETY_KEY", "").strip():
+        return "azure"
     if mode == "openai" and os.getenv("OPENAI_API_KEY", "").strip():
         return "openai"
     if mode == "off":
@@ -75,15 +82,39 @@ def _openai_check(image_bytes):
     return bool(result.get("flagged"))
 
 
+# Azure severities for images are 0, 2, 4 or 6. A profile picture is held to a strict bar: any sexual,
+# hateful or self-harm content, or clearly violent content, is refused.
+AZURE_LIMITS = {"Sexual": 2, "Hate": 2, "SelfHarm": 2, "Violence": 4}
+
+
+def _azure_check(image_bytes):
+    """True if Azure AI Content Safety flags the picture. Raises if it can't be checked."""
+
+    endpoint = os.getenv("AZURE_CONTENT_SAFETY_ENDPOINT", "").strip().rstrip("/")
+    response = requests.post(
+        f"{endpoint}/contentsafety/image:analyze?api-version=2024-09-01",
+        headers={"Ocp-Apim-Subscription-Key": os.getenv("AZURE_CONTENT_SAFETY_KEY", "").strip(),
+                 "Content-Type": "application/json"},
+        json={"image": {"content": base64.b64encode(image_bytes).decode()},
+              "categories": list(AZURE_LIMITS), "outputType": "FourSeverityLevels"},
+        timeout=15,
+    )
+    response.raise_for_status()                       # 401/403 bad key, 429 quota or rate limit: not checked
+    found = {c.get("category"): int(c.get("severity") or 0) for c in response.json().get("categoriesAnalysis") or []}
+    if set(AZURE_LIMITS) - set(found):
+        raise ValueError("incomplete moderation answer")
+    return any(found[cat] >= limit for cat, limit in AZURE_LIMITS.items())
+
+
 def flagged(image_bytes):
     """Is this picture inappropriate? Tests replace this function."""
 
     mode = moderation_mode()
     if mode == "off":
         return False
-    if mode == "openai":
+    if mode in ("azure", "openai"):
         try:
-            return _openai_check(image_bytes)
+            return (_azure_check if mode == "azure" else _openai_check)(image_bytes)
         except Exception:  # noqa: BLE001  fail closed
             raise ImageRejected("We couldn't check that picture right now. Please try again in a few minutes.")
     raise ImageRejected("Custom headshots aren't turned on yet.")

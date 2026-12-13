@@ -375,13 +375,19 @@
     peeking = false;
     if (auth() && auth().verified) schedulePeek(document.hidden ? PEEK_HIDDEN_MS : PEEK_VISIBLE_MS);
   }
+  // Signed-in accounts (verified or not) say "still here" once a minute while the page is visible:
+  // Friends' online dot, and the admin Analytics activity numbers (only what's due is written).
   async function heartbeat() {
-    if (document.hidden || !auth() || !auth().verified) return;
+    if (document.hidden || !auth() || !auth().token) return;
     try { await auth().api("/api/presence", { method: "POST" }); } catch (e) { /* offline */ }
   }
   function start() {
     clearInterval(beat); clearTimeout(poll);
-    if (!auth() || !auth().verified) { inbox.load(); return; }
+    if (!auth() || !auth().verified) {
+      inbox.load();
+      if (auth() && auth().token) { heartbeat(); beat = setInterval(heartbeat, 60000); }
+      return;
+    }
     heartbeat();
     inbox.load(true);
     beat = setInterval(heartbeat, 60000);

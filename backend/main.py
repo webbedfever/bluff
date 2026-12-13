@@ -2052,6 +2052,12 @@ async def settlement_loop():
 async def lifespan(app: FastAPI):
     init_db()
     try:
+        import activity as activity_module
+        with SessionLocal() as db:
+            activity_module.ensure_tracking_marker(db)    # admin Analytics: when activity tracking began
+    except Exception as exc:  # noqa: BLE001
+        print(f"Activity marker: {exc}")
+    try:
         # Sportsroom: the first start of this version begins detection from a clean slate (only what
         # happens from now on is news), and stories past their expiry leave the site right away.
         with SessionLocal() as db:
@@ -2848,6 +2854,12 @@ import referrals as referrals_module  # noqa: E402
 app.include_router(referrals_module.router)
 import matchups as matchups_module  # noqa: E402
 app.include_router(matchups_module.router)
+import advanced as advanced_module  # noqa: E402
+app.include_router(advanced_module.router)
+import admin_analytics as admin_analytics_module  # noqa: E402
+app.include_router(admin_analytics_module.router)
+import billing as billing_module  # noqa: E402
+app.include_router(billing_module.router)
 app.include_router(announcements_module.router)
 app.include_router(predictions_router)
 app.include_router(game_updates.router)

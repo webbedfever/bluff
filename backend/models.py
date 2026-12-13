@@ -51,6 +51,9 @@ class User(Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     balance: Mapped[int] = mapped_column(BigInteger, default=0)
     last_daily_reward_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Admin Analytics (activity.py). Recorded from Dec 2026 on; older logins weren't kept.
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    login_count: Mapped[int] = mapped_column(Integer, default=0, server_default=sa_text("0"))
 
     __table_args__ = (
         CheckConstraint("balance >= 0", name="ck_users_balance_nonnegative"),
@@ -72,6 +75,7 @@ class AuthSession(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # this device's latest heartbeat
 
 
 class EmailToken(Base):
@@ -1139,3 +1143,77 @@ class UserEntitlement(Base):
     feature: Mapped[str] = mapped_column(String(32), primary_key=True)
     source: Mapped[str] = mapped_column(String(40), default="unlock_code")
     granted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# =========================================================
+# Account activity for admin Analytics (activity.py)
+# =========================================================
+
+class UserActivityDay(Base):
+    """Minutes an account had Bluff open and visible, per UTC day (one heartbeat a minute while visible)."""
+
+    __tablename__ = "user_activity_days"
+
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)          # "2026-12-12" (UTC)
+    minutes: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class AppMarker(Base):
+    """A moment worth remembering about the app itself, e.g. when activity tracking started."""
+
+    __tablename__ = "app_markers"
+
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# =========================================================
+# Bluff Premium billing (billing.py). Stripe test mode only for now; nothing is purchasable yet.
+# No card numbers or card details are ever stored here: Stripe holds them.
+# =========================================================
+
+class BillingCustomer(Base):
+    """A Bluff account's Stripe customer (one per account)."""
+
+    __tablename__ = "billing_customers"
+
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    stripe_customer_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    livemode: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class BillingSubscription(Base):
+    """A Stripe subscription as Stripe last reported it (only webhooks change this row)."""
+
+    __tablename__ = "billing_subscriptions"
+
+    stripe_subscription_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(24))           # Stripe's: active, trialing, past_due, unpaid, canceled, incomplete…
+    price_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    payment_failed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # latest failed invoice, cleared when paid
+    disputed: Mapped[bool] = mapped_column(Boolean, default=False)                        # open chargeback: Premium paused
+    refunded_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # a refunded period gives no access
+    livemode: Mapped[bool] = mapped_column(Boolean, default=False)
+    stripe_event_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)     # the newest event applied (older ones ignored)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class BillingEvent(Base):
+    """Every Stripe webhook event handled once (Stripe retries; the id makes it idempotent)."""
+
+    __tablename__ = "billing_events"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    type: Mapped[str] = mapped_column(String(64))
+    livemode: Mapped[bool] = mapped_column(Boolean, default=False)
+    user_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    outcome: Mapped[str] = mapped_column(String(120), default="")
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

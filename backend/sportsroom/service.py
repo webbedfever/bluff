@@ -96,6 +96,7 @@ CATEGORIES = {
     "player_available": ("Available after being on the injury report", ("player_available",)),
     "lineups": ("Lineup alerts", ("lineup",)),
     "tournament": ("Tournament updates (NBA Cup, Play-In, playoffs)", ("tournament",)),
+    "trades": ("Trades (from ESPN's reporting, with the reporter credited)", ("trade",)),
     "standings": ("Notable standings updates", ("standings",)),
     "records": ("Notable and surprising records", ("records",)),
     "performances": ("Player performances", ("statline", "duo", "live_statline", "triple_double", "scoring", "breakout", "efficient", "big_double")),
@@ -185,7 +186,12 @@ def create_from_event(db, event, cfg=None):
     story = Story(slug=f"tmp-{secrets.token_hex(6)}", kind=event.kind, status="draft", data_state="final" if facts.get("final") else "live",
                   facts_json=json.dumps(facts), refs_json=json.dumps(_refs(facts)), event_id=event.id, writer=label)
     review = facts.pop("_review", []) if "_review" in facts else []
-    if facts.get("source"):
+    if event.kind == "trade":
+        # Credited in the text itself; the ESPN article it was read from is kept for the Studio and story page.
+        src = facts.get("source") or {}
+        story.sources_json = json.dumps([{"reporter": src.get("reporter") or facts.get("outlet"), "handle": src.get("handle"),
+                                          "url": (facts.get("article") or {}).get("url"), "published_at": facts.get("date")}])
+    elif facts.get("source"):
         src = facts["source"]
         story.sources_json = json.dumps([{k: src.get(k) for k in ("reporter", "handle", "url", "published_at", "detected_at")}]
                                         + list(facts.get("extra_sources") or []))
@@ -830,7 +836,7 @@ CATEGORY = {"statline": "Player performance", "duo": "Player performance", "live
             "efficient": "Player performance", "big_double": "Player performance", "comeback": "Team result",
             "streak": "Team result", "blowout": "Team result", "offense": "Team result", "defense": "Team result",
             "night": "League", "manual": "Sportsroom", "stretch": "Player performance", "injury": "Injury update",
-            "return": "Availability", "roster_move": "Transaction", "news_injury": "Injury update", "news_return": "Availability",
+            "return": "Availability", "roster_move": "Transaction", "trade": "Trade", "news_injury": "Injury update", "news_return": "Availability",
             "news_transaction": "Transaction", "news_signing": "Transaction", "news_coaching": "Coaching", "injury_report": "Injury report", "news_other": "News"}
 
 

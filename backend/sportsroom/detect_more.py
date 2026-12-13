@@ -267,16 +267,39 @@ def live_rosters():
     return out
 
 
-def extra_events(db, boxes, ctx, cfg, rosters=None, games=None):
+def traded_recently(db, days=21):
+    """Player ids in a trade story from the last few weeks (their roster change is that trade, not news)."""
+    import json as _json
+    since = utcnow() - timedelta(days=days)
+    out = set()
+    for facts in db.scalars(select(StoryEvent.facts_json).where(StoryEvent.kind == "trade", StoryEvent.detected_at >= since)).all():
+        out |= {str(p["id"]) for p in (_json.loads(facts or "{}").get("players") or []) if p.get("id")}
+    return out
+
+
+def extra_events(db, boxes, ctx, cfg, rosters=None, games=None, articles=None, directory=None):
     """All the new kinds for this scan; keeps the roster snapshot up to date."""
     week = utcnow() - timedelta(days=cfg["stretch"]["cooldown_days"])
     recent = set(db.scalars(select(StoryEvent.player_id).where(StoryEvent.kind == "stretch", StoryEvent.detected_at >= week)).all())
     events = stretch_events(boxes, ctx, cfg, lambda pid: pid in recent)
+    traded = traded_recently(db)
+    # Trades from ESPN's NBA news (already downloaded for the homepage): sportsroom/trades.py.
+    try:
+        from sportsroom import news, trades
+        if articles is None:
+            import nba_data
+            articles = nba_data.get("news") or []
+        found = trades.trade_events(db, articles, directory or news.live_directory(), cfg, recent_trade_players=traded)
+        events += found
+        traded |= {str(p["id"]) for e in found for p in e["facts"]["players"] if p.get("id")}
+    except Exception as error:   # noqa: BLE001  never let one article stop game stories
+        print(f"Sportsroom trades error: {error}")
     rosters = live_rosters() if rosters is None else rosters
     if rosters:
         previous = config.get_setting(db, "roster_state", {}) or {}
         more, snap = roster_events(rosters, previous, boxes, ctx, cfg, missed_counter=missed_games_counter(ctx),
                                    status_feed=cfg["player_status"]["enabled"])
         config.put_setting(db, "roster_state", snap)
-        events += more
+        # A player whose move is a trade story already: his roster change isn't a second story.
+        events += [e for e in more if not (e["kind"] == "roster_move" and str(e.get("player_id")) in traded)]
     return events
