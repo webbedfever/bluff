@@ -59,7 +59,7 @@ DEFAULTS = {
     "auto_publish_paused": False,  # Kill Switch: nothing publishes by itself while on (category choices are kept)
     "auto_publish": {
         "lineups": True, "player_status": True, "player_available": True, "injury_reports": True, "tournament": True,
-        "trades": True,           # only a fully identified, sourced two-team trade; anything unsure waits for an admin
+        "trades": False,          # news-based, so it waits for an admin by default; when on, only fully identified sourced trades post
         "standings": False, "records": False, "performances": False, "team_results": False,
         "multi_game": False, "availability": False,
     },

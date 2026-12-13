@@ -127,6 +127,8 @@ def test_a_trade_drafts_publishes_as_text_only_and_blocks_the_roster_duplicate(d
     with db_module.SessionLocal() as db:
         cfg = config.load(db)
         cfg["enabled"] = True
+        assert cfg["auto_publish"]["trades"] is False          # news-based: waits for an admin unless switched on
+        cfg["auto_publish"]["trades"] = True                    # the admin switched it on in Studio
         trades.trade_events(db, [], DIR, cfg, now=utcnow() - timedelta(hours=1))   # snapshot
         db.commit()
         events = trades.trade_events(db, [{**art_at(0.5), "id": "new-1"}], DIR, cfg)
