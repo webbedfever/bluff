@@ -72,6 +72,12 @@ def init_db(url=None):
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
+    import db_quiet   # counts queries (people vs background) and lets idle background loops skip the database
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _count_query(*_args, **_kwargs):
+        db_quiet.on_query()
+
     import models  # noqa: F401  registers the tables on Base.metadata
 
     Base.metadata.create_all(engine)

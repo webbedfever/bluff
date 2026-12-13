@@ -17,6 +17,7 @@ Where each number comes from (see activity.py for how it's recorded):
   devices / minutes .................. auth_sessions (+ last_seen_at) and user_activity_days, from the start.
 """
 
+import os
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -210,3 +211,141 @@ def users(
     return {"total": total, "page": page, "per_page": per_page, "pages": max(1, -(-total // per_page)),
             "status": status, "sort": sort, "dir": "desc" if descending else "asc", "q": q, "users": out,
             "tracking_since": iso(activity.tracking_since(db))}
+
+
+# =========================================================
+# Resources: what Bluff uses of each service (admins only)
+# =========================================================
+#
+# Plan limits come from each provider's pricing page (checked Dec 12, 2026) and the plan Bluff is on,
+# which can be overridden with NEON_PLAN / RENDER_PLAN when it changes. They're labeled "plan" on the
+# page; provider-reported usage is labeled with the provider's name; Bluff's own counts say "Bluff".
+
+GB = 1024 ** 3
+PLANS = {
+    "neon": {
+        "free": {"label": "Neon Free", "price": 0, "transfer_bytes": 5 * GB, "compute_cu_hours": 100, "storage_bytes": 1 * GB},
+        "launch": {"label": "Neon Launch", "price": None, "transfer_bytes": 500 * GB, "compute_cu_hours": None, "storage_bytes": None},
+    },
+    "render": {
+        "free": {"label": "Render Free web service", "price": 0, "ram_mb": 512, "instance_hours": 750, "bandwidth_gb": 5},
+        "starter": {"label": "Render 0.5 CPU / 512 MB ($7)", "price": 7, "ram_mb": 512, "instance_hours": None, "bandwidth_gb": 5},
+        "standard": {"label": "Render 1 CPU / 2 GB ($25)", "price": 25, "ram_mb": 2048, "instance_hours": None, "bandwidth_gb": 5},
+    },
+}
+SERVICES = [
+    # id, name, what Bluff uses it for, env vars that switch it on (names only), plan text, daily/monthly limit
+    {"id": "espn", "name": "ESPN", "role": "Scores, box scores, rosters, stats, news (public endpoints)",
+     "env": [], "plan": "Public, unofficial endpoints. No published quota or price.", "limit": None},
+    {"id": "propline", "name": "PropLine", "role": "Odds, player props, lineups, player game logs",
+     "env": ["PROPLINE_API_KEY"], "plan": "Free: 1,000 requests a day (Hobby $9/mo: 5,000/day; Pro $19/mo: 25,000/day)",
+     "limit": {"per": "day", "n": 1000}},
+    {"id": "brevo", "name": "Brevo (email)", "role": "Verification, password and alert emails",
+     "env": ["BREVO_API_KEY"], "plan": "Free: 300 emails a day (Starter from $9/mo)", "limit": {"per": "day", "n": 300}},
+    {"id": "x", "name": "X API", "role": "Sportsroom posts (text only)",
+     "env": ["X_CLIENT_ID", "X_API_KEY"], "plan": "Pay per use: $0.015 per post ($0.20 if it has a link)", "limit": None},
+    {"id": "azure", "name": "Azure AI Content Safety", "role": "Profile picture moderation",
+     "env": ["AZURE_CONTENT_SAFETY_ENDPOINT"], "plan": "Free (F0): 5,000 images a month", "limit": {"per": "month", "n": 5000}},
+    {"id": "anthropic", "name": "Anthropic", "role": "Sportsroom writer (optional)", "env": ["ANTHROPIC_API_KEY"],
+     "plan": "Pay per token", "limit": None},
+    {"id": "openai", "name": "OpenAI", "role": "Sportsroom writer / moderation (optional)", "env": ["OPENAI_API_KEY"],
+     "plan": "Pay per token", "limit": None},
+    {"id": "api_sports", "name": "API-Sports NBA", "role": "Admin provider check only", "env": ["API_SPORTS_KEY"],
+     "plan": "Free: 100 requests a day", "limit": {"per": "day", "n": 100}},
+    {"id": "push", "name": "Web push (Apple/Google/Mozilla)", "role": "Push notifications", "env": ["VAPID_PUBLIC_KEY"],
+     "plan": "Free", "limit": None},
+    {"id": "stripe", "name": "Stripe", "role": "Bluff Premium (test mode only)", "env": ["STRIPE_SECRET_KEY"],
+     "plan": "No fee until real payments", "limit": None},
+    {"id": "twilio", "name": "Twilio", "role": "SMS (switched off in the app)", "env": ["TWILIO_ACCOUNT_SID"],
+     "plan": "Pay per message", "limit": None},
+]
+
+
+def _plan(kind):
+    name = (os.getenv(f"{kind.upper()}_PLAN") or "free").strip().lower()
+    return name, PLANS[kind].get(name) or PLANS[kind]["free"]
+
+
+def _sum_out(series, service, field="n"):
+    return sum(((row.get("out") or {}).get(service) or {}).get(field, 0) for row in series)
+
+
+@router.get("/resources")
+def resources(response: Response, _admin: User = Depends(admin_or_404), db: Session = Depends(get_db)):
+    import nba_data
+    import resource_usage as ru
+
+    response.headers.update(NO_STORE)
+    now = utcnow()
+    hist = ru.history(db)
+    today, month = hist["daily"][-1:], [d for d in hist["daily"] if d["t"][:7] == now.strftime("%Y-%m")]
+
+    size, size_source = ru.database_size(db)
+    neon_plan_name, neon_plan = _plan("neon")
+    neon = ru.neon_project()
+    render_plan_name, render_plan = _plan("render")
+    render = ru.render_metrics()
+    brevo = ru.brevo_account()
+
+    def meter(label, used, limit, unit, source, note=None):
+        pct = round(100 * used / limit, 1) if (used is not None and limit) else None
+        return {"label": label, "used": used, "limit": limit, "remaining": (limit - used) if (used is not None and limit) else None,
+                "pct": pct, "unit": unit, "source": source, "note": note}
+
+    neon_meters = []
+    if neon.get("ok"):
+        neon_meters = [
+            meter("Network transfer (this billing period)", neon.get("data_transfer_bytes"), neon_plan["transfer_bytes"], "bytes", "Neon API"),
+            meter("Compute (CU-hours, this period)", round((neon.get("compute_time_seconds") or 0) / 3600, 2), neon_plan["compute_cu_hours"], "CU-hours", "Neon API"),
+            meter("Storage", neon.get("storage_bytes"), neon_plan["storage_bytes"], "bytes", "Neon API"),
+        ]
+    neon_meters.append(meter("Database size", size, neon_plan.get("storage_bytes"), "bytes",
+                             "Postgres" if size_source == "postgres" else "SQLite (local)",
+                             "pg_database_size(); Neon's storage figure is measured differently and can differ a little."))
+    month_active_min = sum(d["db_active_min"] for d in month)
+    month_wakes = sum(d["db_wakes"] for d in month)
+
+    services = []
+    for s in SERVICES:
+        configured = all(bool(os.getenv(name, "").strip()) for name in s["env"]) if s["env"] else True
+        entry = {**s, "configured": configured,
+                 "calls_today": _sum_out(today, s["id"]), "calls_month": _sum_out(month, s["id"]),
+                 "errors_month": _sum_out(month, s["id"], "err"), "rate_limited_month": _sum_out(month, s["id"], "s429"),
+                 "bytes_month": _sum_out(month, s["id"], "bytes"),
+                 "quota_headers": ru.rate_headers().get(s["id"])}
+        if s["limit"]:
+            used = entry["calls_today"] if s["limit"]["per"] == "day" else entry["calls_month"]
+            entry["meter"] = meter(f"Requests this {s['limit']['per']}", used, s["limit"]["n"], "requests", "Bluff")
+        if s["id"] == "brevo" and brevo.get("ok"):
+            entry["provider"] = {"source": "Brevo API", "plans": brevo.get("plans")}
+        services.append(entry)
+
+    return {
+        "generated_at": iso(now),
+        "recorded_since": hist["recorded_since"],
+        "neon": {
+            "plan": neon_plan["label"], "plan_key": neon_plan_name,
+            "connected": bool(neon.get("ok")), "configured": neon.get("configured", False),
+            "error": None if neon.get("ok") or not neon.get("configured") else neon.get("error"),
+            "period": {"start": neon.get("period_start"), "end": neon.get("period_end")} if neon.get("ok") else None,
+            "meters": neon_meters,
+            "tables": ru.table_sizes(db),
+            "recorded": {"wakes_month": month_wakes, "active_hours_month": round(month_active_min / 60, 1),
+                         "estimated_cu_hours_month_at_0_25": round(month_active_min / 60 * 0.25, 2)},
+        },
+        "render": {
+            "plan": render_plan["label"], "plan_key": render_plan_name,
+            "connected": bool(render.get("ok")), "configured": render.get("configured", False),
+            "error": None if render.get("ok") or not render.get("configured") else render.get("error"),
+            "provider": {k: render.get(k) for k in ("memory_max_mb", "cpu_avg", "requests_24h", "bandwidth_24h_mb")} if render.get("ok") else None,
+            "meters": [meter("Memory now (this process)", ru.process_now()["rss_mb"], render_plan["ram_mb"], "MB", "Bluff",
+                             "Measured inside the server; Render's own figure includes a little more.")],
+            "process": ru.process_now(),
+            "startups_today": sum(d["startups"] for d in today), "startups_month": sum(d["startups"] for d in month),
+        },
+        "services": services,
+        "series": {k: hist[k] for k in ("hourly", "daily", "monthly")},
+        "provider_history": hist["provider_snapshots"],
+        "background": {"gates": {name: {"runs": g.runs, "skipped": g.skipped} for name, g in __import__("db_quiet").GATES.items()},
+                       "nba_cache": nba_data.persistence_stats()},
+    }

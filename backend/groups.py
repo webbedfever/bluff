@@ -316,6 +316,7 @@ def take_turn(db, draft, pick_number, row):
         .where(Draft.id == draft.id, Draft.status == "active", Draft.current_pick == pick_number)
         .values(current_pick=pick_number + 1, turn_deadline=now + timedelta(seconds=PICK_SECONDS))
     )
+    wake_draft_clock()
     if result.rowcount != 1:
         db.rollback()
         raise TurnTaken()
@@ -391,9 +392,32 @@ def advance(db, draft, now=None):
     return changed
 
 
-def advance_due_drafts(session_factory=SessionLocal):
+# The draft clock runs every second, but only asks the database when a draft could be due: it remembers
+# the next deadline of the active drafts, and anything in this process that starts a draft or moves a
+# turn wakes it (wake_draft_clock). With no active draft it stays out of the database entirely, so Neon
+# can sleep. While people are using the site it also re-checks once a minute, as a safety net.
+_clock = {"next": 0.0, "checked": 0.0, "watch_until": 0.0}
+
+
+def wake_draft_clock():
+    """A draft started or a turn moved. Called before the change commits, so the clock keeps
+    looking every second for the next 10 seconds rather than once."""
+    import time as _time
+    _clock["next"] = 0.0
+    _clock["watch_until"] = _time.time() + 10
+
+
+def advance_due_drafts(session_factory=SessionLocal, gated=False):
     """Called every second by main.py: resolves expired turns and tipoffs."""
 
+    import time as _time
+    import db_quiet
+
+    if gated:
+        now_ts = _time.time()
+        safety = db_quiet.user_recent() and now_ts - _clock["checked"] >= 60
+        if now_ts < _clock["next"] and not safety:
+            return []
     now = utcnow()
     touched = []
     with session_factory() as db:
@@ -410,6 +434,19 @@ def advance_due_drafts(session_factory=SessionLocal):
             except Exception as error:  # noqa: BLE001  try again next second
                 db.rollback()
                 print(f"Bluff: draft clock error for draft {draft.id}: {error}")
+        if gated:
+            deadline, start = db.execute(
+                select(func.min(Draft.turn_deadline), func.min(Draft.game_start)).where(Draft.status == "active")
+            ).one()
+            moments = [m for m in (deadline, start + PICK_WINDOW_CLOSES if start else None) if m is not None]
+            if (drafts and not touched) or _time.time() < _clock["watch_until"]:
+                _clock["next"] = _time.time() + 1           # just woken, or an error: look again next second
+            elif moments:
+                due = min(moments).replace(tzinfo=timezone.utc).timestamp()
+                _clock["next"] = max(_time.time() + 1, due)
+            else:
+                _clock["next"] = float("inf")               # no active draft: nothing to watch until one starts
+            _clock["checked"] = _time.time()
     for group_id in touched:
         hub.notify(group_id, "turn")
     return touched
@@ -1122,6 +1159,7 @@ def start_draft(group_id: str, body: StartDraftBody, user: User = Depends(verifi
     )
     db.add(draft)
     db.flush()
+    wake_draft_clock()
 
     claimed = db.execute(
         update(Group).where(Group.id == group_id, Group.active_draft_id.is_(None)).values(active_draft_id=draft.id)
@@ -1239,6 +1277,7 @@ def place_pick(db, group_id, draft, user, number, body, chosen=None, auto=False)
         .where(Draft.id == draft.id, Draft.status == "active", Draft.current_pick == number)
         .values(current_pick=number + 1, turn_deadline=now + timedelta(seconds=PICK_SECONDS))
     )
+    wake_draft_clock()
     if moved.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="Your turn ended before the pick went through.")

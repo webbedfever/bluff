@@ -1,4 +1,4 @@
-/* Bluff — Stats hub: popular players, standout performances, league leaders, all 30 teams. */
+/* Bluff — Stats hub: popular players, today's top players, league leaders, all 30 teams. */
 (function () {
   "use strict";
 
@@ -16,21 +16,38 @@
   ];
   const st = {
     conference: "all", stat: "pts", position: "", healthy: false,
-    teams: null, popular: null, standouts: null, leaders: null, error: "",
+    teams: null, popular: null, top: null, leaders: null, error: "",
   };
   let active = false;
   let timer = null;
+  let liveTimer = null;
+
+  // While a game is on, refresh just the Today's Top Players section every 30 seconds (the rest of the
+  // page, and anything being typed in it, is left alone).
+  async function refreshTop() {
+    const t = st.top;
+    if (!active || document.hidden || !t || !(t.games_started > t.games_final)) return;
+    try { st.top = await N().getJSON("/api/nba/top-players", { maxAge: 20000 }); } catch (e) { return; }
+    const sec = root.querySelector('[aria-labelledby="soTitle"]');
+    if (!sec) return;
+    const head = sec.querySelector(".nba-sec__head");
+    sec.innerHTML = "";
+    sec.appendChild(head);
+    sec.insertAdjacentHTML("beforeend", topHTML());
+    const note = head.querySelector(".nba-note");
+    if (note) note.textContent = st.top.players.some((p) => p.live) ? "Updating live" : "Best all-around lines of today's games";
+  }
 
   async function load() {
     const nba = N();
     const results = await Promise.allSettled([
       nba.getJSON("/api/nba/teams", { maxAge: 5 * 60000 }),
       nba.getJSON("/api/nba/popular-players", { maxAge: 5 * 60000 }),
-      nba.getJSON("/api/nba/standouts", { maxAge: 5 * 60000 }),
+      nba.getJSON("/api/nba/top-players", { maxAge: 20000 }),
     ]);
     if (results[0].status === "fulfilled") st.teams = results[0].value.teams;
     if (results[1].status === "fulfilled") st.popular = results[1].value;
-    if (results[2].status === "fulfilled") st.standouts = results[2].value.standouts;
+    if (results[2].status === "fulfilled") st.top = results[2].value;
     st.error = results[0].status === "rejected" ? "Teams couldn't be loaded right now." : "";
     await Promise.all([loadLeaders(), loadRivals()]);
     render();
@@ -58,18 +75,30 @@
     }).join("")}</div>`;
   }
 
-  function standoutsHTML() {
+  // Today's Top Players: the 3 best lines of the current NBA day, ranked on the server by Game Score
+  // (efficiency, defense and turnovers count, not just points) plus small bonuses for rare feats.
+  // Live games count with their current numbers and the list refreshes while a game is on.
+  function topHTML() {
     const nba = N();
-    if (st.standouts === null) return `<p class="nba-note">Loading…</p>`;
-    if (!st.standouts.length) return `<p class="nba-note">No standout performances in the last three days yet. They appear here after games go final: 40-point nights, efficient 30s, 18+ rebounds, 14+ assists, triple-doubles and more.</p>`;
-    return `<div class="so-grid">${st.standouts.map((s) => `
-      <a class="so-card" href="#players/${encodeURIComponent(s.player_id)}/last-game/${encodeURIComponent(s.game_id)}">
+    const t = st.top;
+    if (t === null) return `<p class="nba-note">Loading…</p>`;
+    const players = (t && t.players) || [];
+    if (!players.length) {
+      const msg = !t.games_today ? "No NBA games today. Today's top players appear here once games tip off."
+        : !t.games_started ? "Today's games haven't tipped off yet. The top players appear here as soon as they do."
+        : "No box scores yet. The top players appear as soon as the first stats come in.";
+      return `<p class="nba-note">${msg}</p>`;
+    }
+    const cards = players.map((s) => `
+      <a class="so-card${s.live ? " is-live" : ""}" href="#players/${encodeURIComponent(s.player_id)}/last-game/${encodeURIComponent(s.game_id)}">
         <span class="so-card__shot"><img src="${nba.headshot(s.player_id)}" alt="" loading="lazy" onerror="this.remove()"></span>
         <span class="so-card__body">
-          <span class="so-card__eyebrow"><img src="${nba.logo(s.team)}" alt="">${nba.esc(s.team)} vs ${nba.esc(s.opponent)} · ${nba.esc(new Date(`${s.date}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" }))}</span>
+          <span class="so-card__eyebrow"><img src="${nba.logo(s.team)}" alt="">${nba.esc(s.team)} vs ${nba.esc(s.opponent)} · ${s.live ? `<span class="so-live">Live ${nba.esc(s.clock.replace(/^Final$/, ""))}</span>` : "Final"}</span>
           <b>${nba.esc(s.headline)}</b><span class="so-card__name">${nba.esc(s.name)}</span><small>${nba.esc(s.statline)}</small>
         </span>
-      </a>`).join("")}</div>`;
+      </a>`).join("");
+    const fewer = players.length < 3 ? `<p class="nba-note nba-note--small">Only ${players.length} player${players.length === 1 ? " has" : "s have"} played so far today. More appear as games tip off.</p>` : "";
+    return `<div class="so-grid">${cards}</div>${fewer}`;
   }
 
   function leadersHTML() {
@@ -169,7 +198,7 @@
     root.innerHTML = `
       <div class="nba-hero">
         <h1 class="page-title" id="statsTitle">Stats</h1>
-        <p class="page-lede">League leaders, standout nights and every NBA team. Search any team or player from the bar at the top.</p>
+        <p class="page-lede">League leaders, today's best performances and every NBA team. Search any team or player from the bar at the top.</p>
       </div>
       ${compareHTML()}
       <section class="nba-sec" aria-labelledby="popTitle">
@@ -177,8 +206,8 @@
         ${popularHTML()}
       </section>
       <section class="nba-sec" aria-labelledby="soTitle">
-        <header class="nba-sec__head"><h2 class="block__title" id="soTitle">Standout performances</h2><span class="nba-note nba-note--small">From recent final box scores</span></header>
-        ${standoutsHTML()}
+        <header class="nba-sec__head"><h2 class="block__title" id="soTitle">Today's Top Players</h2><span class="nba-note nba-note--small" title="Ranked by Game Score: points, efficiency, rebounds, assists, steals, blocks, turnovers and fouls, plus bonuses for rare feats">${st.top && st.top.players && st.top.players.some((p) => p.live) ? "Updating live" : "Best all-around lines of today's games"}</span></header>
+        ${topHTML()}
       </section>
       <section class="nba-sec" aria-labelledby="ldTitle">
         <header class="nba-sec__head"><h2 class="block__title" id="ldTitle">League leaders</h2></header>
@@ -215,9 +244,11 @@
       render();
       load();
       timer = setInterval(() => { if (!document.hidden) load(); }, 5 * 60000);
+      liveTimer = setInterval(refreshTop, 30000);
     } else if (!here && active) {
       active = false;
       clearInterval(timer);
+      clearInterval(liveTimer);
     }
   }
   window.addEventListener("hashchange", onRoute);

@@ -82,11 +82,17 @@ def run_account_maintenance(now=None):
 
 
 async def account_jobs_loop():
+    import db_quiet
+    gate = db_quiet.gate("account_jobs", JOB_INTERVAL_SECONDS - 5)
     while True:
+        if not gate.due():                 # with no one around, hourly is plenty (reminders, deletions)
+            await asyncio.sleep(60)
+            continue
+        gate.ran()
         try:
             summary = await asyncio.to_thread(run_account_maintenance)
             if summary["reminders"] or summary["deleted"]:
                 print(f"Bluff account upkeep: {summary}")
         except Exception as error:  # noqa: BLE001
             print(f"Bluff account upkeep failed: {error}")
-        await asyncio.sleep(JOB_INTERVAL_SECONDS)
+        await asyncio.sleep(60)

@@ -100,6 +100,8 @@
 .so-card__eyebrow img { width: 16px; height: 16px; }
 .so-card__body b { font-family: var(--font-display); font-size: 1.35rem; font-weight: 800; line-height: 1; text-transform: uppercase; }
 .so-card__name { font-weight: 600; }
+.so-live { display: inline-flex; align-items: center; gap: 5px; color: #ff6b6b; }
+.so-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .so-card__body small { color: var(--text-2); font-size: var(--fs-xs); }
 
 .ld-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-3); }

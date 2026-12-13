@@ -1170,6 +1170,18 @@ class AppMarker(Base):
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ResourceUsage(Base):
+    """Bluff's own usage counts (resource_usage.py): one row per hour ("h:2026-12-13T04") for 35 days, then
+    one per day ("d:2026-12-13"). `data` is JSON; each server process writes its own part, so restarts
+    within an hour add up instead of overwriting. Saved only while the database is awake anyway."""
+
+    __tablename__ = "resource_usage"
+
+    period: Mapped[str] = mapped_column(String(16), primary_key=True)
+    data: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 # =========================================================
 # Bluff Premium billing (billing.py). Stripe test mode only for now; nothing is purchasable yet.
 # No card numbers or card details are ever stored here: Stripe holds them.

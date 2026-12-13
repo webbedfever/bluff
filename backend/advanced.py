@@ -4,6 +4,7 @@ Everyone else sees "soon to be implemented" on the site, and this API answers th
 were here), so hiding the link isn't the only lock.
 
   GET /api/advanced/preview/client.js|client.css   the chart preview (labeled sample data)
+  GET /api/advanced/players/{player_id}             real numbers for one player's charts (advanced_player.py)
   GET /api/advanced/games/{game_id}                 real play-by-play analytics for one game:
                                                     on/off, clutch, lineups, shot distances, quarters,
                                                     passing, and a check against the box score
@@ -16,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+import advanced_player
 import nba_analytics
 import nba_data
 from accounts import admin_or_404
@@ -56,6 +58,14 @@ def game_analytics(game_id: str, _admin: User = Depends(admin_or_404)):
         "quarters": nba_analytics.quarter_splits(game),
         "passing": nba_analytics.passing([game]),
     }
+
+
+@router.get("/api/advanced/players/{player_id}")
+def player_advanced(player_id: str, _admin: User = Depends(admin_or_404)):
+    """Real numbers for the player's Advanced page (advanced_player.py lists every source and formula)."""
+    if not player_id.isdigit():
+        raise HTTPException(status_code=404, detail="Not Found")
+    return advanced_player.report(player_id)
 
 
 class MockLineupBody(BaseModel):

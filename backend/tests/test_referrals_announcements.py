@@ -229,6 +229,8 @@ def test_only_admins_can_use_announcements(client, outbox):
     assert client.get("/api/admin/announcements", headers=a).status_code == 403
     assert client.post("/api/admin/announcements/preview", json={"title": "x", "body": "y", "channels": ["inbox"], "send_key": "k-0000001"}, headers=a).status_code == 403
     assert client.post("/api/admin/announcements/1/archive", headers=a).status_code == 403
+    assert client.post("/api/admin/announcements", json={"title": "x", "body": "y", "channels": ["inbox"], "send_key": "k-0000002"}, headers=a).status_code == 403
+    assert client.post("/api/admin/announcements/1/retry", headers=a).status_code == 403
     assert client.get("/api/admin/announcements").status_code == 401
 
 

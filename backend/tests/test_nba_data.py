@@ -72,6 +72,7 @@ def test_background_fetch_fills_everything_with_few_requests(nba):
 
 def test_saved_cache_survives_a_restart(nba):
     warm()
+    assert nba_data.flush(force=True) > 60          # saved in one batch (at shutdown, or while the database is awake)
     nba_data.reset()
     assert nba_data.get("teams") is None
     assert nba_data.load_from_db(db_module.SessionLocal) > 60

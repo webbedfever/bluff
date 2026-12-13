@@ -30,6 +30,8 @@ import social
 import nba_compare
 import nba_data
 import user_settings
+import db_quiet
+import resource_usage
 from espn_provider import (
     fetch_espn_games,
     fetch_espn_standings,
@@ -1966,6 +1968,10 @@ async def nba_data_loop():
         try:
             await asyncio.to_thread(nba_data.tick)
             await asyncio.to_thread(nba_data.scan_standouts, SessionLocal)
+            await asyncio.to_thread(nba_data.flush)   # batched, compressed; only when the database is awake or it's been a while
+            resource_usage.sample()
+            await asyncio.to_thread(resource_usage.poll_providers)
+            await asyncio.to_thread(resource_usage.save_due, SessionLocal)
         except Exception as error:
             print(f"Unexpected NBA data error: {error}")
 
@@ -1979,9 +1985,13 @@ async def game_updates_loop():
     Runs apart from the scoreboard refresh so sending email never slows scores.
     """
 
+    gate = db_quiet.gate("game_updates", GAME_UPDATES_SECONDS)
     while True:
         try:
-            await asyncio.to_thread(game_updates.process, list(games_cache), SessionLocal)
+            live, just_final = db_quiet.game_signals(games_cache)
+            if gate.due(live or just_final):   # nothing to record between games: let the database sleep
+                await asyncio.to_thread(game_updates.process, list(games_cache), SessionLocal)
+                gate.ran()
         except Exception as error:
             print(f"Unexpected game updates error: {error}")
 
@@ -1995,9 +2005,17 @@ SPORTSROOM_SECONDS = 600
 async def follow_alerts_loop():
     """Every 20 seconds: alerts people turned on for teams and players they follow (cached data only)."""
 
+    gate = db_quiet.gate("follow_alerts", FOLLOW_ALERTS_SECONDS)
+    seen = {"inputs": None}
     while True:
         try:
-            await asyncio.to_thread(follow_alerts.run, SessionLocal, list(games_cache))
+            live, just_final = db_quiet.game_signals(games_cache)
+            inputs = follow_alerts.input_signature()           # news and injury report, from memory
+            changed = inputs != seen["inputs"]
+            if gate.due(live or just_final or changed):
+                await asyncio.to_thread(follow_alerts.run, SessionLocal, list(games_cache))
+                gate.ran()
+                seen["inputs"] = inputs
         except Exception as error:
             print(f"Unexpected follow alerts error: {error}")
 
@@ -2009,14 +2027,21 @@ async def sportsroom_loop():
     for review in the Content Studio. Nothing is ever published automatically."""
 
     await asyncio.sleep(90)   # let the caches warm up after a restart
+    gate = db_quiet.gate("sportsroom", SPORTSROOM_SECONDS - 5)
+    seen = {"news": None}
     while True:
         try:
-            with SessionLocal() as db:
-                await asyncio.to_thread(sportsroom_service.run_detection, db)
+            live, just_final = db_quiet.game_signals(games_cache)
+            news = nba_data.stamp("news")
+            if gate.due(live or just_final or news != seen["news"]):
+                with SessionLocal() as db:
+                    await asyncio.to_thread(sportsroom_service.run_detection, db)
+                gate.ran()
+                seen["news"] = news
         except Exception as error:
             print(f"Unexpected Sportsroom error: {error}")
 
-        await asyncio.sleep(SPORTSROOM_SECONDS)
+        await asyncio.sleep(60)   # the gate keeps the 10-minute pace
 
 
 async def draft_clock_loop():
@@ -2024,7 +2049,7 @@ async def draft_clock_loop():
 
     while True:
         try:
-            await asyncio.to_thread(advance_due_drafts, SessionLocal)
+            await asyncio.to_thread(advance_due_drafts, SessionLocal, True)   # skips the database when no draft is due
         except Exception as error:
             print(f"Unexpected draft clock error: {error}")
 
@@ -2036,9 +2061,13 @@ async def settlement_loop():
 
     from realtime import hub
 
+    gate = db_quiet.gate("settlement", SETTLEMENT_SECONDS)
     while True:
         try:
-            await asyncio.to_thread(settlement.settle_due, SessionLocal, hub.notify)
+            _live, just_final = db_quiet.game_signals(games_cache)
+            if gate.due(just_final):          # bets settle after a game ends; otherwise hourly (old slips)
+                await asyncio.to_thread(settlement.settle_due, SessionLocal, hub.notify)
+                gate.ran()
         except Exception as error:
             print(f"Unexpected settlement error: {error}")
 
@@ -2135,6 +2164,13 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
 
+    # Shutting down (a deploy, or Render stopping the instance): save what's waiting, in one batch.
+    try:
+        nba_data.flush(force=True)
+        resource_usage.save_due(SessionLocal, force=True)
+    except Exception as error:  # noqa: BLE001
+        print(f"Bluff: couldn't save on shutdown: {error}")
+
 
 app = FastAPI(lifespan=lifespan)
 
@@ -2144,6 +2180,8 @@ app.include_router(accounts_router)
 # Added before CORS so CORS wraps it: a "busy" 503 still carries CORS headers (no "Failed to fetch").
 from concurrency import ConcurrencyLimit
 app.add_middleware(ConcurrencyLimit)
+# Innermost: database use inside a request counts as a person's (db_quiet lets idle background jobs sleep).
+app.add_middleware(db_quiet.RequestMarker)
 
 app.add_middleware(
     CORSMiddleware,

@@ -368,6 +368,9 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
   font-size: var(--fs-base);
   text-align: left;
 }
+/* Admin-only links (Content Studio, Announcements, Analytics) carry `hidden` until the account is an admin.
+   `display: flex` above would otherwise override `hidden` and show them to everyone. */
+.menu__item[hidden] { display: none; }
 .menu__item .icon { width: 18px; height: 18px; }
 .menu__item:hover,
 .menu__item:focus-visible { background: var(--surface-2); color: var(--text); outline: none; }

@@ -19,8 +19,10 @@ pages read only from memory. Live box scores and play-by-play come from the
 existing 7-second game cache, not from here.
 """
 
+import base64
 import json
 import re
+import zlib
 import threading
 import time
 from collections import deque
@@ -29,10 +31,11 @@ from datetime import datetime, timedelta, timezone
 import requests
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import db_quiet
 import game_views
 import moderation
 import nba_parse as parse
@@ -96,74 +99,218 @@ def configure(games=None, standings=None, depth_charts=None, session_factory=Non
 # =========================================================
 # Store (memory + database)
 # =========================================================
+#
+# The database copy only lets Bluff start warm after a restart. It used to be read whole (~17 MB of JSON)
+# at every start and rewritten on every refresh, which used up Neon's 5 GB/month network transfer and kept
+# its compute awake. Now:
+#   * rows are saved zlib-compressed ("z1:" + base64), several times smaller;
+#   * at start only the small, always-needed rows are read; big historical rows (past seasons' league
+#     tables, archived box scores, game logs) are read one by one the first time something asks for them;
+#   * refreshes are saved in batches while the database is awake anyway (or every few hours, or at
+#     shutdown), never read back before writing. If Bluff stops before a batch is saved, the next start
+#     just refetches those entries from ESPN, as it would anyway.
 
-def get(key):
+LAZY_PREFIXES = ("league:", "game:", "gamelog:")
+FLUSH_EVERY = 3 * 3600        # oldest unsaved refresh waits at most this long
+FLUSH_BATCH = 60              # ...or until this many entries are waiting
+_index = {}          # key -> epoch fetched: rows saved in the database, not read into memory yet
+_dirty = {}          # key -> epoch first changed since the last save
+_deleted = set()     # keys pruned from memory, to delete from the database at the next save
+persist = {"saved": 0, "loaded": 0, "loaded_bytes": 0, "saved_bytes": 0, "flushes": 0, "lazy_loads": 0}
+
+
+def encode(data):
+    raw = json.dumps(data, separators=(",", ":")).encode()
+    return "z1:" + base64.b64encode(zlib.compress(raw, 6)).decode()
+
+
+def decode(text):
+    if text.startswith("z1:"):
+        return json.loads(zlib.decompress(base64.b64decode(text[3:])))
+    return json.loads(text)
+
+
+def _entry(key):
     with _lock:
         entry = _store.get(key)
+        indexed = entry is None and key in _index
+    if indexed:
+        entry = _load_one(key)
+    return entry
+
+
+def _load_one(key):
+    """Read one saved row the first time it's needed."""
+
+    if _session_factory is None:
+        return None
+    try:
+        with _session_factory() as db:
+            row = db.get(NbaCacheEntry, key)
+            if row is None:
+                with _lock:
+                    _index.pop(key, None)
+                return None
+            text, fetched = row.data, row.fetched_at
+        entry = {"data": decode(text), "at": fetched.replace(tzinfo=timezone.utc).timestamp()}
+    except Exception as error:  # noqa: BLE001  treated as missing: refetched from ESPN
+        print(f"Bluff: couldn't read NBA cache entry {key}: {error}")
+        with _lock:
+            _index.pop(key, None)
+        return None
+    with _lock:
+        _index.pop(key, None)
+        _store.setdefault(key, entry)
+        if not text.startswith("z1:"):
+            _dirty.setdefault(key, time.time())     # saved compressed at the next save
+        persist["lazy_loads"] += 1
+        persist["loaded_bytes"] += len(text)
+        return _store[key]
+
+
+def has(key):
+    """Is there data for this key (in memory or saved), without reading it?"""
+    with _lock:
+        return key in _store or key in _index
+
+
+def get(key):
+    entry = _entry(key)
     return entry["data"] if entry else None
 
 
-def age(key):
+def _at(key):
     with _lock:
         entry = _store.get(key)
-    return time.time() - entry["at"] if entry else None
+        if entry:
+            return entry["at"]
+        return _index.get(key)
+
+
+def age(key):
+    at = _at(key)
+    return time.time() - at if at is not None else None
 
 
 def stamp(key):
-    with _lock:
-        entry = _store.get(key)
-    return entry["at"] if entry else None
+    return _at(key)
 
 
 def updated_at(key):
-    with _lock:
-        entry = _store.get(key)
-    if not entry:
+    at = _at(key)
+    if at is None:
         return None
-    return datetime.fromtimestamp(entry["at"], timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(at, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def put(key, data, at=None):
     at = at or time.time()
     with _lock:
         _store[key] = {"data": data, "at": at}
-    if _session_factory is None:
-        return
+        _index.pop(key, None)
+        _deleted.discard(key)
+        if _session_factory is not None:
+            _dirty.setdefault(key, time.time())
+
+
+def flush_due(now=None):
+    """Save now? Only if something waits and the database is awake anyway, or the wait got long."""
+
+    now = now or time.time()
+    with _lock:
+        if not _dirty and not _deleted:
+            return False
+        oldest = min(_dirty.values()) if _dirty else now
+        waiting = len(_dirty) + len(_deleted)
+    return db_quiet.user_recent() or db_quiet.any_recent(60) or now - oldest >= FLUSH_EVERY or waiting >= FLUSH_BATCH
+
+
+def flush(force=False):
+    """Save changed entries (compressed) in one transaction. Never reads the old rows."""
+
+    if _session_factory is None or not (force or flush_due()):
+        return 0
+    with _lock:
+        keys = list(_dirty)
+        rows = []
+        for key in keys:
+            entry = _store.get(key)
+            if entry is not None:
+                rows.append((key, entry["data"], entry["at"]))
+        gone = list(_deleted)
+    if not rows and not gone:
+        return 0
+    encoded = [(key, encode(data), datetime.fromtimestamp(at, timezone.utc).replace(tzinfo=None)) for key, data, at in rows]
     try:
         with _session_factory() as db:
-            row = db.get(NbaCacheEntry, key)
-            when = datetime.fromtimestamp(at, timezone.utc).replace(tzinfo=None)
-            if row is None:
-                db.add(NbaCacheEntry(key=key, data=json.dumps(data, separators=(",", ":")), fetched_at=when))
-            else:
-                row.data = json.dumps(data, separators=(",", ":"))
-                row.fetched_at = when
+            for key, text, when in encoded:
+                done = db.execute(update(NbaCacheEntry).where(NbaCacheEntry.key == key)
+                                  .values(data=text, fetched_at=when)).rowcount
+                if not done:
+                    db.add(NbaCacheEntry(key=key, data=text, fetched_at=when))
+                    db.flush()
+            if gone:
+                db.execute(delete(NbaCacheEntry).where(NbaCacheEntry.key.in_(gone)))
             db.commit()
-    except Exception as error:  # noqa: BLE001  memory copy still serves
-        print(f"Bluff: couldn't save NBA cache entry {key}: {error}")
+    except Exception as error:  # noqa: BLE001  memory copy still serves; retried at the next save
+        print(f"Bluff: couldn't save NBA cache: {error}")
+        return 0
+    with _lock:
+        for key in keys:
+            _dirty.pop(key, None)
+        _deleted.difference_update(gone)
+        persist["saved"] += len(encoded)
+        persist["saved_bytes"] += sum(len(t) for _, t, _ in encoded)
+        persist["flushes"] += 1
+    return len(encoded)
 
 
 def load_from_db(session_factory):
-    """Start warm: read everything saved by earlier runs."""
+    """Start warm: read the small, always-needed saved entries; note the rest for reading on demand."""
 
+    global _session_factory
+    _session_factory = _session_factory or session_factory
+    lazy = or_(*[NbaCacheEntry.key.like(p + "%") for p in LAZY_PREFIXES])
+    loaded, index, plain, size = {}, {}, [], 0
     with session_factory() as db:
-        rows = db.scalars(select(NbaCacheEntry)).all()
-        loaded = {}
-        for row in rows:
+        for key, fetched in db.execute(select(NbaCacheEntry.key, NbaCacheEntry.fetched_at).where(lazy)).all():
+            index[key] = fetched.replace(tzinfo=timezone.utc).timestamp()
+        for key, text, fetched in db.execute(select(NbaCacheEntry.key, NbaCacheEntry.data, NbaCacheEntry.fetched_at)
+                                             .where(~lazy)).all():
             try:
-                loaded[row.key] = {"data": json.loads(row.data),
-                                   "at": row.fetched_at.replace(tzinfo=timezone.utc).timestamp()}
-            except (ValueError, TypeError):
+                loaded[key] = {"data": decode(text), "at": fetched.replace(tzinfo=timezone.utc).timestamp()}
+            except (ValueError, TypeError, zlib.error):
                 continue
+            size += len(text)
+            if not text.startswith("z1:"):
+                plain.append(key)
+    now = time.time()
     with _lock:
-        _store.update(loaded)
-    return len(loaded)
+        for key, at in index.items():
+            if key not in _store:
+                _index[key] = at
+        for key, entry in loaded.items():
+            _store.setdefault(key, entry)
+        for key in plain:
+            _dirty.setdefault(key, now)       # saved again compressed at the next save (no extra reads)
+        persist["loaded"] += len(loaded)
+        persist["loaded_bytes"] += size
+    return len(loaded) + len(index)
+
+
+def persistence_stats():
+    with _lock:
+        return {**persist, "in_memory": len(_store), "on_demand": len(_index), "unsaved": len(_dirty),
+                "oldest_unsaved_s": int(time.time() - min(_dirty.values())) if _dirty else 0}
 
 
 def reset():
     """For tests."""
     with _lock:
         _store.clear()
+        _index.clear()
+        _dirty.clear()
+        _deleted.clear()
     _priority.clear()
     _standouts_seen.clear()
     _backoff.clear()
@@ -320,24 +467,19 @@ def archive_game(game_id, summary):
 
 
 def prune(prefix, keep):
-    """Drop the oldest cached entries with this prefix beyond `keep` (memory and database)."""
+    """Drop the oldest cached entries with this prefix beyond `keep` (memory now, database at the next save)."""
 
     with _lock:
-        keys = sorted((k for k in _store if k.startswith(prefix)), key=lambda k: _store[k]["at"])
+        stamps = {k: v["at"] for k, v in _store.items() if k.startswith(prefix)}
+        stamps.update({k: at for k, at in _index.items() if k.startswith(prefix)})
+        keys = sorted(stamps, key=stamps.get)
         extra = keys[:-keep] if len(keys) > keep else []
         for key in extra:
             _store.pop(key, None)
-    if not extra or _session_factory is None:
-        return
-    try:
-        with _session_factory() as db:
-            for key in extra:
-                row = db.get(NbaCacheEntry, key)
-                if row is not None:
-                    db.delete(row)
-            db.commit()
-    except Exception as error:  # noqa: BLE001
-        print(f"Bluff: couldn't prune NBA cache: {error}")
+            _index.pop(key, None)
+            _dirty.pop(key, None)
+            if _session_factory is not None:
+                _deleted.add(key)
 
 
 def known_player_ids():
@@ -411,7 +553,7 @@ def _candidates(now):
                 pass
 
     for name in list(_wanted):
-        if get(name) is not None and not (name.startswith("awards:") and (age(name) or 0) > AWARDS_EVERY):
+        if has(name) and not (name.startswith("awards:") and (age(name) or 0) > AWARDS_EVERY):
             try:
                 _wanted.remove(name)
             except ValueError:
@@ -423,7 +565,7 @@ def _candidates(now):
 
     ids = known_player_ids()
     for player_id in ids:
-        if get(f"player:{player_id}") is None:
+        if not has(f"player:{player_id}"):
             yield (f"player:{player_id}", lambda p=player_id: job_player(p))
 
     if now - _last_player_crawl >= PLAYER_STALE_PACE:
@@ -436,7 +578,7 @@ def _candidates(now):
     season = current_season()
     if season:
         for year in needed_seasons():
-            if year != season and get(f"league:{year}") is None:
+            if year != season and not has(f"league:{year}"):
                 yield (f"league:{year}", lambda y=year: job_league(y))
 
 
@@ -486,7 +628,7 @@ def _tick_once():
         return None
     global _last_player_crawl
     name, run = job
-    if name.startswith("player:") and get(name) is not None:
+    if name.startswith("player:") and has(name):
         _last_player_crawl = time.time()   # routine refreshes are paced
     try:
         run()
@@ -752,6 +894,131 @@ def statline(stats):
     return ", ".join(text for _score, text in items[:4])
 
 
+# =========================================================
+# Today's Top Players (Stats hub): the 3 best lines of the current NBA day
+# =========================================================
+#
+# Score = Hollinger's Game Score, a published all-around measure that rewards production and punishes
+# inefficiency on the same scale as points:
+#     PTS + 0.4*FGM - 0.7*FGA - 0.4*(FTA-FTM) + 0.7*OREB + 0.3*DREB + STL + 0.7*AST + 0.7*BLK - 0.4*PF - TO
+# Missed shots and turnovers cost points, so 30 on 11-15 outranks 30 on 10-25; steals and blocks count as
+# much as points or assists, so a defensive night can rank. On top of it, small bonuses for rare all-around
+# or specialist feats that Game Score undervalues (triple-double, 7+ stocks, 7+ threes at 45%+), each capped.
+# Live games count with their current numbers (the card says Live), so the list moves as games progress.
+# Only the current NBA day's games: tip-off date in US Eastern time, rolling over at 6 a.m. ET so last
+# night's late games still count after midnight. Data: the box scores Bluff already keeps in memory for the
+# scoreboard (live ones refresh every 7 seconds); no extra ESPN requests and no database queries.
+
+TOP_ROLLOVER_HOURS = 6
+
+
+def _made_att(value):
+    try:
+        made, att = (int(x) for x in str(value or "").split("-"))
+        return made, att
+    except ValueError:
+        return 0, 0
+
+
+def impact(stats):
+    """{"score", "game_score", "bonus", ...} for one box-score line."""
+
+    n = lambda k: _n(stats.get(k)) or 0   # noqa: E731
+    pts, ast, stl, blk, to, pf = n("PTS"), n("AST"), n("STL"), n("BLK"), n("TO"), n("PF")
+    oreb, dreb, reb = n("OREB"), n("DREB"), n("REB")
+    if not (oreb or dreb) and reb:
+        dreb = reb                         # no split in the data: count all as defensive (the smaller weight)
+    fgm, fga = _made_att(stats.get("FG"))
+    ftm, fta = _made_att(stats.get("FT"))
+    tpm, tpa = _made_att(stats.get("3PT"))
+    gmsc = pts + 0.4 * fgm - 0.7 * fga - 0.4 * (fta - ftm) + 0.7 * oreb + 0.3 * dreb + stl + 0.7 * ast + 0.7 * blk - 0.4 * pf - to
+    tens = sum(1 for v in (pts, reb, ast, stl, blk) if v >= 10)
+    bonus = 0.0
+    if tens >= 3:
+        bonus += 3 + (tens - 3) * 3                     # triple-double (quadruple: more)
+    stocks = stl + blk
+    if stocks >= 7:
+        bonus += min(4.5, (stocks - 6) * 1.5)
+    if tpm >= 7 and tpa and tpm / tpa >= 0.45:
+        bonus += min(3, tpm - 6)
+    ts = pts / (2 * (fga + 0.44 * fta)) if (fga + fta) else None
+    return {"score": round(gmsc + bonus, 1), "game_score": round(gmsc, 1), "bonus": round(bonus, 1),
+            "ts": round(ts, 3) if ts is not None else None, "fgm": fgm, "fga": fga, "tpm": tpm, "tens": tens}
+
+
+def headline_for(stats):
+    """The one phrase that sums the night up (Standout wording when it qualifies)."""
+
+    verdict = judge(stats)
+    if verdict:
+        return verdict[1]
+    n = lambda k: int(_n(stats.get(k)) or 0)   # noqa: E731
+    pts, reb, ast, stl, blk = n("PTS"), n("REB"), n("AST"), n("STL"), n("BLK")
+    fgm, fga = _made_att(stats.get("FG"))
+    ftm, fta = _made_att(stats.get("FT"))
+    ts = pts / (2 * (fga + 0.44 * fta)) if (fga + fta) else 0
+    if stl + blk >= 6:
+        return f"{stl} steals, {blk} blocks"
+    if pts >= 20 and fga and ts >= 0.65:
+        return f"{pts} points on {fgm}-{fga} shooting"
+    doubles = [(v, w) for v, w in ((pts, "points"), (reb, "rebounds"), (ast, "assists")) if v >= 10]
+    if len(doubles) >= 2:
+        return ", ".join(f"{v} {w}" for v, w in doubles[:2])
+    return f"{pts} points"
+
+
+def nba_day(now=None):
+    from zoneinfo import ZoneInfo
+    now = now or datetime.now(timezone.utc)
+    return (now.astimezone(ZoneInfo("America/New_York")) - timedelta(hours=TOP_ROLLOVER_HOURS)).date()
+
+
+def _game_day(game):
+    from zoneinfo import ZoneInfo
+    try:
+        start = datetime.fromisoformat(str(game.get("scheduled_start")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return start.astimezone(ZoneInfo("America/New_York")).date()
+
+
+def top_players(n=3, now=None, summary_for=None):
+    summary_for = summary_for or get_cached_espn_summary
+    day = nba_day(now)
+    games = [g for g in _providers["games"]() if _game_day(g) == day]
+    started = [g for g in games if str(g.get("status_state")) in ("in_progress", "final")]
+    best = {}
+    for game in started:
+        summary = summary_for(str(game.get("id")))
+        if not summary:
+            continue
+        state = str(game.get("status_state"))
+        for team in game_views.box_score(summary):
+            other = game.get("visitor_abbreviation") if team["team"] == game.get("home_abbreviation") else game.get("home_abbreviation")
+            for player in team["players"]:
+                if player.get("dnp") or not player.get("id"):
+                    continue
+                stats = player["stats"]
+                if not (_n(stats.get("MIN")) or 0) and not (_n(stats.get("PTS")) or 0):
+                    continue
+                rank = impact(stats)
+                pid = str(player["id"])
+                if pid in best and best[pid]["impact"]["score"] >= rank["score"]:
+                    continue
+                best[pid] = {
+                    "player_id": pid, "name": player.get("name"), "team": team["team"] or "", "opponent": other or "",
+                    "game_id": str(game.get("id")), "date": day.isoformat(), "live": state == "in_progress",
+                    "clock": f"Q{game.get('period')} {game.get('time') or ''}".strip() if state == "in_progress" else "Final",
+                    "headline": headline_for(stats), "statline": statline(stats), "impact": rank,
+                }
+    ranked = sorted(best.values(), key=lambda r: (-r["impact"]["score"], -r["impact"]["game_score"], r["name"] or ""))
+    return {"date": day.isoformat(), "games_today": len(games), "games_started": len(started),
+            "games_final": sum(1 for g in games if str(g.get("status_state")) == "final"),
+            "players": ranked[:n]}
+
+
 def scan_standouts(session_factory, summary_for=None):
     summary_for = summary_for or get_cached_espn_summary
     found = 0
@@ -778,7 +1045,7 @@ def scan_standouts(session_factory, summary_for=None):
                     ))
         if not rows:
             continue
-        if get(f"game:{game_id}") is None:
+        if not has(f"game:{game_id}"):
             archive_game(game_id, summary)   # standout cards open this game's box score later
         with session_factory() as db:
             for row in rows:
@@ -846,7 +1113,7 @@ def status():
     return {
         "provider_requests": stats["requests"], "errors": stats["errors"],
         "teams": len(teams()), "season": current_season(),
-        "players_cached": sum(1 for k in list(_store) if k.startswith("player:")),
+        "players_cached": sum(1 for k in list(_store) + list(_index) if k.startswith("player:")),
         "players_known": len(known_player_ids()),
         "updated": {k: updated_at(k) for k in ("teams", "league:current", "teamstats", "news")},
     }
@@ -1056,6 +1323,13 @@ def player_live(player_id: str):
         league = league_row(str(player_id)) or {}
         team = team_by_abbr(league.get("team"))
     return {"live": live_for(str(player_id), team["abbr"]) if team else None}
+
+
+@router.get("/nba/top-players")
+def todays_top_players(response: Response):
+    """Today's Top Players: computed from in-memory box scores (no database, no extra ESPN requests)."""
+    response.headers["Cache-Control"] = "public, max-age=20"
+    return top_players()
 
 
 @router.get("/nba/standouts")

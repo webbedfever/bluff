@@ -190,6 +190,19 @@ def news_alerts(db, follows, now):
     return sent
 
 
+def input_signature():
+    """What the non-game alerts read (news, injury report, standouts), summarized from memory. When it
+    hasn't changed and no game is on, a pass would find nothing new, so main.py skips the database."""
+
+    injuries = []
+    for team in nba_data.teams():
+        for p in (nba_data.get(f"roster:{team['abbr']}") or {}).get("players") or []:
+            status = (p.get("injury") or {}).get("status")
+            if status:
+                injuries.append((str(p["id"]), status))
+    return (nba_data.stamp("news"), hash(tuple(sorted(injuries))), len(nba_data._standouts_seen))
+
+
 def run(session_factory, games):
     now = utcnow()
     _this_run.clear()

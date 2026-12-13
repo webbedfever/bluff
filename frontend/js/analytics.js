@@ -13,7 +13,8 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const isAdmin = () => Boolean(auth() && auth().token && auth().user && auth().user.is_admin);
 
-  const st = { summary: null, list: null, q: "", status: "all", sort: "activity", dir: "desc", page: 1, per: 25, busy: false, error: "" };
+  const st = { summary: null, list: null, q: "", status: "all", sort: "activity", dir: "desc", page: 1, per: 25, busy: false, error: "",
+    tab: "accounts", res: null, range: "hourly" };
   let typing = null;
 
   const STATUS = { online: "Online now", active: "Active today", recent: "Recently active", inactive: "Inactive" };
@@ -147,13 +148,21 @@
     if (!isAdmin()) { notFound(); return; }
     const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.an === "q";
     const caret = focused ? document.activeElement.selectionStart : null;
+    const tabs = `<nav class="an-tabs" aria-label="Analytics sections">
+        <a href="#analytics" class="an-tab${st.tab === "accounts" ? " is-on" : ""}" ${st.tab === "accounts" ? 'aria-current="page"' : ""}>Accounts</a>
+        <a href="#analytics/resources" class="an-tab${st.tab === "resources" ? " is-on" : ""}" ${st.tab === "resources" ? 'aria-current="page"' : ""}>Resources</a></nav>`;
+    const lede = st.tab === "resources" ? "What Bluff uses of each service, and how close it is to each plan's limits. Admins only."
+      : "Who has a Bluff account and who is actually using it. Admins only.";
+    const body = st.tab === "resources"
+      ? (st.res ? window.BluffResources.html(st.res, st.range) : `<p class="an-note">Loading…</p>`)
+      : `${st.summary ? summaryHTML(st.summary) : `<p class="an-note">Loading…</p>`}${st.list ? listHTML(st.list) : ""}`;
     root.innerHTML = `<div class="an">
       <header class="an-head"><div><h1 class="page-title">Analytics</h1>
-        <p class="page-lede">Who has a Bluff account and who is actually using it. Admins only.</p></div>
+        <p class="page-lede">${esc(lede)}</p></div>
         <button class="btn btn--ghost btn--sm" type="button" data-an="refresh">Refresh</button></header>
+      ${tabs}
       ${st.error ? `<p class="an-error" role="alert">${esc(st.error)}</p>` : ""}
-      ${st.summary ? summaryHTML(st.summary) : `<p class="an-note">Loading…</p>`}
-      ${st.list ? listHTML(st.list) : ""}
+      ${body}
     </div>`;
     if (focused) { const i = root.querySelector('[data-an="q"]'); if (i) { i.focus(); i.setSelectionRange(caret, caret); } }
   }
@@ -168,17 +177,30 @@
     try { st.list = await auth().api(`/api/admin/analytics/users?${p}`); st.error = ""; }
     catch (e) { st.error = e.message || "Couldn't load accounts."; }
   }
+  async function loadResources() {
+    try { st.res = await auth().api("/api/admin/analytics/resources"); st.error = ""; }
+    catch (e) { if (/not found/i.test(e.message || "")) { notFound(); return false; } st.error = e.message || "Couldn't load resource usage."; }
+    return true;
+  }
   async function loadAll() {
     if (!isAdmin()) { notFound(); return; }
     render();
+    if (st.tab === "resources") {
+      if (await loadResources() === false) return;
+      render();
+      return;
+    }
     if (await loadSummary() === false) return;
     await loadList();
     render();
   }
 
   root.addEventListener("click", async (e) => {
+    const r = e.target.closest("[data-res-range]");
+    if (r) { st.range = r.dataset.resRange; render(); return; }
     const t = e.target.closest("[data-an-status],[data-an-sort],[data-an-page],[data-an=refresh]");
     if (!t) return;
+    if (st.tab === "resources") { if (t.dataset.an === "refresh") { await loadResources(); render(); } return; }
     if (t.dataset.anStatus) { st.status = t.dataset.anStatus; st.page = 1; }
     else if (t.dataset.anSort) { st.sort = t.dataset.anSort; st.dir = t.dataset.anDir; st.page = 1; }
     else if (t.dataset.anPage) { st.page = Math.max(1, Number(t.dataset.anPage)); }
@@ -199,7 +221,10 @@
   }
   function onRoute() {
     menu();
-    if ((location.hash || "").replace(/^#/, "").split(/[/?]/)[0] === "analytics") loadAll();
+    const parts = (location.hash || "").replace(/^#/, "").split(/[/?]/);
+    if (parts[0] !== "analytics") return;
+    st.tab = parts[1] === "resources" ? "resources" : "accounts";
+    loadAll();
   }
   window.addEventListener("hashchange", onRoute);
   window.addEventListener("bluff:auth", onRoute);
