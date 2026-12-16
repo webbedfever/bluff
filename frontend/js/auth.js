@@ -378,6 +378,8 @@
   }
 
   async function logout() {
+    // Stop push notifications to this device for the account that's signing out (js/engage.js), while the token still works.
+    try { if (window.BluffEngage && window.BluffEngage.pushSignOut) await window.BluffEngage.pushSignOut(); } catch (e) { /* never blocks sign-out */ }
     try { await api("/api/auth/logout", { method: "POST" }); } catch (e) { /* already signed out */ }
     storeToken(null);
     resetPrivateState();

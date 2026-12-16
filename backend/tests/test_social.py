@@ -329,14 +329,29 @@ def test_inbox_read_dismiss_and_settings(client, outbox):
     cats = {c["key"]: c for c in settings["categories"]}
     assert cats["friend_requests"]["inbox_locked"] and not cats["player_news"]["inbox_locked"]
     assert {c["key"]: c["available"] for c in settings["channels"]} == {"inbox": True, "email": True, "push": True, "sms": True}
-    # Push and texts exist only for announcements; every other category stays Inbox and email.
+    # Push is a channel for every category (it only reaches devices where push was turned on); texts are announcements only.
     per = {c["key"]: c["channels"] for c in settings["categories"]}
-    assert per["announcements"] == ["inbox", "email", "push", "sms"] and per["friend_requests"] == ["inbox", "email"]
-    assert all(not v["push"] and not v["sms"] for v in settings["prefs"].values())       # all off until turned on
+    assert per["announcements"] == ["inbox", "email", "push", "sms"] and per["friend_requests"] == ["inbox", "email", "push"]
+    assert all(not v["sms"] for v in settings["prefs"].values())                           # texts off until turned on
+    assert not settings["prefs"]["newsletters"]["push"] and not settings["prefs"]["announcements"]["push"]   # opt-in
+    assert all(v["push"] == v["inbox"] for k, v in settings["prefs"].items() if k not in ("newsletters", "announcements"))
     saved = client.put("/api/settings/notifications", json={"prefs": {"friend_requests": {"inbox": False, "email": True},
                                                                      "player_news": {"inbox": False}}}, headers=b).json()
-    assert saved["prefs"]["friend_requests"] == {"inbox": True, "email": True, "push": False, "sms": False}   # requests always reach the Inbox
-    assert saved["prefs"]["player_news"]["inbox"] is False
+    assert saved["prefs"]["friend_requests"] == {"inbox": True, "email": True, "push": True, "sms": False}   # requests always reach the Inbox
+    assert saved["prefs"]["player_news"]["inbox"] is False and saved["prefs"]["player_news"]["push"] is True   # separate switches
+    # Someone who turned a category's Inbox off before push existed for it starts with push off for it too.
+    import json as _json
+    import db as _db
+    from models import UserSetting as _US
+    with _db.SessionLocal() as s2:
+        me = client.get("/api/auth/me", headers=b).json()
+        uid = (me.get("user") or me)["id"]
+        row = s2.get(_US, uid)
+        raw = _json.loads(row.notify_prefs)
+        raw["team_news"] = {"inbox": False, "email": False}                    # saved by the old version: no "push" key
+        row.notify_prefs = _json.dumps(raw)
+        s2.commit()
+    assert client.get("/api/settings/notifications", headers=b).json()["prefs"]["team_news"]["push"] is False
     sent_before = len(outbox)
     client.post("/api/friends/requests", json={"username": "Caleb"}, headers=a)
     import time

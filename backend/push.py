@@ -58,13 +58,99 @@ def send(subscription, message):
         return PushResult(False, error="pywebpush is not installed")
     try:
         webpush(subscription_info=subscription, data=data, vapid_private_key=_env("VAPID_PRIVATE_KEY"),
-                vapid_claims={"sub": _env("VAPID_SUBJECT")}, ttl=24 * 3600, timeout=15)
+                vapid_claims={"sub": _env("VAPID_SUBJECT")}, ttl=24 * 3600, timeout=15,
+                headers={"Urgency": "high" if message.get("category") == "account" else "normal"})
         return PushResult(True)
     except WebPushException as error:
         code = getattr(getattr(error, "response", None), "status_code", None)
         return PushResult(False, gone=code in (404, 410), error=f"push service {code or 'error'}")
     except Exception as error:  # noqa: BLE001 - a bad subscription or network problem must not stop the batch
         return PushResult(False, error=type(error).__name__)
+
+
+# ---------- Sending notifications to a person's devices (notify.py) ----------
+#
+# notify() queues a push on the database session; it's sent only after that session commits (a rolled-back
+# notification never pushes), on a small worker pool so a slow push service never holds up a request or a
+# background job. A device the push service says is gone (404/410: app deleted, permission revoked,
+# subscription expired) is deleted, so it's never tried again.
+
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from sqlalchemy import event, func, select
+
+SYNC = False                      # tests: send inline instead of on the pool
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bluff-push")
+stats = {"sent": 0, "failed": 0, "gone": 0}
+
+
+def ready():
+    return configured() or _sender is not None
+
+
+def has_device(db, user_id):
+    if not ready():
+        return False
+    from models import PushSubscription
+    return bool(db.scalar(select(func.count()).select_from(PushSubscription).where(PushSubscription.user_id == user_id)))
+
+
+def message(title, body, link, category, dedupe_key=None):
+    """The payload the service worker shows: title and text as in the Inbox; tapping opens the link."""
+    text = " ".join(str(body or "").split())
+    url = f"./{link}" if link and str(link).startswith("#") else "./#notifications"
+    tag = "bluff-" + hashlib.sha1(dedupe_key.encode()).hexdigest()[:16] if dedupe_key else None
+    return {"title": str(title)[:120], "body": text[:180] + ("…" if len(text) > 180 else ""), "url": url,
+            "tag": tag, "category": category}
+
+
+def queue(db, user_id, payload):
+    pending = db.info.setdefault("bluff_push", [])
+    pending.append((user_id, payload))
+    if not db.info.get("bluff_push_hooked"):
+        db.info["bluff_push_hooked"] = True
+        event.listen(db, "after_commit", _after_commit)
+        event.listen(db, "after_rollback", lambda s: s.info.pop("bluff_push", None))
+
+
+def _after_commit(session):
+    items = session.info.pop("bluff_push", [])
+    for user_id, payload in items:
+        if SYNC:
+            deliver(user_id, payload)
+        else:
+            _pool.submit(deliver, user_id, payload)
+
+
+def deliver(user_id, payload, session_factory=None):
+    """Send one notification to every device of one person. Returns (sent, devices)."""
+    from models import PushSubscription, utcnow
+    if session_factory is None:
+        import db as db_module
+        session_factory = db_module.SessionLocal
+    sent = 0
+    try:
+        with session_factory() as db:
+            subs = db.scalars(select(PushSubscription).where(PushSubscription.user_id == user_id)).all()
+            for sub in subs:
+                result = send({"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}, payload)
+                if result.ok:
+                    sent += 1
+                    stats["sent"] += 1
+                    sub.last_success_at = utcnow()
+                elif result.gone:
+                    stats["gone"] += 1
+                    db.delete(sub)
+                else:
+                    stats["failed"] += 1
+                    print(f"Bluff: push to a device of {user_id} failed: {result.error}")
+            db.commit()
+            return sent, len(subs)
+    except Exception as error:  # noqa: BLE001  a push never breaks anything else
+        print(f"Bluff: push delivery error: {error}")
+        return sent, 0
 
 
 def generate_keys():

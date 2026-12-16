@@ -68,7 +68,7 @@
       <div class="g-panel__head"><h2 class="g-panel__title">Notification settings</h2></div>
       <p class="acct-hint">Choose what you hear about and where. Your <a class="text-link" href="#notifications">Inbox</a> keeps what you received. Alerts for one team or player are picked with the bell on their page or in <a class="text-link" href="#following">Following</a>; following alone doesn't turn any on.</p>
       <div class="ns-wrap"><table class="ns-table">${head}${rows}</table></div>
-      <p class="acct-hint">Push is for Announcements only and needs push turned on for this device (below). Announcement emails are off until you turn them on. Email goes to your verified address.</p>
+      <p class="acct-hint">Push reaches the devices where you turned push on (below); this column picks which notifications they get. Announcement and newsletter pushes, and announcement emails, are off until you turn them on. Email goes to your verified address.</p>
     </section>
     <div id="deliveryPanels"></div>
     <section class="g-panel acct-panel">

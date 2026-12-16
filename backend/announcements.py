@@ -447,6 +447,33 @@ def subscribe(body: SubscriptionBody, request: Request, user: User = Depends(ver
     return {"ok": True, "id": row.id}
 
 
+class ResubscribeBody(StrictModel):
+    old_endpoint: str = Field(min_length=10, max_length=600)
+    endpoint: str = Field(min_length=10, max_length=600)
+    keys: dict
+
+
+@router.post("/push/resubscribe")
+def resubscribe(body: ResubscribeBody, request: Request, db: Session = Depends(get_db)):
+    """The browser replaced a push subscription (the service worker's pushsubscriptionchange). The service
+    worker can't see the sign-in token, so the old subscription's address (a long secret URL only that
+    browser and Bluff know) proves it's the same device. Unknown addresses change nothing."""
+    enforce(request, "push-resubscribe", limit=20, window_seconds=3600)
+    p256dh, auth_key = str(body.keys.get("p256dh") or ""), str(body.keys.get("auth") or "")
+    if not body.endpoint.startswith("https://") or not (20 <= len(p256dh) <= 200 and 8 <= len(auth_key) <= 60):
+        raise HTTPException(status_code=422, detail="Invalid push subscription.")
+    row = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == body.old_endpoint))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+    taken = db.scalar(select(PushSubscription).where(PushSubscription.endpoint == body.endpoint))
+    if taken is not None and taken.id != row.id:
+        db.delete(taken)
+        db.flush()
+    row.endpoint, row.p256dh, row.auth = body.endpoint, p256dh, auth_key
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/push/unsubscribe")
 def unsubscribe_device(body: EndpointBody, user: User = Depends(verified_user), db: Session = Depends(get_db)):
     db.execute(delete(PushSubscription).where(PushSubscription.endpoint == body.endpoint, PushSubscription.user_id == user.id))

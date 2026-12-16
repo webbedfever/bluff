@@ -10,7 +10,7 @@
    - A new version takes over at once and deletes old caches, so nobody is stuck on an old app.
    If this file fails to install, or the browser has no service workers, the site works exactly as before. */
 
-const VERSION = "bluff-sw-v2";
+const VERSION = "bluff-sw-v3";
 const SHELL = `${VERSION}-shell`;
 const MEDIA = `${VERSION}-media`;
 const SHELL_FILES = ["./", "index.html", "manifest.json", "assets/icons/icon-192.png", "assets/icons/apple-touch-icon.png"];
@@ -78,9 +78,15 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(isMedia(url) ? cacheFirst(request) : networkFirst(request));
 });
 
-/* ---------- Push notifications (announcements; see backend/push.py) ----------
-   The server sends {title, body, url, tag}. The tag makes a repeat replace, not stack.
-   Tapping opens Bluff (the installed app if that's where push was turned on) at the url. */
+/* ---------- Push notifications (see backend/push.py and js/engage.js) ----------
+   The server sends {title, body, url, tag}: the same title and text as the Inbox. A repeat of the same alert
+   carries the same tag, so it replaces the earlier one instead of stacking. Tapping opens Bluff (the
+   installed app if that's where push was turned on) at the url.
+   Icon: Bluff's app icon (assets/icons/icon-192.png). No small "badge" icon: Android draws that from the
+   image's transparency only, and Bluff's icons are opaque, so it would be a plain white square; Android
+   shows its default glyph instead. iPhone shows the Home Screen app's icon and ignores both. */
+const API_BASE = ["localhost", "127.0.0.1"].includes(self.location.hostname) ? "http://127.0.0.1:8000" : "https://bluff-api.onrender.com";
+
 self.addEventListener("push", (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch (e) { data = { title: "Bluff", body: event.data ? event.data.text() : "" }; }
@@ -88,11 +94,31 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(data.title || "Bluff", {
     body: data.body || "",
     icon: new URL("assets/icons/icon-192.png", scope).href,
-    badge: new URL("assets/icons/icon-maskable-192.png", scope).href,
     tag: data.tag || undefined,
     renotify: false,
     data: { url: new URL(data.url || "./#notifications", scope).href },
   }));
+});
+
+/* The browser replaced this device's push subscription (it expired or was rotated). Subscribe again with the
+   same server key and tell Bluff, so pushes keep arriving without the person doing anything. If push
+   permission was taken away instead, subscribing fails and nothing is sent; the page cleans up on its next
+   visit (js/engage.js). Safari doesn't fire this event; the page's check on each visit covers it there. */
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const old = event.oldSubscription;
+    let fresh = event.newSubscription;
+    if (!fresh && old && old.options && old.options.applicationServerKey) {
+      try { fresh = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: old.options.applicationServerKey }); }
+      catch (e) { return; }
+    }
+    if (!old || !fresh) return;
+    const json = fresh.toJSON();
+    await fetch(`${API_BASE}/api/push/resubscribe`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_endpoint: old.endpoint, endpoint: json.endpoint, keys: json.keys }),
+    }).catch(() => {});
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -102,7 +128,7 @@ self.addEventListener("notificationclick", (event) => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const mine = wins.find((w) => w.url.startsWith(self.registration.scope));
     if (mine) {
-      await mine.focus();
+      await mine.focus().catch(() => {});      // a browser may refuse focus; still open the page
       return mine.navigate ? mine.navigate(target).catch(() => mine.postMessage({ type: "bluff-open", url: target })) : null;
     }
     return self.clients.openWindow(target);

@@ -313,12 +313,26 @@
   }
 
   /* =========================================================
-     Settings: push on this device, and text messages
-     ========================================================= */
-  const dl = { push: null, devices: [], busy: false, error: "" };
+     Settings: push notifications on this device
+     =========================================================
+     - The operating system's own prompt ("Bluff would like to send you notifications") appears only when
+       someone taps Turn on, and only while the browser still allows asking (permission "default").
+       Bluff never shows a look-alike prompt and never asks again after "Don't Allow".
+     - The OS stays in charge: if notifications are switched off in the phone's or computer's settings,
+       the next time Bluff opens it notices (sync below), tells the server to stop sending to this device,
+       and the panel says how to switch them back on. Bluff can't override that.
+     - Which notifications arrive as push is the Push column of the notification settings below.
+     - Signing out turns push off for this device, so a shared phone doesn't get someone else's alerts. */
+  const dl = { push: null, devices: [], busy: false, error: "", here: false, perm: "default" };
+  const PUSH_KEY = "bluff_push_endpoint", PUSH_SYNC_KEY = "bluff_push_synced_at";
   const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const standalone = () => (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
   const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const isAndroid = () => /Android/.test(navigator.userAgent);
+  const permission = () => (pushSupported() ? Notification.permission : "unsupported");
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+    del: (k) => { try { localStorage.removeItem(k); } catch (e) { /* private mode */ } } };
   function deviceName() {
     const ua = navigator.userAgent;
     const kind = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || isIOS() ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Browser";
@@ -326,42 +340,106 @@
   }
   const b64ToBytes = (s) => { const pad = "=".repeat((4 - (s.length % 4)) % 4); const raw = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); };
 
+  // Where this device's own notification switch for Bluff lives (Bluff can't open these screens itself).
+  function osSettingsHelp() {
+    const ua = navigator.userAgent;
+    if (isIOS()) return "iPhone Settings > Notifications > Bluff";
+    if (isAndroid()) return standalone() ? "long-press the Bluff icon > App info > Notifications (or Settings > Apps > Bluff > Notifications)"
+      : "Chrome's menu (⋮) > Settings > Site settings > Notifications > bluffsports.app";
+    const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "your browser";
+    const site = standalone() ? "the Bluff app's" : `${browser}'s`;
+    if (/Mac/.test(ua)) return `${site} settings for bluffsports.app (the icon left of the address), and System Settings > Notifications > ${standalone() ? "Bluff" : browser}`;
+    if (/Windows/.test(ua)) return `${site} settings for bluffsports.app (the icon left of the address), and Windows Settings > System > Notifications`;
+    return `${site} settings for bluffsports.app (the icon left of the address)`;
+  }
+
   async function currentSubscription() {
     if (!pushSupported()) return null;
     const reg = await navigator.serviceWorker.getRegistration();
     return reg ? reg.pushManager.getSubscription() : null;
   }
 
+  async function sha16(text) {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  }
+
+  /* Keep the server in step with what this device actually allows. Runs when Bluff opens, comes back to the
+     front, or the permission changes. Never asks for permission. */
+  let syncing = null;
+  async function syncPush(force) {
+    const a = auth();
+    if (!a || !a.verified || !pushSupported()) return;
+    if (syncing) return syncing;
+    syncing = (async () => {
+      const stored = store.get(PUSH_KEY);
+      const sub = await currentSubscription().catch(() => null);
+      if (Notification.permission !== "granted") {
+        // Turned off in the OS or browser settings: stop the server sending here, and drop the dead subscription.
+        if (stored) await a.api("/api/push/unsubscribe", { method: "POST", body: { endpoint: stored } }).catch(() => {});
+        if (sub) await sub.unsubscribe().catch(() => {});
+        store.del(PUSH_KEY); store.del(PUSH_SYNC_KEY);
+        return;
+      }
+      if (!sub) {
+        if (stored) { await a.api("/api/push/unsubscribe", { method: "POST", body: { endpoint: stored } }).catch(() => {}); store.del(PUSH_KEY); store.del(PUSH_SYNC_KEY); }
+        return;
+      }
+      const last = Number(store.get(PUSH_SYNC_KEY) || 0);
+      if (!force && stored === sub.endpoint && Date.now() - last < 24 * 3600 * 1000) return;
+      // New or rotated subscription, or a daily re-check (the server drops devices the push service rejects).
+      const json = sub.toJSON();
+      try {
+        await a.api("/api/push/subscriptions", { method: "POST", body: { endpoint: json.endpoint, keys: json.keys, device: deviceName() } });
+        if (stored && stored !== sub.endpoint) await a.api("/api/push/unsubscribe", { method: "POST", body: { endpoint: stored } }).catch(() => {});
+        store.set(PUSH_KEY, sub.endpoint); store.set(PUSH_SYNC_KEY, String(Date.now()));
+      } catch (e) { /* push not set up on the server, or offline: try again next time */ }
+    })();
+    try { await syncing; } finally { syncing = null; }
+  }
+
   async function loadDelivery() {
     const a = auth();
     if (!a || !a.verified) return;
+    await syncPush().catch(() => {});
     try {
       const devices = await a.api("/api/push/subscriptions");
       dl.push = devices; dl.devices = devices.devices;
       const sub = await currentSubscription().catch(() => null);
-      dl.here = Boolean(sub);
+      const mine = sub ? await sha16(sub.endpoint).catch(() => "") : "";
+      dl.here = Boolean(sub) && devices.devices.some((d) => d.endpoint_hash === mine);
     } catch (e) { dl.error = e.message; }
+    dl.perm = permission();
     renderDelivery();
   }
 
   function pushHTML() {
     const p = dl.push;
+    const help = esc(osSettingsHelp());
     let body;
     if (!p) body = `<p class="g-muted g-small">Loading…</p>`;
     else if (!p.available) body = `<p class="acct-hint">Push notifications aren't set up on Bluff's server yet.</p>`;
     else if (!pushSupported()) {
       body = isIOS() && !standalone()
-        ? `<p class="acct-hint">On iPhone and iPad, push works in the Bluff app on your Home Screen (iOS 16.4 or later), not in a Safari tab. <a class="text-link" href="#install">Add Bluff to your Home Screen</a>, open it from there, then turn push on in Settings.</p>`
-        : `<p class="acct-hint">This browser doesn't support push notifications.</p>`;
-    } else if (Notification.permission === "denied") {
-      body = `<p class="acct-hint">Notifications are blocked for Bluff on this device. Allow them in your ${isIOS() ? "iPhone Settings > Notifications > Bluff" : "browser's site settings"}, then come back here.</p>`;
+        ? `<p class="acct-hint" data-push-state="ios-browser">On iPhone and iPad, notifications work in the Bluff app on your Home Screen (iOS 16.4 or later), not in a Safari tab. <a class="text-link" href="#install">Add Bluff to your Home Screen</a>, open it from there, then turn push on here.</p>`
+        : isIOS()
+          ? `<p class="acct-hint" data-push-state="ios-old">Notifications need iOS 16.4 or later. Update your iPhone or iPad in Settings > General > Software Update, then open Bluff from your Home Screen again.</p>`
+          : `<p class="acct-hint" data-push-state="unsupported">This browser can't receive push notifications. Try Bluff in Chrome, Edge, Firefox or Safari, or install it on your phone's Home Screen.</p>`;
+    } else if (dl.perm === "denied") {
+      body = `<p class="acct-hint" data-push-state="denied"><b>Notifications are blocked for Bluff on this device.</b> Bluff can't ask again or change that itself. To allow them, go to ${help}, then come back here and tap Turn on.</p>`;
     } else {
-      body = `<div class="acct-row ns-block"><span><b>${dl.here ? "On for this device" : "Off on this device"}</b><small>Get Bluff announcements as notifications, even when Bluff is closed. You'll be asked to allow notifications.</small></span>
+      const browserNote = !standalone() && !isIOS()
+        ? `<small>You're in a browser tab: notifications come from this browser. <a class="text-link" href="#install">Install Bluff</a> to get them from the Bluff app.</small>` : "";
+      const ask = dl.perm === "default" ? " Your device will ask you to allow notifications." : "";
+      body = `<div class="acct-row ns-block" data-push-state="${dl.here ? "on" : "off"}"><span><b>${dl.here ? "On for this device" : "Off on this device"}</b>
+            <small>${dl.here ? "You get the notifications you turned on in the Push column below, even when Bluff is closed." : `Get the notifications you choose in the Push column below, even when Bluff is closed.${ask}`}</small>${browserNote}</span>
           <button class="btn ${dl.here ? "btn--ghost" : "btn--accent"}" type="button" data-dl="${dl.here ? "push-off" : "push-on"}" ${dl.busy ? "disabled" : ""}>${dl.here ? "Turn off" : "Turn on"}</button></div>
-        ${dl.here ? `<button class="g-linkbtn" type="button" data-dl="push-test">Send a test notification</button>` : ""}`;
+        ${dl.here ? `<button class="g-linkbtn" type="button" data-dl="push-test">Send a test notification</button>
+          <p class="acct-hint">To silence Bluff completely, you can also turn notifications off in ${help}. Bluff follows that setting.</p>` : ""}`;
     }
+    const err = dl.error ? `<p class="acct-hint ann-fail" role="alert">${esc(dl.error)}</p>` : "";
     const others = dl.devices.length ? `<p class="acct-hint">Push is on for ${dl.devices.length} device${dl.devices.length === 1 ? "" : "s"}: ${dl.devices.map((d) => esc(d.device)).join(", ")}.</p>` : "";
-    return `<section class="g-panel acct-panel"><div class="g-panel__head"><h2 class="g-panel__title">Push notifications</h2></div>${body}${others}
+    return `<section class="g-panel acct-panel" id="pushPanel"><div class="g-panel__head"><h2 class="g-panel__title">Push notifications</h2></div>${body}${err}${others}
       <p class="acct-hint">Turning push off never affects your Inbox.</p></section>`;
   }
 
@@ -374,21 +452,31 @@
   async function pushOn() {
     const cfg = await auth().api("/api/push/config");
     if (!cfg.available) throw new Error("Push isn't set up on Bluff's server yet.");
-    const permission = await Notification.requestPermission();         // only ever after a tap
-    if (permission !== "granted") throw new Error("Notifications weren't allowed.");
+    if (Notification.permission === "denied") throw new Error(`Notifications are blocked for Bluff. Allow them in ${osSettingsHelp()}.`);
+    // The OS prompt, only after a tap and only while the browser may still ask.
+    const result = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (result !== "granted") throw new Error(result === "denied" ? "You chose not to allow notifications. You can change that later in your device's settings." : "Notifications weren't allowed.");
     const reg = await navigator.serviceWorker.register("sw.js", { scope: "./", updateViaCache: "none" });
     await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(cfg.public_key) });
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(cfg.public_key) });
     const json = sub.toJSON();
     await auth().api("/api/push/subscriptions", { method: "POST", body: { endpoint: json.endpoint, keys: json.keys, device: deviceName() } });
+    store.set(PUSH_KEY, sub.endpoint); store.set(PUSH_SYNC_KEY, String(Date.now()));
   }
 
   async function pushOff() {
-    const sub = await currentSubscription();
-    if (sub) {
-      await auth().api("/api/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } }).catch(() => {});
-      await sub.unsubscribe().catch(() => {});
-    }
+    const sub = await currentSubscription().catch(() => null);
+    const endpoint = (sub && sub.endpoint) || store.get(PUSH_KEY);
+    if (endpoint) await auth().api("/api/push/unsubscribe", { method: "POST", body: { endpoint } }).catch(() => {});
+    if (sub) await sub.unsubscribe().catch(() => {});
+    store.del(PUSH_KEY); store.del(PUSH_SYNC_KEY);
+  }
+
+  // Signing out: stop pushes to this device for the account that's leaving (called by auth.js).
+  async function pushSignOut() {
+    if (!pushSupported() || !store.get(PUSH_KEY)) return;
+    await Promise.race([pushOff().catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
   }
 
   document.addEventListener("click", async (e) => {
@@ -405,6 +493,18 @@
     await loadDelivery();
     window.dispatchEvent(new CustomEvent("bluff:account-changed"));
   });
+
+  // Permission changed in the OS or browser settings while Bluff was open, or Bluff came back to the front.
+  if (pushSupported() && navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: "notifications" }).then((status) => {
+      status.onchange = () => { syncPush(true).then(() => { if (document.getElementById("pushPanel")) loadDelivery(); }); };
+    }).catch(() => {});
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (permission() !== dl.perm || document.getElementById("pushPanel")) { if (document.getElementById("pushPanel")) loadDelivery(); else syncPush(); }
+  });
+  window.addEventListener("bluff:auth", () => { syncPush().catch(() => {}); });
 
   /* =========================================================
      Routing and the admin menu link
@@ -452,5 +552,5 @@
   if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data && e.data.type === "bluff-open" && typeof e.data.url === "string" && e.data.url.startsWith(location.origin)) location.href = e.data.url;
   });
-  window.BluffEngage = { reloadDelivery: loadDelivery };
+  window.BluffEngage = { reloadDelivery: loadDelivery, pushSignOut, syncPush };
 })();

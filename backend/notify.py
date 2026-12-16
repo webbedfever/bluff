@@ -14,6 +14,12 @@ Push and SMS exist only for Announcements (announcements.py sends them); for
 every other category they stay off, and the settings say so. SMS also needs a
 verified phone opt-in (SmsConsent) and push a subscribed device; turning a
 switch on is never consent by itself.
+
+Push (every category): sent only to devices where the person turned push on in
+Bluff, which is when the browser or phone asked them for permission. Each
+category has its own Push switch; a category whose Inbox copy they turned off
+starts with push off too. Pushes go out after the notification is saved
+(push.py), and announcements keep their own delivery (announcements.py).
 """
 
 import html
@@ -23,6 +29,7 @@ import threading
 from sqlalchemy import select
 
 import email_service
+import push
 from models import Notification, User, UserSetting, utcnow
 
 # category: (label, group, default inbox, default email, can turn inbox off)
@@ -44,12 +51,16 @@ CATEGORIES = {
     # Email, texts and push for announcements are opt-in: off until the person turns them on.
     "announcements": ("Announcements from Bluff", "Bluff", True, False, True),
 }
-# Categories that can use push and text messages (everything else: Inbox and email only).
+# Text messages: announcements only. Push: every category.
 PUSH_SMS_CATEGORIES = ("announcements",)
+SMS_CATEGORIES = PUSH_SMS_CATEGORIES
+PUSH_CATEGORIES = tuple(CATEGORIES)
+# Push starts off for these until the person turns it on (marketing; announcements turn on with the device).
+PUSH_OPT_IN = ("newsletters", "announcements")
 CHANNELS = {
     "inbox": {"label": "Inbox", "available": True},
     "email": {"label": "Email", "available": True},
-    "push": {"label": "Push", "available": True, "note": "Announcements only"},
+    "push": {"label": "Push", "available": True, "note": "On devices where you turned push on"},
     "sms": {"label": "Text", "available": True, "note": "Announcements only"},
 }
 # Alerts people can turn on for one followed team or player.
@@ -68,12 +79,13 @@ def load_prefs(db, user_id):
     prefs = {}
     for key, (_label, _group, inbox, email, can_off) in CATEGORIES.items():
         saved = raw.get(key) or {}
-        extra = key in PUSH_SMS_CATEGORIES
+        inbox_on = True if not can_off else bool(saved.get("inbox", inbox))
+        push_default = False if key in PUSH_OPT_IN else inbox_on
         prefs[key] = {
-            "inbox": True if not can_off else bool(saved.get("inbox", inbox)),
+            "inbox": inbox_on,
             "email": bool(saved.get("email", email)),
-            "push": extra and bool(saved.get("push", False)),
-            "sms": extra and bool(saved.get("sms", False)),
+            "push": bool(saved.get("push", push_default)),
+            "sms": key in SMS_CATEGORIES and bool(saved.get("sms", False)),
         }
     return prefs
 
@@ -82,7 +94,7 @@ def prefs_payload(db, user_id):
     row = db.get(UserSetting, user_id)
     return {
         "categories": [{"key": k, "label": v[0], "group": v[1], "inbox_locked": not v[4],
-                        "channels": ["inbox", "email"] + (["push", "sms"] if k in PUSH_SMS_CATEGORIES else [])}
+                        "channels": ["inbox", "email", "push"] + (["sms"] if k in SMS_CATEGORIES else [])}
                        for k, v in CATEGORIES.items()],
         "channels": [{"key": k, **v} for k, v in CHANNELS.items()],
         "prefs": load_prefs(db, user_id),
@@ -100,13 +112,15 @@ def save_prefs(db, user_id, changes):
                 current[category]["inbox"] = bool(value)
             elif channel == "email":
                 current[category]["email"] = bool(value)
-            elif channel in ("push", "sms") and category in PUSH_SMS_CATEGORIES:
-                current[category][channel] = bool(value)
+            elif channel == "push":
+                current[category]["push"] = bool(value)
+            elif channel == "sms" and category in SMS_CATEGORIES:
+                current[category]["sms"] = bool(value)
     row = db.get(UserSetting, user_id)
     if row is None:
         row = UserSetting(user_id=user_id)
         db.add(row)
-    row.notify_prefs = json.dumps({k: {c: v[c] for c in ("inbox", "email", "push", "sms") if c in ("inbox", "email") or k in PUSH_SMS_CATEGORIES}
+    row.notify_prefs = json.dumps({k: {c: v[c] for c in ("inbox", "email", "push", "sms") if c != "sms" or k in SMS_CATEGORIES}
                                    for k, v in current.items()})
     row.updated_at = utcnow()
     return current
@@ -147,7 +161,8 @@ def notify(db, user_id, category, title, body="", *, link=None, actor_id=None, a
     if prefs["email"]:
         user = db.get(User, user_id)
         wants_email = user is not None and user.email_verified_at is not None
-    if not prefs["inbox"] and not wants_email:
+    wants_push = category != "announcements" and bool(prefs.get("push")) and push.has_device(db, user_id)
+    if not prefs["inbox"] and not wants_email and not wants_push:
         return None
     now = utcnow()
     row = Notification(user_id=user_id, kind=kind or category, category=category, title=title[:120], body=body or "",
@@ -158,10 +173,13 @@ def notify(db, user_id, category, title, body="", *, link=None, actor_id=None, a
         row.read_at = now
         row.dismissed_at = now          # email-only: kept just to remember it was sent
     db.add(row)
-    if wants_email:
+    if wants_email or wants_push:
         if dedupe_key:
-            db.flush()                  # a duplicate key fails here, before any email is sent
+            db.flush()                  # a duplicate key fails here, before any email or push is sent
+    if wants_email:
         _send_email_later(user.email, title, body, link, category, dedupe_key)
+    if wants_push:
+        push.queue(db, user_id, push.message(title, body, link, category, dedupe_key))   # sent once this commits
     return row if prefs["inbox"] else None
 
 
