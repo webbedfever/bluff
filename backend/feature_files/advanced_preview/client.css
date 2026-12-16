@@ -55,3 +55,15 @@
   .av-tick { font-size: 14px; }
   .av-axislabel, .av-endlabel, .av-barval { font-size: 15px; }
 }
+
+/* Real-data version */
+.av-note { margin: 0; padding: 10px 14px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); color: var(--text-2); font-size: var(--fs-sm); }
+.av-line--thin { stroke-width: 1.5; opacity: 0.7; }
+.av-grid--mid { stroke: var(--text-3); stroke-width: 1.5; }
+.av-season table td:last-child { color: var(--text-3); font-size: var(--fs-xs); white-space: normal; }
+.av-missing { display: block; }
+.av-missing summary { cursor: pointer; }
+.av-missing ul { margin: 10px 0 0; padding-left: 18px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.6; }
+.av-card__head { flex-wrap: wrap; row-gap: 6px; }
+.av-card__head h3 { min-width: 0; flex: 1 1 220px; }
+.av-season td:nth-child(2) { white-space: nowrap; font-weight: 700; }

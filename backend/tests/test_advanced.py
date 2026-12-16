@@ -47,7 +47,7 @@ def test_everyone_but_admins_gets_404(client, outbox):
 def test_admin_gets_the_preview_and_real_analytics(client, outbox):
     h = member(client, outbox, "Boss", "admin@hoopsmail.com")
     js = client.get("/api/advanced/preview/client.js", headers=h)
-    assert js.status_code == 200 and "BluffAdvancedPreview" in js.text and "Sample data" in js.text
+    assert js.status_code == 200 and "BluffAdvancedPreview" in js.text and "/api/advanced/players/" in js.text and "Sample data" not in js.text
     assert js.headers["cache-control"] == "private, no-store"
     assert client.get("/api/advanced/preview/client.css", headers=h).status_code == 200
     d = client.get("/api/advanced/games/401909452", headers=h).json()

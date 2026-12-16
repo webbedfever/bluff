@@ -313,6 +313,7 @@ def reset():
         _deleted.clear()
     _priority.clear()
     _standouts_seen.clear()
+    _top_cache.update(at=0.0, data=None)
     _backoff.clear()
     _wanted.clear()
     stats.update(requests=0, errors=0)
@@ -1325,11 +1326,18 @@ def player_live(player_id: str):
     return {"live": live_for(str(player_id), team["abbr"]) if team else None}
 
 
+_top_cache = {"at": 0.0, "data": None}
+
+
 @router.get("/nba/top-players")
 def todays_top_players(response: Response):
-    """Today's Top Players: computed from in-memory box scores (no database, no extra ESPN requests)."""
+    """Today's Top Players: computed from in-memory box scores (no database, no extra ESPN requests).
+    Shared for 10 seconds (live box scores refresh every 7), so 250 people polling cost one computation."""
     response.headers["Cache-Control"] = "public, max-age=20"
-    return top_players()
+    now = time.time()
+    if _top_cache["data"] is None or now - _top_cache["at"] >= 10:
+        _top_cache.update(at=now, data=top_players())
+    return _top_cache["data"]
 
 
 @router.get("/nba/standouts")

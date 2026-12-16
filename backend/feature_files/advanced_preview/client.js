@@ -1,41 +1,16 @@
-/* Bluff — Advanced stats preview (admins only; served by /api/advanced/preview/client.js).
+/* Bluff — Advanced stats for one player (admins only; served by /api/advanced/preview/client.js).
  *
- * Every number in the charts is SAMPLE DATA made up for layout ("Player A", "Player B", "Sample
- * player 1…"), never real stats, and each chart says so. The last section calls the real,
- * admin-only play-by-play analytics endpoint for one game. */
+ * Every chart uses REAL data from /api/advanced/players/{id} (backend/advanced_player.py lists each
+ * source and formula): ESPN game log, ESPN play-by-play from Bluff's game archive, ESPN season
+ * averages and team totals. Nothing here is sample or estimated data; where data isn't there yet
+ * (being fetched) or doesn't exist (tracking stats), the page says so instead of drawing anything.
+ * The last section runs the play-by-play engine on any one game. */
 (function () {
   "use strict";
 
-  const SVGNS = "http://www.w3.org/2000/svg";
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-  /* ---------- Sample data (deterministic, clearly fake) ---------- */
-  function rng(seed) {
-    let a = seed >>> 0;
-    return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  }
-  const R = rng(20261208);
   const round = (x, d = 1) => Math.round(x * 10 ** d) / 10 ** d;
-
-  const games = Array.from({ length: 20 }, (_, i) => i + 1);
-  const ptsA = games.map(() => round(24 + (R() - 0.5) * 18, 0));
-  const ptsB = games.map(() => round(19 + (R() - 0.5) * 16, 0));
-  const rolling = (arr, w = 5) => arr.map((_, i) => { const s = arr.slice(Math.max(0, i - w + 1), i + 1); return round(s.reduce((a, b) => a + b, 0) / s.length); });
-
-  const bands = [
-    { band: "0–4 ft", fga: 112, fgm: 74 }, { band: "5–9 ft", fga: 61, fgm: 27 }, { band: "10–15 ft", fga: 48, fgm: 21 },
-    { band: "16 ft–3PT", fga: 39, fgm: 16 }, { band: "3PT", fga: 141, fgm: 52 },
-  ];
-
-  const pool = Array.from({ length: 34 }, (_, i) => ({
-    name: `Sample player ${i + 1}`,
-    usg: round(14 + R() * 20), ts: round(51 + R() * 13),
-    tpa: round(1 + R() * 9), tpp: round(28 + R() * 16),
-    ast: round(1 + R() * 9), reb: round(2 + R() * 10), stl: round(0.3 + R() * 1.6), blk: round(0.1 + R() * 1.8),
-  }));
-  const A = { name: "Player A", usg: 31.8, ts: 61.4, tpa: 8.6, tpp: 37.9, ast: 6.4, reb: 5.1, stl: 1.6, blk: 0.8 };
-  const B = { name: "Player B", usg: 27.2, ts: 64.7, tpa: 2.1, tpp: 30.4, ast: 9.1, reb: 11.8, stl: 1.3, blk: 0.9 };
-  const everyone = pool.concat([A, B]);
+  const fmt = (v, suffix = "") => (v == null ? "—" : `${v}${suffix}`);
 
   /* ---------- Small chart kit (inline SVG, responsive by viewBox) ---------- */
   function niceTicks(min, max, n = 5) {
@@ -63,10 +38,10 @@
     return { X, Y, w, h, m, grid: g };
   }
 
-  function card({ id, title, chart, legend = [], description, table }) {
+  function card({ id, title, chart, legend = [], description, table, source }) {
     const leg = legend.length ? `<ul class="av-legend">${legend.map((l) => `<li><span class="av-key av-key--${l.shape || "line"}" style="--c:${l.color}"></span>${esc(l.label)}</li>`).join("")}</ul>` : "";
     return `<figure class="av-card" id="${id}">
-      <figcaption class="av-card__head"><h3>${esc(title)}</h3><span class="av-sample">Sample data</span></figcaption>
+      <figcaption class="av-card__head"><h3>${esc(title)}</h3><span class="av-sample av-sample--real" title="Where this comes from">${esc(source || "Real data")}</span></figcaption>
       ${leg}
       <div class="av-plot">${chart}<div class="av-tip" role="status" aria-live="polite" hidden></div></div>
       <p class="av-desc">${description}</p>
@@ -76,63 +51,69 @@
 
   const tableHTML = (cols, rows) => `<div class="av-table__wrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
-  /* ---------- 1. Line: rolling scoring ---------- */
-  function lineChart() {
-    const ra = rolling(ptsA), rb = rolling(ptsB);
-    const yT = niceTicks(Math.min(...ra, ...rb) - 2, Math.max(...ra, ...rb) + 2);
-    const f = frame({ x: [1, 20], y: [yT[0], yT[yT.length - 1]], xTicks: [1, 5, 10, 15, 20], yTicks: yT, xLabel: "Game (oldest → newest)", yLabel: "Points, 5-game average" });
+
+  /* ---------- 1. Line: points per game and the 5-game rolling average (ESPN game log) ---------- */
+  function lineChart(d) {
+    const g = d.games;
+    if (!g.length) return null;
+    const n = g.length, pts = g.map((x) => x.pts || 0), roll = g.map((x) => x.rolling5);
+    const avg = d.season_stats && d.season_stats.pts;
+    const yT = niceTicks(0, Math.max(...pts, avg || 0) + 2);
+    const f = frame({ x: [1, Math.max(2, n)], y: [yT[0], yT[yT.length - 1]], xTicks: [...new Set([1, Math.ceil(n / 2), n])], yTicks: yT,
+      xLabel: `Game (oldest → newest, last ${n})`, yLabel: "Points" });
     const path = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${f.X(i + 1).toFixed(1)} ${f.Y(v).toFixed(1)}`).join(" ");
-    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="Line chart of 5-game scoring averages, sample data" data-chart="line">
-      ${f.grid}
-      <path class="av-line" d="${path(ra)}" style="--c:var(--av-1)"/>
-      <path class="av-line" d="${path(rb)}" style="--c:var(--av-2)"/>
-      <text class="av-endlabel" x="${f.X(20) - 4}" y="${f.Y(ra[19]) - 8}" text-anchor="end">A</text>
-      <text class="av-endlabel" x="${f.X(20) - 4}" y="${f.Y(rb[19]) + 16}" text-anchor="end">B</text>
+    const dots = pts.map((v, i) => `<circle class="av-pt" cx="${f.X(i + 1).toFixed(1)}" cy="${f.Y(v).toFixed(1)}" r="3.5" style="--c:var(--av-1)"/>`).join("");
+    const ref = avg != null ? `<line class="av-ref" x1="${f.m.l}" x2="${f.w - f.m.r}" y1="${f.Y(avg)}" y2="${f.Y(avg)}"/><text class="av-tick" x="${f.w - f.m.r}" y="${f.Y(avg) - 6}" text-anchor="end">Season avg ${avg}</text>` : "";
+    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="Points per game and 5-game average, last ${n} games" data-chart="line">
+      ${f.grid}${ref}
+      <path class="av-line av-line--thin" d="${path(pts)}" style="--c:var(--av-1)"/>${dots}
+      <path class="av-line" d="${path(roll)}" style="--c:var(--av-2)"/>
       <line class="av-cross" x1="0" x2="0" y1="${f.m.t}" y2="${f.h - f.m.b}" visibility="hidden"/>
-      <circle class="av-dot" r="4.5" style="--c:var(--av-1)" visibility="hidden"/><circle class="av-dot" r="4.5" style="--c:var(--av-2)" visibility="hidden"/>
       <rect class="av-hit" x="${f.m.l}" y="${f.m.t}" width="${f.w - f.m.l - f.m.r}" height="${f.h - f.m.t - f.m.b}"/>
     </svg>`;
+    const when = (x) => (x.date ? new Date(x.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
     return {
-      html: card({ id: "avLine", title: "Scoring trend, last 20 games", chart: svg,
-        legend: [{ label: "Player A", color: "var(--av-1)" }, { label: "Player B", color: "var(--av-2)" }],
-        description: "Each point is the average of that game and the four before it, so one big night doesn't spike the line. The real version would use each player's ESPN game log.",
-        table: tableHTML(["Game", "A pts", "A 5-game avg", "B pts", "B 5-game avg"], games.map((g, i) => [g, ptsA[i], ra[i], ptsB[i], rb[i]])) }),
+      html: card({ id: "avLine", title: `Points per game, last ${n} games`, chart: svg, source: d.sources.games,
+        legend: [{ label: "Points that game", color: "var(--av-1)", shape: "dot" }, { label: "5-game average", color: "var(--av-2)" }],
+        description: `Each game from ${esc(d.player.name || "the player")}'s ESPN game log this season. The 5-game average is that game and the four before it, so one big night doesn't spike the line. Dashed: season average.`,
+        table: tableHTML(["Date", "Opp", "PTS", "MIN", "FG", "TS%", "5-game avg"], g.map((x) => [when(x), `${x.at_vs || ""} ${x.opponent || ""}`.trim(), x.pts, x.min, `${fmt(x.fgm)}-${fmt(x.fga)}`, fmt(x.ts, "%"), x.rolling5])) }),
       wire(root) {
-        const svgEl = root.querySelector("#avLine svg"), tip = root.querySelector("#avLine .av-tip");
-        const cross = svgEl.querySelector(".av-cross"), dots = svgEl.querySelectorAll(".av-dot");
-        const move = (e) => {
+        const svgEl = root.querySelector("#avLine svg"), tip = root.querySelector("#avLine .av-tip"), cross = svgEl.querySelector(".av-cross");
+        const hit = svgEl.querySelector(".av-hit");
+        hit.addEventListener("pointermove", (e) => {
           const pt = svgEl.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
           const p = pt.matrixTransform(svgEl.getScreenCTM().inverse());
-          const i = Math.max(0, Math.min(19, Math.round(((p.x - f.m.l) / (f.w - f.m.l - f.m.r)) * 19)));
+          const i = Math.max(0, Math.min(n - 1, Math.round(((p.x - f.m.l) / (f.w - f.m.l - f.m.r)) * (Math.max(2, n) - 1))));
           const x = f.X(i + 1);
           cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("visibility", "visible");
-          [ra[i], rb[i]].forEach((v, k) => { dots[k].setAttribute("cx", x); dots[k].setAttribute("cy", f.Y(v)); dots[k].setAttribute("visibility", "visible"); });
-          showTip(tip, svgEl, x, f.Y(Math.max(ra[i], rb[i])), `<b>Game ${i + 1}</b><br>Player A: ${ra[i]} (scored ${ptsA[i]})<br>Player B: ${rb[i]} (scored ${ptsB[i]})`);
-        };
-        const hit = svgEl.querySelector(".av-hit");
-        hit.addEventListener("pointermove", move);
-        hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); dots.forEach((d) => d.setAttribute("visibility", "hidden")); tip.hidden = true; });
+          showTip(tip, svgEl, x, f.Y(Math.max(pts[i], roll[i])), `<b>${esc(when(g[i]))} ${esc(g[i].at_vs || "")} ${esc(g[i].opponent || "")}</b><br>${pts[i]} points · ${esc(fmt(g[i].fgm))}-${esc(fmt(g[i].fga))} FG<br>5-game average: ${roll[i]}`);
+        });
+        hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); tip.hidden = true; });
       },
     };
   }
 
-  /* ---------- 2. Bar: FG% by shot distance ---------- */
-  function barChart() {
-    const rows = bands.map((b) => ({ ...b, pct: round((100 * b.fgm) / b.fga) }));
-    const f = frame({ x: [0, rows.length], y: [0, 80], yTicks: [0, 20, 40, 60, 80], xTicks: [], xLabel: "Shot distance (ESPN's distance in feet; threes separate)", yLabel: "FG%", yFmt: (v) => `${v}%` });
+  /* ---------- 2. Bar: FG% by shot distance (ESPN play-by-play) ---------- */
+  function barChart(d) {
+    const s = d.shots;
+    if (!s || !s.games_used) return null;
+    const rows = s.bands.filter((b) => b.FGA > 0).map((b) => ({ band: b.band.replace("Unknown distance (2PT)", "2PT, no distance"), fgm: b.FGM, fga: b.FGA, pct: b["FG%"] == null ? 0 : b["FG%"] }));
+    if (!rows.length) return null;
+    const f = frame({ x: [0, rows.length], y: [0, 100], yTicks: [0, 25, 50, 75, 100], xTicks: [], xLabel: "Shot distance (ESPN's distance in feet; threes separate)", yLabel: "FG%", yFmt: (v) => `${v}%` });
     const bw = (f.w - f.m.l - f.m.r) / rows.length;
     let bars = "";
     rows.forEach((r, i) => {
       const x = f.m.l + i * bw + bw * 0.22, w = bw * 0.56, y = f.Y(r.pct), h = f.Y(0) - y, rr = Math.min(4, w / 2, h);
-      bars += `<path class="av-bar" data-i="${i}" style="--c:var(--av-1)" d="M${x} ${f.Y(0)}V${y + rr}Q${x} ${y} ${x + rr} ${y}H${x + w - rr}Q${x + w} ${y} ${x + w} ${y + rr}V${f.Y(0)}Z"/>`;
+      bars += h > 0 ? `<path class="av-bar" data-i="${i}" style="--c:var(--av-1)" d="M${x} ${f.Y(0)}V${y + rr}Q${x} ${y} ${x + rr} ${y}H${x + w - rr}Q${x + w} ${y} ${x + w} ${y + rr}V${f.Y(0)}Z"/>` : "";
       bars += el("text", { class: "av-tick", x: x + w / 2, y: f.h - f.m.b + 18, "text-anchor": "middle" }, esc(r.band));
       bars += el("text", { class: "av-barval", x: x + w / 2, y: y - 6, "text-anchor": "middle" }, `${r.pct}%`);
       bars += `<rect class="av-hit av-hit--bar" data-i="${i}" x="${f.m.l + i * bw}" y="${f.m.t}" width="${bw}" height="${f.h - f.m.t - f.m.b}"/>`;
     });
-    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="Bar chart of field goal percentage by shot distance, sample data" data-chart="bar">${f.grid}${bars}</svg>`;
+    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="Field goal percentage by shot distance" data-chart="bar">${f.grid}${bars}</svg>`;
+    const ft = s.free_throws || {};
     return {
-      html: card({ id: "avBar", title: "Player A: field-goal % by shot distance", chart: svg,
-        description: "Made shots ÷ attempts in each distance band. Bands come from the distance ESPN writes in each play (\"23-foot jumper\"); ESPN's text doesn't say paint vs. not, so no paint zone is claimed. Free throws are kept out.",
+      html: card({ id: "avBar", title: `Field-goal % by shot distance, last ${s.games_used} game${s.games_used === 1 ? "" : "s"}`, chart: svg, source: d.sources.shots,
+        description: `Made shots ÷ attempts in each band, from ESPN's play-by-play (kept in Bluff's game archive) of the player's ${s.games_used} most recent game${s.games_used === 1 ? "" : "s"} in Bluff's archive${s.games_used < s.games_wanted ? ` (${s.games_wanted - s.games_used} more being fetched)` : ""}. Bands use the distance ESPN writes in each play ("23-foot jumper"); ESPN doesn't say paint vs. not, so no paint zone is claimed. End-of-quarter heaves are left out, as in ESPN's box score. Free throws: ${fmt(ft.FTM)}-${fmt(ft.FTA)}.`,
         table: tableHTML(["Band", "FGM", "FGA", "FG%"], rows.map((r) => [r.band, r.fgm, r.fga, `${r.pct}%`])) }),
       wire(root) {
         const svgEl = root.querySelector("#avBar svg"), tip = root.querySelector("#avBar .av-tip");
@@ -148,63 +129,90 @@
     };
   }
 
-  /* ---------- 3 & 4. Scatter plots ---------- */
-  function scatter({ id, title, xKey, yKey, xLabel, yLabel, xFmt, yFmt, description }) {
-    const xs = everyone.map((p) => p[xKey]), ys = everyone.map((p) => p[yKey]);
+  /* ---------- 3 & 4. Scatter plots: the player against every qualified player ---------- */
+  function scatter(d, { id, title, xKey, yKey, xLabel, yLabel, xFmt, yFmt, description, filter }) {
+    const me = d.season_stats;
+    const pool = d.group.players.filter((p) => p[xKey] != null && p[yKey] != null && (!filter || filter(p)) && p.id !== d.player.id);
+    const all = me && me[xKey] != null && me[yKey] != null ? pool.concat([{ ...me, me: true }]) : pool;
+    if (all.length < 3) return null;
+    const xs = all.map((p) => p[xKey]), ys = all.map((p) => p[yKey]);
     const xT = niceTicks(Math.min(...xs), Math.max(...xs)), yT = niceTicks(Math.min(...ys), Math.max(...ys));
     const f = frame({ x: [xT[0], xT[xT.length - 1]], y: [yT[0], yT[yT.length - 1]], xTicks: xT, yTicks: yT, xLabel, yLabel, xFmt, yFmt });
     const avgX = xs.reduce((a, b) => a + b, 0) / xs.length, avgY = ys.reduce((a, b) => a + b, 0) / ys.length;
     let dots = `<line class="av-ref" x1="${f.X(avgX)}" x2="${f.X(avgX)}" y1="${f.m.t}" y2="${f.h - f.m.b}"/><line class="av-ref" x1="${f.m.l}" x2="${f.w - f.m.r}" y1="${f.Y(avgY)}" y2="${f.Y(avgY)}"/>`;
-    everyone.forEach((p, i) => {
-      const hl = p === A ? 1 : p === B ? 2 : 0;
-      dots += `<circle class="av-pt${hl ? " av-pt--hl" : ""}" data-i="${i}" cx="${f.X(p[xKey]).toFixed(1)}" cy="${f.Y(p[yKey]).toFixed(1)}" r="${hl ? 7 : 5}" style="--c:${hl ? `var(--av-${hl})` : "var(--av-pool)"}"/>`;
-      if (hl) dots += el("text", { class: "av-endlabel", x: f.X(p[xKey]) + 10, y: f.Y(p[yKey]) + 4 }, p.name);
+    all.forEach((p, i) => {
+      if (p.me) return;
+      dots += `<circle class="av-pt" data-i="${i}" cx="${f.X(p[xKey]).toFixed(1)}" cy="${f.Y(p[yKey]).toFixed(1)}" r="4.5" style="--c:var(--av-pool)"/>`;
     });
-    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="${esc(title)}, scatter plot, sample data" data-chart="scatter">${f.grid}${dots}</svg>`;
+    const mi = all.findIndex((p) => p.me);
+    if (mi >= 0) {
+      const p = all[mi];
+      dots += `<circle class="av-pt av-pt--hl" data-i="${mi}" cx="${f.X(p[xKey]).toFixed(1)}" cy="${f.Y(p[yKey]).toFixed(1)}" r="8" style="--c:var(--av-1)"/>`;
+      dots += el("text", { class: "av-endlabel", x: f.X(p[xKey]) + 12, y: f.Y(p[yKey]) + 4 }, p.name);
+    }
+    const svg = `<svg viewBox="0 0 ${f.w} ${f.h}" class="av-svg" role="img" aria-label="${esc(title)}, scatter plot" data-chart="scatter">${f.grid}${dots}</svg>`;
     return {
-      html: card({ id, title, chart: svg,
-        legend: [{ label: "Player A", color: "var(--av-1)", shape: "dot" }, { label: "Player B", color: "var(--av-2)", shape: "dot" }, { label: "Other sample players", color: "var(--av-pool)", shape: "dot" }],
-        description: `${description} Dashed lines mark the sample group's averages.`,
-        table: tableHTML(["Player", xLabel, yLabel], everyone.map((p) => [p.name, p[xKey], p[yKey]])) }),
+      html: card({ id, title, chart: svg, source: d.sources.season,
+        legend: [{ label: d.player.name || "This player", color: "var(--av-1)", shape: "dot" }, { label: `Others (${d.group.label})`, color: "var(--av-pool)", shape: "dot" }],
+        description: `${description} From ESPN's season averages and each team's season totals. Dashed lines mark the group's averages.${mi < 0 ? " This player isn't in the group yet (fewer games or minutes), so only the group is shown." : ""}`,
+        table: tableHTML(["Player", "Team", xLabel, yLabel], all.slice().sort((a, b) => b[xKey] - a[xKey]).map((p) => [p.name, p.team, xFmt(p[xKey]), yFmt(p[yKey])])) }),
       wire(root) {
         const svgEl = root.querySelector(`#${id} svg`), tip = root.querySelector(`#${id} .av-tip`);
         svgEl.querySelectorAll(".av-pt").forEach((c) => {
-          c.addEventListener("pointerenter", () => { const p = everyone[+c.dataset.i]; c.classList.add("is-hover"); showTip(tip, svgEl, +c.getAttribute("cx"), +c.getAttribute("cy"), `<b>${esc(p.name)}</b><br>${esc(xLabel)}: ${xFmt(p[xKey])}<br>${esc(yLabel)}: ${yFmt(p[yKey])}`); });
+          c.addEventListener("pointerenter", () => { const p = all[+c.dataset.i]; c.classList.add("is-hover"); showTip(tip, svgEl, +c.getAttribute("cx"), +c.getAttribute("cy"), `<b>${esc(p.name)}</b> ${esc(p.team || "")}<br>${esc(xLabel)}: ${xFmt(p[xKey])}<br>${esc(yLabel)}: ${yFmt(p[yKey])}`); });
           c.addEventListener("pointerleave", () => { c.classList.remove("is-hover"); tip.hidden = true; });
         });
       },
     };
   }
 
-  /* ---------- 5. Radar: two-player comparison, normalized ---------- */
-  function radar() {
-    const metrics = [["usg", "Usage %"], ["ts", "TS%"], ["ast", "Assists"], ["reb", "Rebounds"], ["stl", "Steals"], ["blk", "Blocks"]];
-    // Percentile among the sample group: share of players with a lower value (ties count half).
-    const pctile = (key, v) => { const all = everyone.map((p) => p[key]); const below = all.filter((x) => x < v).length, same = all.filter((x) => x === v).length; return round((100 * (below + 0.5 * (same - 1))) / (all.length - 1), 0); };
+  /* ---------- 5. Radar: percentiles within the qualified group ---------- */
+  function radar(d) {
+    const metrics = (d.radar || []).filter((m) => m.percentile != null);
+    if (metrics.length < 3) return null;
     const w = 640, h = 430, cx = w / 2, cy = h / 2 + 4, rMax = 158;
     const ang = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / metrics.length;
     const pt = (i, v) => [cx + Math.cos(ang(i)) * rMax * (v / 100), cy + Math.sin(ang(i)) * rMax * (v / 100)];
     let g = "";
-    [25, 50, 75, 100].forEach((lvl) => { g += `<polygon class="av-grid" points="${metrics.map((_, i) => pt(i, lvl).join(",")).join(" ")}"/>`; const a = -Math.PI / 2 + Math.PI / metrics.length;     // ring labels sit between two spokes, clear of the data
+    [25, 50, 75, 100].forEach((lvl) => { g += `<polygon class="av-grid${lvl === 50 ? " av-grid--mid" : ""}" points="${metrics.map((_, i) => pt(i, lvl).join(",")).join(" ")}"/>`; const a = -Math.PI / 2 + Math.PI / metrics.length;
       g += el("text", { class: "av-tick", x: cx + Math.cos(a) * rMax * lvl / 100 + 3, y: cy + Math.sin(a) * rMax * lvl / 100 - 3 }, String(lvl)); });
-    metrics.forEach(([, label], i) => { const [x, y] = pt(i, 100); const [lx, ly] = pt(i, 118); g += `<line class="av-grid" x1="${cx}" y1="${cy}" x2="${x}" y2="${y}"/>`; g += el("text", { class: "av-axislabel", x: lx, y: ly + 4, "text-anchor": Math.abs(lx - cx) < 8 ? "middle" : lx > cx ? "start" : "end" }, label); });
-    const vals = (p) => metrics.map(([k]) => pctile(k, p[k]));
-    const va = vals(A), vb = vals(B);
-    const poly = (v, c, k) => `<polygon class="av-area" points="${v.map((x, i) => pt(i, x).join(",")).join(" ")}" style="--c:${c}"/>` + v.map((x, i) => `<circle class="av-pt av-pt--hl" data-p="${k}" data-i="${i}" cx="${pt(i, x)[0].toFixed(1)}" cy="${pt(i, x)[1].toFixed(1)}" r="6" style="--c:${c}"/>`).join("");
-    const svg = `<svg viewBox="0 0 ${w} ${h}" class="av-svg" role="img" aria-label="Radar chart comparing Player A and Player B by percentile, sample data" data-chart="radar">${g}${poly(va, "var(--av-1)", "A")}${poly(vb, "var(--av-2)", "B")}</svg>`;
+    metrics.forEach((m, i) => { const [x, y] = pt(i, 100); const [lx, ly] = pt(i, 118); g += `<line class="av-grid" x1="${cx}" y1="${cy}" x2="${x}" y2="${y}"/>`; g += el("text", { class: "av-axislabel", x: lx, y: ly + 4, "text-anchor": Math.abs(lx - cx) < 8 ? "middle" : lx > cx ? "start" : "end" }, m.label); });
+    const v = metrics.map((m) => m.percentile);
+    const poly = `<polygon class="av-area" points="${v.map((x, i) => pt(i, x).join(",")).join(" ")}" style="--c:var(--av-1)"/>` + v.map((x, i) => `<circle class="av-pt av-pt--hl" data-i="${i}" cx="${pt(i, x)[0].toFixed(1)}" cy="${pt(i, x)[1].toFixed(1)}" r="6" style="--c:var(--av-1)"/>`).join("");
+    const svg = `<svg viewBox="0 0 ${w} ${h}" class="av-svg" role="img" aria-label="Radar chart of percentiles" data-chart="radar">${g}${poly}</svg>`;
+    const show = (m) => (m.key === "usg" || m.key === "ts" ? fmt(m.value, "%") : fmt(m.value));
     return {
-      html: card({ id: "avRadar", title: "Player A vs. Player B profile", chart: svg,
-        legend: [{ label: "Player A", color: "var(--av-1)", shape: "area" }, { label: "Player B", color: "var(--av-2)", shape: "area" }],
-        description: "Each spoke is a percentile (0–100) within the same comparison group, so stats on different scales (Usage % vs. blocks) share one ring scale: 100 = best in the group, 50 = middle. The real version should compare players against one fixed group (e.g. all players with 20+ games) and name that group on the chart.",
-        table: tableHTML(["Stat", "A value", "A percentile", "B value", "B percentile"], metrics.map(([k, l], i) => [l, A[k], va[i], B[k], vb[i]])) }),
+      html: card({ id: "avRadar", title: `${d.player.name || "Player"}: profile by percentile`, chart: svg, source: d.sources.season,
+        legend: [{ label: d.player.name || "This player", color: "var(--av-1)", shape: "area" }],
+        description: `Each spoke is a percentile within ${esc(d.group.label)}: 100 = highest in the group, 50 (the bolder ring) = the middle. Per-game averages for assists, rebounds, steals and blocks.${d.qualified ? "" : " This player isn't in the group yet, so these percentiles compare him with it from outside."}`,
+        table: tableHTML(["Stat", "Value", "Percentile"], metrics.map((m) => [m.label, show(m), m.percentile])) }),
       wire(root) {
         const svgEl = root.querySelector("#avRadar svg"), tip = root.querySelector("#avRadar .av-tip");
         svgEl.querySelectorAll(".av-pt").forEach((c) => {
-          c.addEventListener("pointerenter", () => { const p = c.dataset.p === "A" ? A : B, i = +c.dataset.i, [k, l] = metrics[i]; showTip(tip, svgEl, +c.getAttribute("cx"), +c.getAttribute("cy"), `<b>${p.name} · ${esc(l)}</b><br>${p[k]} (percentile ${(c.dataset.p === "A" ? va : vb)[i]})`); });
+          c.addEventListener("pointerenter", () => { const m = metrics[+c.dataset.i]; showTip(tip, svgEl, +c.getAttribute("cx"), +c.getAttribute("cy"), `<b>${esc(m.label)}</b><br>${esc(show(m))} · percentile ${m.percentile}`); });
           c.addEventListener("pointerleave", () => { tip.hidden = true; });
         });
       },
     };
+  }
+
+  /* ---------- Season numbers, sources, and what isn't available ---------- */
+  function seasonHTML(d) {
+    const s = d.season_stats;
+    if (!s) return `<section class="av-card"><div class="av-card__head"><h3>Season numbers</h3></div><p class="av-desc">ESPN has no season averages for this player yet this season.</p></section>`;
+    const rows = [["Games / minutes", `${fmt(s.gp)} / ${fmt(s.min)}`, "ESPN"], ["Usage %", fmt(s.usg, "%"), d.formulas.usg],
+      ["True shooting %", fmt(s.ts, "%"), d.formulas.ts], ["Effective FG %", fmt(s.efg, "%"), d.formulas.efg],
+      ["Assist-to-turnover", fmt(s.ast_to), "AST ÷ TOV"], ["3-point attempt rate", fmt(s.three_rate, "%"), "3PA ÷ FGA"], ["Free-throw rate", fmt(s.ft_rate, "%"), "FTA ÷ FGA"]];
+    return `<section class="av-card av-season">
+      <div class="av-card__head"><h3>Season numbers, ${esc(String(d.season - 1))}-${esc(String(d.season).slice(2))}</h3><span class="av-sample av-sample--real">${esc(d.sources.season)}</span></div>
+      ${tableHTML(["Stat", "Value", "How it's worked out"], rows)}
+    </section>`;
+  }
+
+  function unavailableHTML(d) {
+    return `<details class="av-card av-missing"><summary><b>Not shown: needs data Bluff doesn't have</b></summary>
+      <ul>${d.unavailable.map((u) => `<li><b>${esc(u.stat)}.</b> ${esc(u.why)}</li>`).join("")}</ul>
+      <p class="av-desc">These come from the NBA's player-tracking cameras (nba.com/stats), which isn't an official API Bluff can use. Nothing is estimated in their place.</p></details>`;
   }
 
   function showTip(tip, svgEl, x, y, html) {
@@ -239,28 +247,50 @@
   }
 
   function mount(root, ctx) {
-    const parts = [lineChart(), barChart(),
-      scatter({ id: "avScatter1", title: "Usage vs. true shooting", xKey: "usg", yKey: "ts", xLabel: "Usage %", yLabel: "True shooting %", xFmt: (v) => `${v}%`, yFmt: (v) => `${v}%`,
-        description: "Up and to the right is high volume with high efficiency. Usage % is the share of team plays a player ends while on the floor." }),
-      scatter({ id: "avScatter2", title: "Three-point volume vs. accuracy", xKey: "tpa", yKey: "tpp", xLabel: "3PA per game", yLabel: "3P%", xFmt: (v) => v, yFmt: (v) => `${v}%`,
-        description: "How many threes each player takes against how often they go in." }),
-      radar()];
-    root.innerHTML = `<div class="av">
-      <p class="av-banner"><b>Admin preview.</b> Charts use <b>sample data</b> (Player A, Player B, Sample player 1…) to show the layout; none of it is real. Only admins can load this page.</p>
-      <div class="av-grid2">${parts.map((p) => p.html).join("")}</div>
-      ${realHTML()}
-    </div>`;
-    parts.forEach((p) => p.wire(root));
-    const form = root.querySelector("[data-av='game']");
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const id = String(new FormData(form).get("game") || "").trim();
-      const out = root.querySelector(".av-out");
-      if (!/^\d+$/.test(id)) { out.innerHTML = `<p class="av-warn">Enter the game's number.</p>`; return; }
-      out.innerHTML = `<p class="av-desc">Working…</p>`;
-      try { out.innerHTML = realResult(await ctx.api(`/api/advanced/games/${id}`)); }
-      catch (err) { out.innerHTML = `<p class="av-warn">${esc(err.message || "Couldn't run it.")}</p>`; }
-    });
+    const player = ctx.player || {};
+    root.innerHTML = `<div class="av"><p class="av-desc">Loading ${esc(player.name || "the player")}'s numbers…</p></div>`;
+    let tries = 0;
+    async function load() {
+      let d;
+      try { d = await ctx.api(`/api/advanced/players/${encodeURIComponent(player.id)}`); }
+      catch (err) { root.innerHTML = `<div class="av"><p class="av-warn">${esc(err.message || "Couldn't load the numbers.")}</p>${realHTML()}</div>`; wireForm(); return; }
+      if (!document.body.contains(root)) return;
+      d.player.name = d.player.name || player.name;
+      const parts = [lineChart(d), barChart(d),
+        scatter(d, { id: "avScatter1", title: "Usage vs. true shooting", xKey: "usg", yKey: "ts", xLabel: "Usage %", yLabel: "True shooting %", xFmt: (v) => `${v}%`, yFmt: (v) => `${v}%`,
+          description: "Up and to the right is high volume with high efficiency. Usage % is the share of team plays a player ends (shot, free throws or turnover) while on the floor." }),
+        scatter(d, { id: "avScatter2", title: "Three-point volume vs. accuracy", xKey: "fg3a", yKey: "fg3_pct", xLabel: "3PA per game", yLabel: "3P%", xFmt: (v) => v, yFmt: (v) => `${v}%`,
+          description: "How many threes each player takes a game against how often they go in (players taking at least 1 a game).", filter: (p) => p.fg3a >= 1 }),
+        radar(d)].filter(Boolean);
+      const pending = d.pending.length ? `<p class="av-note">Fetching ${esc(d.pending.join(" and "))} from ESPN (once; kept afterwards). This page fills in by itself.</p>`
+        : d.shots && !d.shots.games_used ? `<p class="av-note">No shot-distance chart: ESPN has no play-by-play for this player's recent games.</p>` : "";
+      root.innerHTML = `<div class="av">
+        <p class="av-banner"><b>Admin preview, real data.</b> Every chart below is ${esc(d.player.name || "this player")}'s real ESPN numbers; sources and formulas are under each chart. Only admins can load this page.</p>
+        ${pending}
+        ${seasonHTML(d)}
+        <div class="av-grid2">${parts.map((p) => p.html).join("")}</div>
+        ${parts.length ? "" : `<p class="av-desc">No charts yet: ESPN has no games for this player this season.</p>`}
+        ${unavailableHTML(d)}
+        ${realHTML()}
+      </div>`;
+      parts.forEach((p) => p.wire(root));
+      wireForm();
+      if (d.pending.length && tries < 6) { tries += 1; setTimeout(() => { if (document.body.contains(root)) load(); }, 6000); }
+    }
+    function wireForm() {
+      const form = root.querySelector("[data-av='game']");
+      if (!form) return;
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const id = String(new FormData(form).get("game") || "").trim();
+        const out = root.querySelector(".av-out");
+        if (!/^\d+$/.test(id)) { out.innerHTML = `<p class="av-warn">Enter the game's number.</p>`; return; }
+        out.innerHTML = `<p class="av-desc">Working…</p>`;
+        try { out.innerHTML = realResult(await ctx.api(`/api/advanced/games/${id}`)); }
+        catch (err) { out.innerHTML = `<p class="av-warn">${esc(err.message || "Couldn't run it.")}</p>`; }
+      });
+    }
+    load();
   }
 
   window.BluffAdvancedPreview = { mount };

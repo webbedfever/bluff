@@ -26,6 +26,21 @@ the play, team, ESPN play type (`"Pullup Jump Shot"`, `"Substitution"`…), `sco
 **Not in ESPN's play-by-play:** who was guarding whom, substitutions made between quarters, touches, drives,
 passes, potential assists, shot defender distance, switches.
 
+## Player Advanced page: real data (Dec 13, 2026)
+
+The admin Advanced page no longer uses sample data. Every chart comes from `/api/advanced/players/{id}`
+(`advanced_player.py`, which lists each source and formula):
+
+| Chart / number | Source (already cached by Bluff) | Status |
+|---|---|---|
+| Points per game + 5-game average | ESPN game log (fetched once on demand) | Real |
+| FG% by shot distance | ESPN play-by-play of the last 10 games (Bluff's game archive; missing games fetched once) | Real; distance bands only (ESPN gives no court location) |
+| Usage % | ESPN season averages + team season totals | Real; team minutes taken as 240 a game (ESPN has none), so overtime is left out. Checked on the 2026-27 numbers: Doncic 40.1, Gilgeous-Alexander 36.8, Jokic 27.5, Gobert 13.7 |
+| TS%, eFG%, AST/TO, 3PA rate, FT rate | ESPN season averages | Real |
+| Usage vs TS%, 3PA vs 3P% scatter plots | same, every player with 10+ games and 15+ min | Real |
+| Percentile radar | same group | Real |
+| Potential assists, touches, points per touch, drives, defensive matchups, deflections | NBA player tracking | **Not shown**: not in ESPN's data, nothing estimated |
+
 ## Validation on real games (Dec 12, 2026)
 
 ESPN's summaries for three finished games (SA vs BOS Dec 11; NY @ CHA and NO @ BKN, the latter in OT, Dec 10)

@@ -458,7 +458,7 @@
       if (!st.advanced || !body) return;
       if (!ok) { body.innerHTML = soon; return; }
       body.dataset.advMounted = "1";
-      window.BluffAdvancedPreview.mount(body, { api: (path) => a.api(path) });
+      window.BluffAdvancedPreview.mount(body, { api: (path) => a.api(path), player: { id: st.id, name: st.data.name } });
     });
   }
 

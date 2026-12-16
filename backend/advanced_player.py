@@ -170,10 +170,10 @@ def report(player_id):
         "games": games,
         "shots": {"games_used": len(shot_games), "games_wanted": min(SHOT_GAMES, len(played)), **(shots or {})} if played else None,
         "radar": radar,
-        "sources": {
+        "sources": {           # short labels on each chart; the full source is in each chart's description
             "games": "ESPN game log",
-            "shots": "ESPN play-by-play (Bluff's game archive)",
-            "season": "ESPN season averages + team season totals",
+            "shots": "ESPN play-by-play",
+            "season": "ESPN season stats",
         },
         "formulas": {
             "usg": "100 × (FGA + 0.44 FTA + TOV) × (Team MIN ÷ 5) ÷ (MIN × (Team FGA + 0.44 Team FTA + Team TOV)); Team MIN = 240 per game (ESPN has no team minutes, so overtime is left out)",
